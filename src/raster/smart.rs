@@ -13,11 +13,13 @@ pub const SMART_SOURCE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SOURCES: usize = 24;
 const MAX_SOURCE_TOTAL: usize = 16 * 1024 * 1024;
 mod linked;
+mod stack;
 use linked::LinkOrigin;
 pub use linked::{
     ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetLinkReview, AssetVariant, LinkedAsset,
     PreparedLinkedAsset, VariantPreview,
 };
+pub use stack::SmartStackMode;
 
 const MAX_SOURCE_LAYERS: usize = 128;
 pub(crate) const MAX_SMART_SOURCE_EDITS: usize = 64;
@@ -41,6 +43,7 @@ struct SmartSource {
     bytes: Arc<Vec<u8>>,
     document: Arc<Document>,
     preview: String,
+    stack_mode: Option<SmartStackMode>,
 }
 
 #[derive(Clone, Default)]
@@ -72,6 +75,8 @@ pub(crate) struct SmartRecord {
     asset: String,
     project: String,
     preview: String,
+    #[serde(default, deserialize_with = "crate::present")]
+    stack_mode: Option<SmartStackMode>,
 }
 
 struct EncodedProject<'a>(&'a [u8]);
@@ -89,6 +94,8 @@ impl Serialize for SmartPool {
             asset: &'a str,
             project: EncodedProject<'a>,
             preview: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            stack_mode: Option<SmartStackMode>,
         }
         let mut records = serializer.serialize_seq(Some(self.0.len()))?;
         for (asset, source) in &self.0 {
@@ -96,15 +103,21 @@ impl Serialize for SmartPool {
                 asset,
                 project: EncodedProject(&source.bytes),
                 preview: &source.preview,
+                stack_mode: source.stack_mode,
             })?;
         }
         records.end()
     }
 }
 
-fn source_id(bytes: &[u8], preview: &str) -> String {
+fn source_id(bytes: &[u8], preview: &str, stack_mode: Option<SmartStackMode>) -> String {
     let mut hash = Sha256::new();
     hash.update(b"liris-smart-source\0");
+    if let Some(mode) = stack_mode {
+        hash.update(b"stack-mode\0");
+        hash.update(mode.name().as_bytes());
+        hash.update(b"\0");
+    }
     hash.update(preview.as_bytes());
     hash.update(bytes);
     format!("{:x}", hash.finalize())
@@ -166,6 +179,7 @@ impl SmartPool {
             asset,
             project,
             preview,
+            stack_mode,
         } in records
         {
             if !valid_digest(&asset)
@@ -181,18 +195,21 @@ impl SmartPool {
             bytes_total += bytes.len();
             if bytes.len() > SMART_SOURCE_MAX_BYTES
                 || bytes_total > MAX_SOURCE_TOTAL
-                || source_id(&bytes, &preview) != asset
+                || stack_mode == Some(SmartStackMode::None)
+                || source_id(&bytes, &preview, stack_mode) != asset
             {
                 return Err("Smart Object source digest or size is invalid".into());
             }
             let document = project::read_embedded_photo(&bytes)?;
             validate_source(&document)?;
+            stack::validate(&document, stack_mode.unwrap_or_default())?;
             result.0.insert(
                 asset,
                 SmartSource {
                     bytes: Arc::new(bytes),
                     document: Arc::new(document),
                     preview,
+                    stack_mode,
                 },
             );
         }
@@ -227,6 +244,9 @@ impl SmartPool {
                 .0
                 .get(&instance.source)
                 .ok_or("missing embedded Smart Object source")?;
+            if instance.origin.is_some() && source.stack_mode.is_some() {
+                return Err("Smart Object stack modes require an embedded source".into());
+            }
             if raster.asset != source.preview
                 || (raster.width, raster.height) != canvas_size(&source.document)?
             {
@@ -310,6 +330,9 @@ impl SmartPool {
                     b"{\"asset\":\"\",\"project\":\"\",\"preview\":\"\"}".len()
                         + id.len()
                         + source.preview.len()
+                        + source
+                            .stack_mode
+                            .map_or(0, |mode| b",\"stack_mode\":\"\"".len() + mode.name().len())
                         + base64::encoded_len(source.bytes.len(), true)
                             .expect("bounded source size")
                 })
@@ -386,39 +409,51 @@ pub struct PreparedSmart {
 
 impl PreparedSmart {
     pub(crate) fn read(bytes: &[u8], input: SmartInput) -> Result<Self, String> {
-        Self::prepare(input.document(bytes)?)
+        Self::prepare(input.document(bytes)?, SmartStackMode::None)
     }
 
-    fn prepare(document: Document) -> Result<Self, String> {
+    pub(crate) fn stack(exposures: &[&[u8]], mode: SmartStackMode) -> Result<Self, String> {
+        if !(2..=stack::MAX_EXPOSURES).contains(&exposures.len())
+            || exposures.iter().any(|bytes| bytes.is_empty())
+            || exposures.iter().map(|bytes| bytes.len()).sum::<usize>() > SMART_SOURCE_MAX_BYTES
+        {
+            return Err("choose 2 to 12 PNG or JPEG exposures totaling at most 8 MiB".into());
+        }
+        let (mut width, mut height) = (0, 0);
+        let mut document = Document::new(1, 1)?;
+        let mut pixels = 0;
+        // Layers at the end render on top, so keep the first supplied exposure on top.
+        for (index, bytes) in exposures.iter().enumerate().rev() {
+            let id = format!("exposure-{}", index + 1);
+            let mut exposure = match SmartInput::detect(bytes)? {
+                SmartInput::Png => Document::from_png(bytes, &id)?,
+                SmartInput::Jpeg => Document::from_jpeg(bytes, &id)?,
+                _ => return Err("Smart Object stack inputs must be PNG or JPEG".into()),
+            };
+            let (w, h) = canvas_size(&exposure)?;
+            width = width.max(w);
+            height = height.max(h);
+            pixels += u64::from(w) * u64::from(h);
+            if pixels > stack::MAX_STACK_PIXELS {
+                return Err("Smart Object stack exceeds its source pixel budget".into());
+            }
+            document.assets.merge(&exposure.assets);
+            document.append(exposure.layers.pop().expect("image import has one layer"))?;
+        }
+        validate_dimensions(width, height)?;
+        document.width = f64::from(width);
+        document.height = f64::from(height);
+        document.selection = Some("exposure-1".into());
+        Self::prepare(document, mode)
+    }
+
+    fn prepare(document: Document, mode: SmartStackMode) -> Result<Self, String> {
         validate_source(&document)?;
         let bytes = project::write_embedded_photo(&document)?;
-        let (width, height) = canvas_size(&document)?;
-        let image = match document.layers.as_slice() {
-            [layer]
-                if document.groups.is_empty()
-                    && layer.visible
-                    && layer.opacity == 1.0
-                    && layer.blend == Blend::Normal
-                    && layer.x == 0.0
-                    && layer.y == 0.0
-                    && layer.width == f64::from(width)
-                    && layer.height == f64::from(height)
-                    && layer.transform.is_none()
-                    && layer.raster.as_ref().is_some_and(|raster| {
-                        raster.mask.is_none() && (raster.width, raster.height) == (width, height)
-                    }) =>
-            {
-                document
-                    .assets
-                    .0
-                    .get(&layer.raster.as_ref().expect("checked raster").asset)
-                    .ok_or("missing raster preview")?
-                    .clone()
-            }
-            _ => normalized_png(&document.render_png(None, 1, None)?)?,
-        };
+        let image = Self::render(&document, mode)?;
+        let stack_mode = (mode != SmartStackMode::None).then_some(mode);
         let preview = super::digest(&image.png);
-        let id = source_id(&bytes, &preview);
+        let id = source_id(&bytes, &preview, stack_mode);
         Ok(Self {
             id,
             image,
@@ -426,8 +461,51 @@ impl PreparedSmart {
                 bytes: Arc::new(bytes),
                 document: Arc::new(document),
                 preview,
+                stack_mode,
             },
         })
+    }
+
+    fn render_work(document: &Document, mode: SmartStackMode) -> Result<u64, String> {
+        if mode != SmartStackMode::None {
+            return stack::validate(document, mode);
+        }
+        let plan = crate::png_render::PngPlan::new(document, None, 1, None)?;
+        Ok(plan.pixels + plan.source_pixels)
+    }
+
+    fn render(document: &Document, mode: SmartStackMode) -> Result<Image, String> {
+        let (width, height) = canvas_size(document)?;
+        let image = if mode == SmartStackMode::None {
+            match document.layers.as_slice() {
+                [layer]
+                    if document.groups.is_empty()
+                        && layer.visible
+                        && layer.opacity == 1.0
+                        && layer.blend == Blend::Normal
+                        && layer.x == 0.0
+                        && layer.y == 0.0
+                        && layer.width == f64::from(width)
+                        && layer.height == f64::from(height)
+                        && layer.transform.is_none()
+                        && layer.raster.as_ref().is_some_and(|raster| {
+                            raster.mask.is_none()
+                                && (raster.width, raster.height) == (width, height)
+                        }) =>
+                {
+                    document
+                        .assets
+                        .0
+                        .get(&layer.raster.as_ref().expect("checked raster").asset)
+                        .ok_or("missing raster preview")?
+                        .clone()
+                }
+                _ => normalized_png(&document.render_png(None, 1, None)?)?,
+            }
+        } else {
+            stack::render(document, mode)?
+        };
+        Ok(image)
     }
 
     fn install(self, document: &mut Document) {
@@ -581,7 +659,9 @@ impl Document {
         let (width, height) = canvas_size(&source.document)?;
         Ok(json!({
             "layer":self.resolve_selection(id)?, "link":instance.link, "instances":count,
-            "width":width, "height":height, "preview":source.preview, "document":source.document.inspect()
+            "width":width, "height":height, "preview":source.preview, "document":source.document.inspect(),
+            "stack_mode":source.stack_mode.unwrap_or_default(),
+            "supports_stack_modes":instance.origin.is_none() && stack::validate(&source.document, SmartStackMode::Mean).is_ok()
         }))
     }
 
@@ -604,7 +684,7 @@ impl Document {
         if changes.iter().any(|change| {
             matches!(
                 change["op"].as_str(),
-                Some("edit_smart" | "rasterize_smart")
+                Some("edit_smart" | "rasterize_smart" | "set_smart_stack_mode")
             )
         }) {
             return Err("nested Smart Object operations are unsupported".into());
@@ -614,14 +694,55 @@ impl Document {
             return Err("embed the linked asset before editing its fallback contents".into());
         }
         self.require_unlocked_instances(&instance.link)?;
-        let mut document = (*self.smart_source(id)?.document).clone();
+        let source = self.smart_source(id)?;
+        let mode = source.stack_mode.unwrap_or_default();
+        let mut document = (*source.document).clone();
         document.edit(changes)?;
-        let preview = crate::png_render::PngPlan::new(&document, None, 1, None)?;
-        *work += preview.pixels + preview.source_pixels;
+        *work += PreparedSmart::render_work(&document, mode)?;
         if *work > MAX_SMART_RENDER_PIXELS {
             return Err("batch exceeds the Smart Object preview pixel budget".into());
         }
-        self.replace_smart_object(id, PreparedSmart::prepare(document)?)
+        self.replace_smart_object(id, PreparedSmart::prepare(document, mode)?)
+    }
+
+    /// Renders a proposed source stack mode without editing the document.
+    pub fn smart_stack_preview(&self, id: &str, mode: SmartStackMode) -> Result<Vec<u8>, String> {
+        self.require_embedded_stack(id)?;
+        let source = self.smart_source(id)?;
+        if source.stack_mode.unwrap_or_default() == mode {
+            return self
+                .asset_png(&source.preview)
+                .map(<[u8]>::to_vec)
+                .ok_or("missing Smart Object preview".into());
+        }
+        Ok((*PreparedSmart::render(&source.document, mode)?.png).clone())
+    }
+
+    fn require_embedded_stack(&self, id: &str) -> Result<(), String> {
+        if self.smart_layer(id)?.origin.is_some() {
+            return Err("embed the linked asset before changing its stack mode".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_smart_stack_mode(
+        &mut self,
+        id: &str,
+        mode: SmartStackMode,
+        work: &mut u64,
+    ) -> Result<(), String> {
+        self.require_embedded_stack(id)?;
+        self.require_unlocked_instances(&self.smart_layer(id)?.link)?;
+        let source = self.smart_source(id)?;
+        if source.stack_mode.unwrap_or_default() == mode {
+            return Ok(());
+        }
+        let document = &source.document;
+        *work += PreparedSmart::render_work(document, mode)?;
+        if *work > MAX_SMART_RENDER_PIXELS {
+            return Err("batch exceeds the Smart Object preview pixel budget".into());
+        }
+        self.replace_smart_object(id, PreparedSmart::prepare((**document).clone(), mode)?)
     }
 
     pub(crate) fn rasterize_smart_object(&mut self, id: &str) -> Result<(), String> {

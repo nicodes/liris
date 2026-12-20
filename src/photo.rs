@@ -6,6 +6,7 @@ pub(crate) mod library;
 pub(crate) mod print_layout;
 pub(crate) mod sidecar;
 pub(crate) mod slides;
+pub(crate) mod stack_modes;
 
 use std::{
     fs::File,
@@ -40,6 +41,9 @@ pub(super) const VERBS: &[&str] = &[
     "import",
     "place",
     "place-smart",
+    "place-smart-stack",
+    "preview-smart-stack",
+    "set-smart-stack-mode",
     "replace-smart",
     "read-smart",
     "edit-smart",
@@ -404,7 +408,8 @@ pub(super) fn smart_help() -> Value {
         "source_formats":["png","jpeg","ora","psd","psb","liris-project"],
         "maximum_source_bytes":SMART_SOURCE_MAX_BYTES,
         "behavior":"A bounded still project is embedded with editable source layers and a rendered preview. Duplicate creates a linked instance. Editing or replacing contents updates all linked instances in one revision. Each instance keeps its transform and mask. A masked instance requires replacement contents with the same native dimensions. Rasterize detaches only that instance. Nested objects and external links are unsupported.",
-        "edits":["edit_smart","rasterize_smart"],
+        "edits":["edit_smart","rasterize_smart","set_smart_stack_mode"],
+        "stack_commands":["place-smart-stack","preview-smart-stack","set-smart-stack-mode"],
         "edit_example":{"op":"edit_smart","id":"art","changes":[{"op":"set","id":"source","opacity":0.75}]},
         "editability":"Native projects retain embedded editability. SVG, ORA, PSD and PSB export require explicit rasterization. PNG/JPEG render the composite."
     })

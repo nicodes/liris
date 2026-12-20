@@ -2,6 +2,7 @@ mod aaf_cli;
 mod action_cli;
 mod appearance_cli;
 mod arrange_cli;
+mod artwork_guides_cli;
 mod asset_links_cli;
 mod audio_cli;
 mod audio_keys_cli;
@@ -274,6 +275,11 @@ fn stroke_style_help() -> Value {
 }
 
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && let Some(description) = artwork_guides_cli::describe(workspace.name(), verb)
+    {
+        return Ok(description);
+    }
     if workspace == Workspace::Draw
         && let Some(description) = draw_perspective_cli::describe(verb)
     {
@@ -419,8 +425,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
     if workspace == Workspace::Photo
-        && let Some(description) =
-            photo::dimensions::describe(verb).or_else(|| photo::depth::describe(verb))
+        && let Some(description) = photo::dimensions::describe(verb)
+            .or_else(|| photo::depth::describe(verb))
+            .or_else(|| photo::stack_modes::describe(verb))
     {
         return Ok(description);
     }
@@ -3842,6 +3849,12 @@ fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
         .chain(versions_cli::VERBS.iter().copied())
         .chain(sync_cli::VERBS.iter().copied())
         .chain(
+            artwork_guides_cli::VERBS
+                .iter()
+                .copied()
+                .filter(move |_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
+        )
+        .chain(
             extensions_cli::VERBS
                 .iter()
                 .copied()
@@ -5164,6 +5177,8 @@ fn run() -> Result<Option<Value>> {
                 || versions_cli::VERBS.contains(&verb.as_str())
                 || sync_cli::VERBS.contains(&verb.as_str())
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
+                    && artwork_guides_cli::VERBS.contains(&verb.as_str())
+                || matches!(workspace, Workspace::Draw | Workspace::Canvas)
                     && extensions_cli::VERBS.contains(&verb.as_str())
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
                     && action_cli::VERBS.contains(&verb.as_str())
@@ -5186,6 +5201,11 @@ fn run() -> Result<Option<Value>> {
             return Err(workspace.unknown_verb(verb));
         }
         _ => {}
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && artwork_guides_cli::VERBS.contains(&input[0].as_str())
+    {
+        return artwork_guides_cli::run(workspace.name(), &input[0], &input[1..]);
     }
     if sync_cli::VERBS.contains(&input[0].as_str()) {
         return sync_cli::run(&input[0], &input[1..]);
@@ -5314,6 +5334,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Photo && photo::dimensions::VERBS.contains(&input[0].as_str()) {
         return photo::dimensions::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && photo::stack_modes::VERBS.contains(&input[0].as_str()) {
+        return photo::stack_modes::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Photo && photo::depth::VERBS.contains(&input[0].as_str()) {
         return photo::depth::run(&input[0], &input[1..]);

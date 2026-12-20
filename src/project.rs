@@ -153,6 +153,11 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a rendered Smart Object stack preview to a new file.
+    pub fn write_smart_stack_preview(&self, path: &Path, png: &[u8]) -> Result<(), ProjectError> {
+        store(path, png, false)
+    }
+
     /// Writes a rectified Photo preview without replacing an existing file.
     pub fn write_photo_perspective_preview(
         &self,
@@ -1587,6 +1592,7 @@ pub enum ProjectEdit {
     AudioKeys(crate::AudioKeyOptions, bool),
     LevelControls(crate::LevelControlEdit),
     DrawPerspective(crate::DrawPerspectiveEdit),
+    ArtworkGuides(crate::ArtworkGuideEdit),
     Preferences(crate::preferences::ProjectPreferences),
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
@@ -1650,6 +1656,19 @@ impl ProjectEdit {
     /// Prepares a self-contained source for a new Photo Smart Object layer.
     pub fn place_smart(bytes: &[u8], id: &str, x: f64, y: f64) -> Result<Self, ProjectError> {
         prepare_smart(bytes).map(|source| Self::PlaceSmart(source, id.to_owned(), x, y))
+    }
+
+    /// Prepares a Smart Object containing independently editable PNG or JPEG exposures.
+    pub fn place_smart_stack(
+        exposures: &[&[u8]],
+        mode: crate::SmartStackMode,
+        id: &str,
+        x: f64,
+        y: f64,
+    ) -> Result<Self, ProjectError> {
+        PreparedSmart::stack(exposures, mode)
+            .map(|source| Self::PlaceSmart(source, id.to_owned(), x, y))
+            .map_err(ProjectError::InvalidEdit)
     }
 
     /// Prepares contents to replace across all instances of a Smart Object.
@@ -2463,6 +2482,18 @@ impl ProjectFile {
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::ArtworkGuides(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Layout guide edits require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_artwork_guides(edit)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

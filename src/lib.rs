@@ -20,6 +20,12 @@ pub use draw_animation_import::{
 };
 mod arrange;
 mod artboards;
+mod artwork_guides;
+use artwork_guides::ArtworkGuides;
+pub use artwork_guides::{
+    ArtworkGuide, ArtworkGuideEdit, GuideAnchor, GuideOrientation, GuidePosition, GuideSnap,
+    GuideSnapRequest, ResolvedArtworkGuide,
+};
 mod audio;
 pub use audio::{audition_sample, plugin_bounce, strip_silence};
 mod boolean;
@@ -150,7 +156,7 @@ pub use raster::{
 };
 pub mod render_queue;
 pub use raster::{MASK_FEATHER_MAX, PHOTO_REPAIR_METHODS};
-pub use raster::{PreparedSmart, SMART_SOURCE_MAX_BYTES};
+pub use raster::{PreparedSmart, SMART_SOURCE_MAX_BYTES, SmartStackMode};
 mod sculpt;
 mod sketch;
 mod stencil;
@@ -333,6 +339,7 @@ pub struct Document {
     expressions: Arc<std::collections::BTreeMap<String, timeline::expression::LayerExpressions>>,
     level_controls: Arc<std::collections::BTreeMap<String, LevelControl>>,
     draw_perspective: Option<DrawPerspective>,
+    artwork_guides: Arc<ArtworkGuides>,
     expression_blur: std::collections::BTreeMap<String, f64>,
     selection: Option<String>,
     assets: Assets,
@@ -409,6 +416,8 @@ struct DocumentData {
     level_controls: std::collections::BTreeMap<String, LevelControl>,
     #[serde(default, deserialize_with = "present")]
     draw_perspective: Option<DrawPerspective>,
+    #[serde(default)]
+    artwork_guides: ArtworkGuides,
     selection: Option<String>,
     #[serde(default)]
     assets: Vec<AssetRecord>,
@@ -577,6 +586,7 @@ impl DocumentData {
             expressions: Arc::new(data.expressions),
             level_controls: Arc::new(data.level_controls),
             draw_perspective: data.draw_perspective,
+            artwork_guides: Arc::new(data.artwork_guides),
             expression_blur: Default::default(),
             selection: data.selection,
             assets,
@@ -665,6 +675,8 @@ struct DocumentView<'a> {
     level_controls: &'a std::collections::BTreeMap<String, LevelControl>,
     #[serde(skip_serializing_if = "Option::is_none")]
     draw_perspective: Option<&'a DrawPerspective>,
+    #[serde(skip_serializing_if = "ArtworkGuides::is_empty")]
+    artwork_guides: &'a ArtworkGuides,
     selection: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<&'a Assets>,
@@ -1054,6 +1066,10 @@ enum Change {
     EditSmart {
         id: String,
         changes: Vec<Value>,
+    },
+    SetSmartStackMode {
+        id: String,
+        mode: raster::SmartStackMode,
     },
     RasterizeSmart {
         id: String,
@@ -1711,6 +1727,7 @@ impl Change {
             | Self::Select { id }
             | Self::Duplicate { id, .. }
             | Self::EditSmart { id, .. }
+            | Self::SetSmartStackMode { id, .. }
             | Self::RasterizeSmart { id }
             | Self::Reorder { id, .. }
             | Self::Group { id, .. }
@@ -1990,6 +2007,7 @@ impl Document {
             expressions: Default::default(),
             level_controls: Default::default(),
             draw_perspective: None,
+            artwork_guides: Default::default(),
             selection: None,
             assets: Vec::new(),
             audio: None,
@@ -2229,6 +2247,7 @@ impl Document {
         candidate.validate_motion()?;
         candidate.validate_level_controls()?;
         candidate.validate_draw_perspective()?;
+        candidate.validate_artwork_guides()?;
         candidate.validate_expressions()?;
         candidate.refresh_multicam_base()?;
         candidate.validate_symbols()?;
@@ -2323,6 +2342,7 @@ impl Document {
             expressions: &self.expressions,
             level_controls: &self.level_controls,
             draw_perspective: self.draw_perspective.as_ref(),
+            artwork_guides: &self.artwork_guides,
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
             audio: self.audio.as_ref(),
@@ -2845,6 +2865,9 @@ impl Document {
             }
             Change::EditSmart { id, changes } => {
                 self.edit_smart_object(&id, &changes, processed_pixels)?
+            }
+            Change::SetSmartStackMode { id, mode } => {
+                self.set_smart_stack_mode(&id, mode, processed_pixels)?
             }
             Change::RasterizeSmart { id } => self.rasterize_smart_object(&id)?,
             Change::Duplicate { id, new_id } => {
@@ -3375,6 +3398,7 @@ impl Document {
         self.validate_motion_guides()?;
         self.validate_level_controls()?;
         self.validate_draw_perspective()?;
+        self.validate_artwork_guides()?;
         self.validate_timeline()?;
         if let Some(audio) = &self.audio {
             audio.validate()?;

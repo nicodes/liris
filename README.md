@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 030d68255a75e6417860c1c507f8e8411a0cd4e9c525579115ff57e61100013c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ce497137c3f81fac77f6f6cdf7976d95d2004465f1135e4dbf5f50f11e7cc247 -->
 
 # Liris
 
@@ -816,6 +816,23 @@ liris draw undo outline.json --if-revision 2
 
 Use line segments with explicit `M`, `L` and `Z` commands. Simplification keeps open endpoints and checks for intersections and changed containment of closed contours. Curves, dashes, dependent geometry and paths with over 2,048 commands require separate editing. The deviation measures the outline. Painted joins can still look different.
 
+### Snap a layer to an artboard guide
+
+In Draw or Canvas, open **Layout guides** in the project menu. Choose an artboard, then add horizontal or vertical guides. Use pixels for a fixed offset from that board’s origin, or a percentage to follow its size. A layer can snap by its start, center or end on each axis.
+
+```sh
+liris canvas new wayfinding.json --width 400 --height 250
+liris draw create wayfinding.json rectangle plaque --x 65 --y 64 --width 120 --height 72 --fill '#cd4b23'
+liris canvas edit-layout-guides wayfinding.json '{"action":"add","board":"main","guide":{"id":"middle","orientation":"vertical","position":{"unit":"percent","value":50}}}' --if-revision 1
+liris draw edit-layout-guides wayfinding.json '{"action":"add","board":"main","guide":{"id":"top","orientation":"horizontal","position":{"unit":"px","value":42}}}' --if-revision 2
+liris canvas list-layout-guides wayfinding.json main --if-revision 3
+liris draw preview-guide-snap wayfinding.json '{"board":"main","id":"plaque","x":143,"y":44,"tolerance":5,"anchor_x":"center"}' --if-revision 3
+liris canvas edit-layout-guides wayfinding.json '{"action":"snap","request":{"board":"main","id":"plaque","x":143,"y":44,"tolerance":5,"anchor_x":"center"}}' --if-revision 3
+liris draw render wayfinding.json wayfinding.png
+```
+
+The proposed top left is (140, 42). The layer’s center meets the vertical guide at x = 200. Preview and apply share a revision so a later edit can invalidate the plan. A clear operation keeps hidden and locked guides. The guides stay in the native project and are omitted from rendered artwork.
+
 ### Inspect artwork beyond the artboard
 
 In Draw or Canvas, use **Shift+1** to see all artwork, **Shift+2** to fit the selection, **0** to fit the artboard or **Shift+0** for actual size. The zoom percentage opens the same options. Zoom with the wheel over a point. Hold Space and drag to pan. Each tab can keep its own view of each project, workspace and artboard.
@@ -1600,6 +1617,30 @@ ORA preserves native-size PNG layers, nested groups, names, layer edit locks, si
 Use one origin-zero artboard matching the document with whole-pixel dimensions. Liris folds whole-pixel layer translations into offsets. It rejects vector artwork, resized or rotated images, masks, group transforms, group locks and pass-through groups with reduced opacity. Choose **Normal** on a group to isolate its contents before fading it.
 
 An archive can contain up to 512 entries, 4,096 layers and groups together, and 64 nested group levels. The archive limit is 32 MiB with at most 64 MiB of expanded entries and a 2 MiB `stack.xml`. Each PNG must fit the PNG import limits. The native project must also fit its size limits.
+
+### Combine several exposures
+
+In Photo, open **Stack exposures** in the project menu. Choose two to twelve aligned PNG or JPEG files. Open the Smart Object, choose a **Stack mode**, then preview and apply. The individual images remain editable.
+
+```sh
+liris draw new exposure.json --width 176 --height 96
+liris draw create exposure.json rectangle water --x 0 --y 0 --width 176 --height 96 --fill '#29758b'
+liris draw create exposure.json ellipse boat --x 15 --y 37 --width 25 --height 12 --fill '#f7e4bd'
+liris draw render exposure.json boat-one.png
+liris draw move exposure.json boat --x 75 --y 37
+liris draw render exposure.json boat-two.png
+liris draw move exposure.json boat --x 135 --y 37
+liris draw render exposure.json boat-three.png
+liris photo new water.json --width 176 --height 96
+liris photo place-smart-stack water.json crossing boat-one.png boat-two.png boat-three.png --mode mean --if-revision 0
+liris photo preview-smart-stack water.json crossing --mode median --output still.png --if-revision 1
+liris photo set-smart-stack-mode water.json crossing --mode median --if-revision 1
+liris photo read-smart water.json crossing
+```
+
+The boat visits each position just once. **Mean** shows three faint boats. **Median** keeps the water. **Minimum**, **Maximum**, **Range** and **Summation** operate on each channel. Choose **None** to return to ordinary compositing. The statistical modes skip transparent samples and give all remaining samples equal weight. A pixel with at least one contributor becomes opaque.
+
+Source files can total up to 8 MiB. Place the images with matching framing. They start at the top left. A change to the shared source updates its linked copies.
 
 ### Share editable source artwork
 

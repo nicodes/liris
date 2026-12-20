@@ -11618,6 +11618,67 @@ fn studio_photo_smart_upload_and_contents_are_revisioned() {
 }
 
 #[test]
+fn studio_stack_preview_apply_revert_and_undo_share_default_http_worker() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    let studio = workspace.serve(&["main.json"]);
+    let mut upload = Vec::new();
+    for sample in [[20, 40, 80, 255], [60, 100, 160, 128], [200, 190, 180, 255]] {
+        let png = support::clone_png_row(&[sample; 4]);
+        upload.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        upload.extend_from_slice(&png);
+    }
+    studio.raw(&format!(
+        "POST /place-smart-stack?revision=0&id=stack&x=0&y=0 HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/octet-stream\r\nContent-Length: {1}\r\n\r\n",
+        studio.authority, upload.len()
+    ), &upload).assert_status(200);
+    let project = workspace.0.join("main.json");
+    let bytes = || fs::read(&project).unwrap();
+    let inspect = |revision| {
+        studio
+            .get(&format!("/smart.json?id=stack&revision={revision}"))
+            .json()
+    };
+    let preview = |revision, mode| {
+        studio.get(&format!(
+            "/smart-stack-preview.png?id=stack&revision={revision}&mode={mode}"
+        ))
+    };
+    let edit =
+        |revision, id, mode| {
+            studio.post("/apply", json!({
+        "revision":revision, "changes":[{"op":"set_smart_stack_mode","id":id,"mode":mode}]
+    }))
+        };
+
+    let before = bytes();
+    let initial = inspect(1);
+    assert_eq!(initial["stack_mode"], "median");
+    let proposed = preview(1, "maximum");
+    proposed.assert_status(200);
+    assert!(proposed.headers.contains("content-type: image/png"));
+    assert_ne!(proposed.body, preview(1, "median").body);
+    preview(0, "maximum").assert_status(409);
+    edit(0, "stack", "maximum").assert_status(409);
+    edit(1, "missing", "maximum").assert_status(422);
+    assert_eq!(bytes(), before);
+
+    edit(1, "stack", "maximum").assert_status(200);
+    assert_eq!(inspect(2)["document"], initial["document"]);
+    assert_eq!(inspect(2)["stack_mode"], "maximum");
+    assert_eq!(preview(2, "maximum").body, proposed.body);
+    edit(2, "stack", "none").assert_status(200);
+    assert_eq!(inspect(3)["document"], initial["document"]);
+    assert_eq!(inspect(3)["stack_mode"], "none");
+
+    studio
+        .post("/undo", json!({"revision":3}))
+        .assert_status(200);
+    assert_eq!(inspect(4)["stack_mode"], "maximum");
+    assert_eq!(preview(4, "maximum").body, proposed.body);
+}
+
+#[test]
 fn studio_mixer_revision_and_audio_download_match_cli_replay() {
     let workspace = Workspace::new();
     let path = workspace.0.join("main.json");

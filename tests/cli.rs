@@ -35200,3 +35200,328 @@ fn draw_perspective_projects_moves_and_releases_editable_straight_paths() {
     );
     assert_eq!(draw(&["inspect", PROJECT, "sign"]), moved);
 }
+
+#[test]
+fn photo_smart_stack_modes_preview_and_keep_editable_linked_exposures() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    let write = |name, samples: &[[u8; 4]]| {
+        fs::write(workspace.0.join(name), support::clone_png_row(samples)).unwrap();
+    };
+    write(
+        "a.png",
+        &[[20, 20, 20, 255], [37, 63, 101, 9], [0; 4], [0; 4]],
+    );
+    write(
+        "b.png",
+        &[[200, 200, 200, 255], [0; 4], [70, 110, 150, 255]],
+    );
+    write("c.png", &[[24, 24, 24, 255], [0; 4], [0; 4]]);
+    photo(&["new", PROJECT, "--width", "12", "--height", "4"]);
+    let placed = photo(&[
+        "place-smart-stack",
+        PROJECT,
+        "exposures",
+        "a.png",
+        "b.png",
+        "c.png",
+        "--mode",
+        "median",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(placed["revision"], 1);
+    assert_eq!(placed["stack_mode"], "median");
+    assert_eq!(placed["document"]["layers"].as_array().unwrap().len(), 3);
+    assert_eq!(placed["width"], 4);
+
+    let preview = |mode, revision| {
+        let output = workspace
+            .workspace_command(
+                "photo",
+                &[
+                    "preview-smart-stack",
+                    PROJECT,
+                    "exposures",
+                    "--mode",
+                    mode,
+                    "--if-revision",
+                    revision,
+                    "--output",
+                    "-",
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (width, height, rgba) = decode_rgba_png(&output.stdout);
+        assert_eq!((width, height), (4, 1));
+        rgba
+    };
+    let unchanged = fs::read(workspace.0.join(PROJECT)).unwrap();
+    for (mode, channel) in [
+        ("mean", 81),
+        ("median", 24),
+        ("minimum", 20),
+        ("maximum", 200),
+        ("range", 180),
+        ("summation", 244),
+    ] {
+        let rgba = preview(mode, "1");
+        assert_eq!(&rgba[..4], &[channel, channel, channel, 255]);
+        if mode != "range" {
+            assert_eq!(&rgba[4..8], &[37, 63, 101, 255]);
+        } else {
+            assert_eq!(&rgba[4..8], &[0, 0, 0, 255]);
+        }
+        assert_eq!(&rgba[12..16], &[0; 4]);
+    }
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), unchanged);
+
+    photo(&["duplicate", PROJECT, "exposures", "twin"]);
+    photo(&["move", PROJECT, "twin", "--x", "5", "--y", "2"]);
+    let saved = photo(&[
+        "set-smart-stack-mode",
+        PROJECT,
+        "twin",
+        "--mode",
+        "mean",
+        "--if-revision",
+        "3",
+    ]);
+    assert_eq!(saved["revision"], 4);
+    assert_eq!(saved["stack_mode"], "mean");
+    let first = photo(&["read-smart", PROJECT, "exposures"]);
+    assert_eq!(first["preview"], saved["preview"]);
+    assert_eq!(first["document"], placed["document"]);
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "set-smart-stack-mode",
+            PROJECT,
+            "twin",
+            "--mode",
+            "none",
+            "--if-revision",
+            "3",
+        ],
+    );
+    let change = json!([{"op":"move","id":"exposure-2","x":1,"y":0}]);
+    photo_stdin(
+        &workspace,
+        &["edit-smart", PROJECT, "twin", "-", "--if-revision", "4"],
+        change.to_string().as_bytes(),
+    );
+    let mean = preview("mean", "5");
+    assert_eq!(&mean[..4], &[22, 22, 22, 255]);
+    assert_eq!(&mean[4..8], &[119, 132, 151, 255]);
+    assert_eq!(&mean[8..12], &[0; 4]);
+    assert_eq!(&mean[12..16], &[70, 110, 150, 255]);
+    photo(&[
+        "set-smart-stack-mode",
+        PROJECT,
+        "twin",
+        "--mode",
+        "none",
+        "--if-revision",
+        "5",
+    ]);
+    let none = preview("none", "6");
+    assert_eq!(&none[..4], &[20, 20, 20, 255]);
+    photo(&["undo", PROJECT, "--if-revision", "6"]);
+    assert_eq!(preview("mean", "7"), mean);
+    assert_eq!(
+        photo(&["read-smart", PROJECT, "twin"])["stack_mode"],
+        "mean"
+    );
+    let half_pixel = json!([{"op":"transform","id":"exposure-1","matrix":[1,0,0,1,0.5,0]}]);
+    photo_stdin(
+        &workspace,
+        &["edit-smart", PROJECT, "twin", "-", "--if-revision", "7"],
+        half_pixel.to_string().as_bytes(),
+    );
+    let fractional = preview("mean", "8");
+    assert_eq!(&fractional[8..12], &[37, 63, 101, 255]);
+    photo(&["set", PROJECT, "twin", "--locked", "true"]);
+    let locked = fs::read(workspace.0.join(PROJECT)).unwrap();
+    workspace.workspace_fails(
+        "photo",
+        &[
+            "set-smart-stack-mode",
+            PROJECT,
+            "exposures",
+            "--mode",
+            "maximum",
+            "--if-revision",
+            "9",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), locked);
+    assert_eq!(preview("mean", "9"), fractional);
+}
+
+#[test]
+fn artwork_layout_guides_share_guarded_canvas_and_draw_coordinates() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let draw = |args: &[&str]| workspace.workspace_ok("draw", args);
+    let revision = || workspace.inspect()["revision"].to_string();
+    let edit = |data: Value| {
+        canvas(&[
+            "edit-layout-guides",
+            PROJECT,
+            &data.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let list = |board| {
+        draw(&[
+            "list-layout-guides",
+            PROJECT,
+            board,
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let path = workspace.0.join(PROJECT);
+    canvas(&["new", PROJECT, "--width", "320", "--height", "220"]);
+    assert!(list("main")["guides"].as_array().unwrap().is_empty());
+    canvas(&[
+        "add-board",
+        PROJECT,
+        "west",
+        "--name",
+        "West",
+        "--x",
+        "-120",
+        "--y",
+        "-80",
+        "--width",
+        "200",
+        "--height",
+        "120",
+    ]);
+    draw(&[
+        "create",
+        PROJECT,
+        "rectangle",
+        "card",
+        "--x",
+        "-32",
+        "--y",
+        "-55",
+        "--width",
+        "40",
+        "--height",
+        "20",
+    ]);
+    let add = |id, orientation, unit, value: f64| {
+        json!({
+            "action":"add","board":"west","guide":{"id":id,"orientation":orientation,"position":{"unit":unit,"value":value}}
+        })
+    };
+    let add_column = add("column", "vertical", "percent", 50.0);
+    canvas(&["export", PROJECT, "before.svg", "--board", "west"]);
+    canvas(&["render", PROJECT, "before.png", "--board", "west"]);
+    edit(add_column.clone());
+    edit(add("row", "horizontal", "px", 30.5));
+    edit(add("outside", "horizontal", "px", -10.5));
+    let listed = list("west");
+    assert_eq!(listed["guides"][0]["coordinate"], -20.0);
+    assert_eq!(listed["guides"][1]["coordinate"], -49.5);
+    assert_eq!(listed["guides"][2]["coordinate"], -90.5);
+    assert_eq!(listed["guides"][2]["inside"], false);
+    assert!(list("main")["guides"].as_array().unwrap().is_empty());
+    canvas(&["export", PROJECT, "after.svg", "--board", "west"]);
+    canvas(&["render", PROJECT, "after.png", "--board", "west"]);
+    for ext in ["svg", "png"] {
+        assert_eq!(
+            fs::read(workspace.0.join(format!("before.{ext}"))).unwrap(),
+            fs::read(workspace.0.join(format!("after.{ext}"))).unwrap()
+        );
+    }
+    let attempt = |verb, data: &Value, at: &str| {
+        workspace.workspace_fails(
+            "draw",
+            &[verb, PROJECT, &data.to_string(), "--if-revision", at],
+        )
+    };
+    let before = fs::read(&path).unwrap();
+    attempt("edit-layout-guides", &add_column, &revision());
+    attempt(
+        "edit-layout-guides",
+        &add("illegal", "vertical", "percent", 150.0),
+        &revision(),
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    canvas(&[
+        "set-board",
+        PROJECT,
+        "west",
+        "--x",
+        "-120",
+        "--y",
+        "-100",
+        "--width",
+        "240",
+        "--height",
+        "150",
+    ]);
+    let resized = list("west");
+    assert_eq!(resized["guides"][0]["coordinate"], 0.0);
+    assert_eq!(resized["guides"][1]["coordinate"], -69.5);
+    edit(
+        json!({"action":"move","board":"west","id":"column","position":{"unit":"percent","value":25}}),
+    );
+    assert_eq!(list("west")["guides"][0]["coordinate"], -60.0);
+    edit(json!({"action":"set","board":"west","id":"column","locked":true}));
+    edit(json!({"action":"set","board":"west","id":"outside","visible":false}));
+    let request = json!({"board":"west","id":"card","x":-77,"y":-81,"anchor_x":"center","anchor_y":"center","tolerance":8});
+    let before = fs::read(&path).unwrap();
+    let revision_before_snap = revision();
+    attempt(
+        "edit-layout-guides",
+        &json!({"action":"remove","board":"west","id":"column"}),
+        &revision_before_snap,
+    );
+    let plan = draw(&[
+        "preview-guide-snap",
+        PROJECT,
+        &request.to_string(),
+        "--if-revision",
+        &revision_before_snap,
+    ]);
+    assert_eq!(
+        plan["plan"],
+        json!({"x":-80.0,"y":-79.5,"vertical":"column","horizontal":"row"})
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let snap = json!({"action":"snap","request":request});
+    attempt("edit-layout-guides", &snap, "1");
+    edit(snap.clone());
+    assert_eq!(workspace.inspect()["layers"][0]["x"], -80.0);
+    assert_eq!(workspace.inspect()["layers"][0]["y"], -79.5);
+    let before = fs::read(&path).unwrap();
+    attempt("edit-layout-guides", &snap, &revision());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    canvas(&["undo", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(workspace.inspect()["layers"][0]["x"], -32.0);
+    canvas(&["redo", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(workspace.inspect()["layers"][0]["x"], -80.0);
+    let clear = json!({"action":"clear","board":"west"});
+    assert_eq!(edit(clear.clone())["guide_count"], 2);
+    let before = fs::read(&path).unwrap();
+    attempt("edit-layout-guides", &clear, &revision());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    canvas(&["undo", PROJECT]);
+    assert_eq!(list("west")["guides"].as_array().unwrap().len(), 3);
+    canvas(&["remove-board", PROJECT, "west"]);
+    assert!(workspace.inspect().get("artwork_guides").is_none());
+    canvas(&["undo", PROJECT]);
+    assert_eq!(list("west")["guides"].as_array().unwrap().len(), 3);
+}

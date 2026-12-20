@@ -415,6 +415,7 @@ function mount() {
         <button type="button" id="local-extension-open" aria-haspopup="dialog" hidden>${icon('book-open')}Local extensions…</button>
         <button type="button" id="font-collections-open" aria-haspopup="dialog" hidden>${icon('art-text')}Project fonts…</button>
         <button type="button" data-action="draw-appearance-open" aria-haspopup="dialog" hidden>${icon('paintbrush')}Patterns and live effects…</button>
+        <button type="button" data-action="artwork-guides-open" aria-haspopup="dialog" hidden>Layout guides…</button>
         <button type="button" data-action="draw-perspective-open" aria-haspopup="dialog" hidden>Perspective grid…</button>
         <button type="button" data-action="draw-compounds-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Compounds and Pathfinder…</button>
         <button type="button" data-action="canvas-components-open" aria-haspopup="dialog" hidden>${icon('layers-3')}Components…</button>
@@ -441,6 +442,7 @@ function mount() {
         <button type="button" id="photo-depth-edit-menu" data-action="photo-depth-edit" hidden>Exposure and crop…</button>
         <button type="button" data-action="open-png" title="JPEG, PNG, OpenRaster, PSD or PSB">${icon('image')}Open image as project…</button>
         <button type="button" data-action="place-png" title="JPEG or PNG">${icon('plus')}Place image…</button>
+        <button type="button" data-action="place-smart-stack" hidden>${icon('layers-3')}Stack exposures…</button>
         <button type="button" data-action="place-smart" hidden>${icon('layers-3')}Place Smart Object…</button>
         <button type="button" id="project-open-mov" data-action="video-open-mov" title="${movImportScope}" aria-description="${movImportScope}">${icon('folder-open')}Open movie as project…</button>
         <button type="button" id="studio-animation-open" data-action="import-animation" hidden>${icon('folder-open')}Import animation…</button>
@@ -463,6 +465,7 @@ function mount() {
     <input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden>
     <input id="open-png-file" type="file" accept=".jpg,.jpeg,.png,.ora,.psd,.psb,image/jpeg,image/png,${ORA_MEDIA},${PHOTOSHOP_MEDIA}" hidden>
     <input id="place-png-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
+    <input id="place-smart-stack-files" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" multiple hidden>
     <input id="place-smart-file" type="file" accept="${smartFileAccept}" hidden>
     <input id="open-mov-file" type="file" accept=".mov,.mp4,video/quicktime,video/mp4" hidden>
     <input id="open-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,.m4a,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac,audio/mp4" hidden>
@@ -787,7 +790,7 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
     </div>
-  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
+  </footer>${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -4681,6 +4684,191 @@ async function applyEnvelope(edit, revision) {
   return saved
 }
 
+function artworkGuideDialog() {
+  return `<dialog id="artwork-guide-dialog" aria-labelledby="artwork-guide-title">
+    <header class="video-track-heading"><h2 id="artwork-guide-title">Layout guides</h2>
+      <button type="button" data-guide-close>Close</button></header>
+    <p data-guide-board></p>
+    <form data-guide-edit>
+      <label>Guide<select name="guide"></select></label>
+      <label>Guide ID<input name="id" maxlength="128" required></label>
+      <label>Orientation<select name="orientation"><option value="horizontal">Horizontal</option><option value="vertical">Vertical</option></select></label>
+      <label>Position<input name="position" type="number" step="any" required></label>
+      <label>Units<select name="unit"><option value="px">Pixels</option><option value="percent">Percent</option></select></label>
+      <button type="submit" data-guide-save>Add guide</button>
+      <div class="guide-buttons" data-guide-settings hidden>
+        <button type="button" data-guide-visibility>Hide guide</button>
+        <button type="button" data-guide-lock>Lock guide</button>
+        <button type="button" data-guide-remove>Remove guide</button>
+      </div>
+    </form>
+    <button type="button" data-guide-clear>Clear visible unlocked guides</button>
+    <form data-guide-snap hidden>
+      <fieldset><legend>Snap selected layer</legend>
+        <p data-guide-target></p>
+        <label>Proposed X<input name="x" type="number" step="any" required></label>
+        <label>Proposed Y<input name="y" type="number" step="any" required></label>
+        <label>Horizontal anchor<select name="anchorX"><option value="start">Left</option><option value="center">Center</option><option value="end">Right</option></select></label>
+        <label>Vertical anchor<select name="anchorY"><option value="start">Top</option><option value="center">Center</option><option value="end">Bottom</option></select></label>
+        <label>Tolerance in pixels<input name="tolerance" type="number" value="8" min="0" max="256" step="any" required></label>
+        <button type="submit">Preview snap</button>
+        <button type="button" data-guide-apply disabled>Apply snap</button>
+      </fieldset>
+    </form>
+    <p data-guide-status role="status"></p>
+    <button type="button" data-guide-reload>Reload saved guides</button>
+  </dialog>`
+}
+
+function artworkGuidesFor(boardId) {
+  const guides = doc.artwork_guides
+  return guides && Object.hasOwn(guides,boardId) ? guides[boardId] : []
+}
+
+function layoutGuideCoordinate(guide, board) {
+  const vertical = guide.orientation==='vertical'
+  const extent = vertical ? board.width : board.height
+  const local = guide.position.unit==='percent' ? extent*(guide.position.value/100) : guide.position.value
+  return {local, world:(vertical ? board.x : board.y)+local, extent, vertical}
+}
+
+function openArtworkGuides() {
+  if (!['draw','canvas'].includes(mode) || busy) return
+  const boardId = activeBoard().id, target = doc.selection
+  const dialog = $('#artwork-guide-dialog')
+  const element = name => dialog.querySelector('[data-guide-'+name+']')
+  const form = element('edit'), snap = element('snap'), status = element('status')
+  const fields = form.elements, snapFields = snap.elements
+  let revision, board, guides, current, reviewed, ticket=0, pending=false
+  const invalidate = () => {
+    ticket++
+    reviewed = null
+    element('apply').disabled = true
+  }
+  function showGuide() {
+    current = guides.find(guide=>guide.id===fields.guide.value)
+    const locked = Boolean(board.locked || current?.locked)
+    fields.id.value = current?.id ?? ''
+    fields.id.disabled = Boolean(current || board.locked)
+    fields.orientation.value = current?.orientation ?? 'horizontal'
+    fields.orientation.disabled = fields.id.disabled
+    fields.position.value = current?.position.value ?? 0
+    fields.unit.value = current?.position.unit ?? 'px'
+    fields.position.disabled = locked
+    fields.unit.disabled = locked
+    element('save').textContent = current ? 'Move guide' : 'Add guide'
+    element('save').disabled = locked
+    element('settings').hidden = !current
+    element('visibility').textContent = current?.visible ? 'Hide guide' : 'Show guide'
+    element('lock').textContent = current?.locked ? 'Unlock guide' : 'Lock guide'
+    element('visibility').disabled = board.locked
+    element('lock').disabled = board.locked
+    element('remove').disabled = locked
+  }
+  function render(selected = '') {
+    invalidate()
+    revision = doc.revision
+    board = artboards().find(item=>item.id===boardId)
+    if (!board) { dialog.close(); say('The artboard no longer exists.'); return }
+    guides = artworkGuidesFor(boardId)
+    element('board').textContent = board.name + (board.locked ? ' · Locked' : '')
+    fields.guide.replaceChildren(new Option('New guide',''),...guides.map(guide=>{
+      const {world,local,extent}=layoutGuideCoordinate(guide,board)
+      const state = [!guide.visible && 'Hidden',guide.locked && 'Locked',
+        (local<0 || local>extent) && 'Outside artboard'].filter(Boolean).map(text=>' · '+text).join('')
+      return new Option(`${guide.id} · ${guide.orientation} · ${Number(world.toFixed(3))} px${state}`,guide.id)
+    }))
+    fields.guide.value = guides.some(guide=>guide.id===selected) ? selected : ''
+    showGuide()
+    element('clear').disabled = board.locked || !guides.some(guide=>guide.visible && !guide.locked)
+    const layer = layers.get(target)
+    snap.hidden = board.locked || !layer || itemLocked(layer) || !guides.some(guide=>{
+      const {local,extent}=layoutGuideCoordinate(guide,board)
+      return guide.visible && local>=0 && local<=extent
+    })
+    if (layer) {
+      element('target').textContent = title(layer)
+      snapFields.x.value = layer.x
+      snapFields.y.value = layer.y
+    }
+  }
+  async function run(work) {
+    if (pending) return
+    pending = true
+    status.textContent = ''
+    try { await work() }
+    catch(error) { status.textContent = error.message }
+    finally { pending = false }
+  }
+  const post = (route,body) => request(projectPrefix+'/'+route,{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,...body})})
+  async function edit(action, values, selected = current?.id) {
+    const result=await post('edit-layout-guides',{edit:{action,...(action==='snap' ? {} : {board:boardId}),...values}})
+    await reloadState()
+    render(selected)
+    status.textContent = action==='clear' ? `Cleared. Remaining guides: ${result.guide_count}.` : 'Saved.'
+  }
+  fields.guide.onchange=showGuide
+  form.onsubmit=event=>{
+    event.preventDefault()
+    const position={unit:fields.unit.value,value:fields.position.valueAsNumber}
+    if (current) run(()=>edit('move',{id:current.id,position}))
+    else {
+      const guide={id:fields.id.value,orientation:fields.orientation.value,position}
+      run(()=>edit('add',{guide},guide.id))
+    }
+  }
+  element('visibility').onclick=()=>run(()=>edit('set',{id:current.id,visible:!current.visible}))
+  element('lock').onclick=()=>run(()=>edit('set',{id:current.id,locked:!current.locked}))
+  element('remove').onclick=()=>run(()=>edit('remove',{id:current.id},''))
+  element('clear').onclick=()=>run(()=>edit('clear',{},''))
+  element('close').onclick=()=>dialog.close()
+  element('reload').onclick=()=>run(async()=>{
+    await reloadState()
+    render(current?.id)
+    status.textContent='Guides reloaded.'
+  })
+  dialog.onclose=invalidate
+  snap.oninput=invalidate
+  snap.onsubmit=event=>{
+    event.preventDefault()
+    invalidate()
+    const currentTicket=ticket
+    const proposal={board:boardId,id:target,x:snapFields.x.valueAsNumber,y:snapFields.y.valueAsNumber,
+      tolerance:snapFields.tolerance.valueAsNumber,anchor_x:snapFields.anchorX.value,anchor_y:snapFields.anchorY.value}
+    run(async()=>{
+      const {plan}=await post('preview-guide-snap',{request:proposal})
+      if (!dialog.open || ticket!==currentTicket) return
+      reviewed=proposal
+      element('apply').disabled=false
+      const matches=[plan.vertical,plan.horizontal].filter(Boolean).join(', ')
+      status.textContent=`Snap to ${Number(plan.x.toFixed(3))}, ${Number(plan.y.toFixed(3))} px · ${matches}`
+    })
+  }
+  element('apply').onclick=()=>run(()=>reviewed && edit('snap',{request:reviewed}))
+  render()
+  status.textContent=''
+  dialog.showModal()
+}
+
+function drawArtworkGuides(svg,board) {
+  if (!['draw','canvas'].includes(mode)) return
+  const guides = artworkGuidesFor(board.id)
+  if (!guides.length) return
+  const overlay=svgEl('g',{'pointer-events':'none','aria-hidden':'true','data-artwork-guides':''})
+  for (const guide of guides) {
+    const {local,world,extent,vertical}=layoutGuideCoordinate(guide,board)
+    if (!guide.visible || local<0 || local>extent) continue
+    const coordinates = vertical
+      ? {x1:world,x2:world,y1:board.y,y2:board.y+board.height}
+      : {x1:board.x,x2:board.x+board.width,y1:world,y2:world}
+    overlay.append(svgEl('line',{...coordinates,'data-artwork-guide':guide.id,
+      'vector-effect':'non-scaling-stroke',stroke:guide.locked ? '#afbef1' : '#6cb9ff','stroke-width':1,
+      'stroke-dasharray':guide.locked ? '4 3' : 'none'}))
+  }
+  svg.append(overlay)
+}
+
 function drawPerspectiveDialog() {
   return `<dialog id="draw-perspective-dialog" aria-labelledby="draw-perspective-heading">
     <header class="video-track-heading"><h2 id="draw-perspective-heading">Perspective grid</h2>
@@ -4980,8 +5168,9 @@ function syncWorkspace() {
   $('#project-menu [data-action="plugin-bounce-open"]').hidden = mode !== 'audio'
   $('#copy-selection').hidden = $('#paste-selection').hidden = !hasArtworkViewport()
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
-  $('#project-menu [data-action="place-smart"]').hidden = !photo
+  for (const action of ['place-smart', 'place-smart-stack']) $('#project-menu [data-action="' + action + '"]').hidden = !photo
   $('#project-menu [data-action="draw-compounds-open"]').hidden = mode !== 'draw'
+  $('#project-menu [data-action="artwork-guides-open"]').hidden = !['draw','canvas'].includes(mode)
   $('#project-menu [data-action="draw-perspective-open"]').hidden = mode !== 'draw'
   $('#project-menu [data-action="draw-appearance-open"]').hidden = mode !== 'draw'
   for (const control of document.querySelectorAll('[data-vector-pdf], [data-draw-animation]')) control.hidden=mode!=='draw'
@@ -19212,9 +19401,25 @@ function photoSmartDialog() {
     <div class="photo-smart-workbench" id="photo-smart-workbench" hidden>
       <figure>
         <img id="photo-smart-preview" alt="Saved composition of the embedded source">
-        <figcaption class="muted">Saved source preview</figcaption>
+        <figcaption class="muted" id="photo-smart-preview-label">Saved source preview</figcaption>
       </figure>
       <div class="photo-smart-edit">
+        <div class="photo-smart-stack" id="photo-smart-stack" hidden>
+          <label for="photo-smart-stack-mode">Stack mode</label>
+          <select id="photo-smart-stack-mode">
+            <option value="none">None (normal layers)</option>
+            <option value="mean">Mean</option>
+            <option value="median">Median</option>
+            <option value="minimum">Minimum</option>
+            <option value="maximum">Maximum</option>
+            <option value="range">Range</option>
+            <option value="summation">Summation</option>
+          </select>
+          <div class="line">
+            <button type="button" id="photo-smart-stack-preview">Preview mode</button>
+            <button type="button" id="photo-smart-stack-apply" class="cta">Apply stack mode</button>
+          </div>
+        </div>
         <label for="photo-smart-layer">Source layer</label>
         <select id="photo-smart-layer"></select>
         <form id="photo-smart-form">
@@ -19255,12 +19460,12 @@ function readSmartFile(input) {
   return file
 }
 
-function chooseSmartSource(control) {
+function chooseSmartSource(control, stack = false) {
   if (mode !== 'photo' || busy || importing || drag) return
   $('#project-menu').hidePopover()
   const {x, y} = activeBoard()
-  smartPlacement = {id: uniqueLayerId('smart-object'), revision: doc.revision, x, y}
-  $('#place-smart-file').click()
+  smartPlacement = {id: uniqueLayerId(stack ? 'exposure-stack' : 'smart-object'), revision: doc.revision, x, y}
+  $(stack ? '#place-smart-stack-files' : '#place-smart-file').click()
   if (control.closest('#project-menu')) focusControl($('.project-name'))
 }
 
@@ -19304,6 +19509,70 @@ async function placeSmartSource(event) {
   }
 }
 
+async function placeSmartStack(event) {
+  const fields = smartPlacement
+  smartPlacement = null
+  const input = event.currentTarget
+  const files = [...input.files]
+  input.value = ''
+  if (!fields || !files.length || mode !== 'photo' || busy || importing || drag) return
+  if (files.length < 2 || files.length > 12 || files.some(file => !file.size)
+      || files.reduce((size, file) => size + file.size, 0) > smartSourceLimit) {
+    say('Choose 2 to 12 PNG or JPEG exposures totaling at most 8 MiB.', true)
+    return
+  }
+  const parts = files.flatMap(file => {
+    const length = new DataView(new ArrayBuffer(4))
+    length.setUint32(0, file.size, true)
+    return [length.buffer, file]
+  })
+  try {
+    focusedGroup = null
+    grouping = false
+    groupPicks.clear()
+    tool = 'select'
+    await sendSmartSource('place-smart-stack', new Blob(parts), fields)
+    syncWorkspace()
+    say('Exposure stack placed in Median mode.')
+  } catch (error) {
+    say(error.message, true)
+  }
+}
+
+function resetSmartStackPreview(session) {
+  if (session.stackPreview) URL.revokeObjectURL(session.stackPreview)
+  session.stackPreview = undefined
+  if (session.data) $('#photo-smart-preview').src = pngAssetPath(session.data.preview)
+  $('#photo-smart-preview-label').textContent = 'Saved source preview'
+  $('#photo-smart-preview').alt = 'Saved composition of the embedded source'
+}
+
+async function previewSmartStack() {
+  const session = smartSession
+  if (!session?.data || busy || session.working || session.revision !== doc.revision) return
+  const mode = $('#photo-smart-stack-mode').value
+  smartControlsBusy(true)
+  smartStatus('Rendering stack preview…')
+  try {
+    const response = await fetch(smartUrl('smart-stack-preview.png', session) + '&mode=' + encodeURIComponent(mode), {cache: 'no-store'})
+    if (!response.ok) await jsonReply(response)
+    const blob = await response.blob()
+    if (blob.type !== 'image/png') throw new Error('Studio did not return a stack preview image.')
+    if (session.revision !== doc.revision) throw new Error('The project changed. Reload the saved contents.')
+    resetSmartStackPreview(session)
+    session.stackPreview = URL.createObjectURL(blob)
+    $('#photo-smart-preview').src = session.stackPreview
+    $('#photo-smart-preview').alt = 'Proposed composition of the embedded source'
+    $('#photo-smart-preview-label').textContent = 'Proposed stack preview'
+    smartStatus('Stack preview ready.')
+  } catch (error) {
+    smartStatus('', error.message)
+  } finally {
+    smartControlsBusy(false)
+    focusControl($('#photo-smart-stack-preview')) || focusControl($('#photo-smart-title'))
+  }
+}
+
 function smartStatus(status = '', error = '') {
   for (const [id, message] of [['status', status], ['error', error]]) {
     const node = $('#photo-smart-' + id)
@@ -19326,6 +19595,12 @@ function smartFormState() {
   const sourceLocked = source?.locked
   $('#photo-smart-fields').disabled = !source || stale || hostLocked || sourceLocked
   $('#photo-smart-apply').disabled = false
+  const stackMode = $('#photo-smart-stack-mode')
+  $('#photo-smart-stack').hidden = !session.data?.supports_stack_modes && (!session.data?.stack_mode || session.data.stack_mode === 'none')
+  stackMode.disabled = stale
+  const changingMode = stackMode.value !== session.data?.stack_mode
+  $('#photo-smart-stack-preview').disabled = stale || !changingMode
+  $('#photo-smart-stack-apply').disabled = stale || hostLocked || !changingMode
   $('#photo-smart-close').disabled = session.working
   $('#photo-smart-layer').disabled = !source || stale
   $('#photo-smart-refresh').disabled = false
@@ -19393,7 +19668,8 @@ async function inspectSmartContents(sourceId) {
     select.replaceChildren(...layers.slice().reverse().map(layer => new Option(title(layer), layer.id)))
     const preferred = [sourceId, data.document.selection].find(id => layers.some(layer => layer.id === id))
     if (preferred) select.value = preferred
-    $('#photo-smart-preview').src = pngAssetPath(data.preview)
+    resetSmartStackPreview(session)
+    $('#photo-smart-stack-mode').value = data.stack_mode ?? 'none'
     $('#photo-smart-summary').textContent = `${data.width} × ${data.height} px · ${layers.length} source ${layers.length === 1 ? 'layer' : 'layers'} · ${data.instances} linked ${data.instances === 1 ? 'instance' : 'instances'}`
     $('#photo-smart-actions').hidden = $('#photo-smart-workbench').hidden = false
     setSmartLayerFields()
@@ -19462,7 +19738,8 @@ async function commitSmartEdit(change, sourceId, message) {
   }
   await inspectSmartContents(sourceId)
   if (session.data) smartStatus(message)
-  focusControl($('#photo-smart-apply')) || focusControl($('#photo-smart-title'))
+  const focus = change.op === 'set_smart_stack_mode' ? '#photo-smart-stack-mode' : '#photo-smart-apply'
+  focusControl($(focus)) || focusControl($('#photo-smart-title'))
 }
 
 async function replaceSmartContents(event) {
@@ -19510,6 +19787,19 @@ function setupPhotoSmartObjects() {
   const dialog = $('#photo-smart-dialog')
   const confirm = $('#photo-smart-raster-confirm')
   $('#place-smart-file').addEventListener('change', placeSmartSource)
+  $('#place-smart-stack-files').addEventListener('change', placeSmartStack)
+  $('#photo-smart-stack-mode').addEventListener('change', () => {
+    if (!smartSession) return
+    resetSmartStackPreview(smartSession)
+    smartStatus()
+    smartFormState()
+  })
+  $('#photo-smart-stack-preview').addEventListener('click', previewSmartStack)
+  $('#photo-smart-stack-apply').addEventListener('click', () => {
+    if (smartSession) commitSmartEdit({
+      op: 'set_smart_stack_mode', id: smartSession.id, mode: $('#photo-smart-stack-mode').value,
+    }, $('#photo-smart-layer').value, 'Stack mode saved.')
+  })
   $('#photo-smart-close').addEventListener('click', () => dialog.close())
   $('#photo-smart-refresh').addEventListener('click', async () => {
     await inspectSmartContents($('#photo-smart-layer').value)
@@ -19534,6 +19824,7 @@ function setupPhotoSmartObjects() {
   dialog.addEventListener('cancel', event => { if (smartSession?.working) event.preventDefault() })
   dialog.addEventListener('close', () => {
     const opener = smartSession?.opener
+    if (smartSession) resetSmartStackPreview(smartSession)
     smartSession = undefined
     $('#photo-smart-preview').removeAttribute('src')
     focusControl(opener) || focusControl($('#photo-smart-open')) || focusControl($('#stage'))
@@ -19547,6 +19838,7 @@ function photoTools() {
     <button type="button" data-action="open-png" aria-description="Open JPEG, PNG, OpenRaster, PSD or PSB as a new project">${icon('folder-open')}Open image…</button>
     <button type="button" class="cta" data-action="place-png" aria-description="Place JPEG or PNG as a layer">${icon('plus')}Place image…</button>
     <button type="button" data-action="photo-new-layer">${icon('layers-3')}New layer…</button>
+    <button type="button" data-action="place-smart-stack">Stack exposures…</button>
     <button type="button" data-action="place-smart">${icon('layers-3')}Place Smart Object…</button>
     <small class="photo-formats muted">JPEG, PNG, ORA, PSD, PSB</small>
   </div>`
@@ -29400,6 +29692,7 @@ function draw() {
     targets.set(layer.id,guide)
   }
   drawPerspectiveGuide(art,board)
+  drawArtworkGuides(art,board)
   drawEnvelopeGuide(art, layer)
   const target = targets.get(selectionGroup || layer?.id)
   if (mask && target) {
@@ -31720,7 +32013,7 @@ document.addEventListener('click', async event => {
   else if (['penpot-open','penpot-place','penpot-refresh','penpot-export'].includes(action)) canvasPenpotPanel?.open(action.slice(7),control)
   else if (action==='canvas-components-open') canvasComponentsPanel?.open(control)
   else if (['idml-open','idml-place','idml-export'].includes(action)) openIdmlDialog(action.slice(5),control)
-  else if (action === 'place-smart') chooseSmartSource(control)
+  else if (action === 'place-smart' || action === 'place-smart-stack') chooseSmartSource(control, action === 'place-smart-stack')
   else if (action === 'photo-smart-open') openSmartContents(control)
   else if (action === 'type-on-path') openTypeEditor(null, displayedLayer(), control, true)
   else if (action === 'type-edit') {
@@ -31813,6 +32106,7 @@ document.addEventListener('click', async event => {
   else if (action.startsWith('canvas-frame-item-')) canvasFrameItemAction(action)
   else if (['canvas-frame-clear','canvas-frame-discard','canvas-frame-review'].includes(action)) canvasFrameAction(action)
   else if (action === 'group-create') createGroup()
+  else if (action === 'artwork-guides-open') { $('#project-menu').hidePopover(); openArtworkGuides() }
   else if (action === 'draw-perspective-open') { $('#project-menu').hidePopover(); openDrawPerspective() }
   else if (action === 'draw-compounds-open') drawCompoundPanel?.open(control,value)
   else if (action === 'vector-pdf') vectorPdfPanel?.open(value,control)

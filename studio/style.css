@@ -2740,6 +2740,8 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
   background:repeating-conic-gradient(var(--input) 0% 25%,var(--surface) 0% 50%) 0/18px 18px}
 .photo-smart-workbench figcaption,.photo-smart-edit label{font-size:11px}
 .photo-smart-edit{display:grid;gap:6px;min-width:0}
+.photo-smart-stack{display:grid;gap:6px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.photo-smart-stack .line{flex-wrap:wrap;gap:6px}
 #photo-smart-fields{min-width:0;border:0;padding:0;margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 #photo-smart-fields label{display:grid;gap:3px;min-width:0}
 #photo-smart-fields :is(label:first-child,button){grid-column:1/-1}
@@ -4016,3 +4018,13 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #draw-perspective-dialog .perspective-visible{display:flex;align-items:center;gap:6px}
 #draw-perspective-dialog [hidden]{display:none}
 #draw-perspective-dialog svg{width:100%;height:90px;margin:0 0 4px}
+
+#artwork-guide-dialog{width:min(500px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+#artwork-guide-dialog form,#artwork-guide-dialog fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 8px;padding:0;min-width:0}
+#artwork-guide-dialog fieldset{grid-column:1/-1;border:1px solid var(--line);padding:8px}
+#artwork-guide-dialog label{display:grid;gap:4px;min-width:0}
+#artwork-guide-dialog :is(input,select){width:100%;min-width:0}
+#artwork-guide-dialog label:has(select[name=guide]),#artwork-guide-dialog .guide-buttons,#artwork-guide-dialog [data-guide-target]{grid-column:1/-1}
+#artwork-guide-dialog .guide-buttons{display:flex;flex-wrap:wrap;gap:6px}
+#artwork-guide-dialog [hidden]{display:none}
+#artwork-guide-dialog [data-guide-status]{overflow-wrap:anywhere}
