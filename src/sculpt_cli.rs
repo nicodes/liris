@@ -17,6 +17,7 @@ use crate::Result;
 
 pub(crate) mod animation;
 pub(crate) mod components;
+pub(crate) mod decal;
 pub(crate) mod density;
 pub(crate) mod geometry;
 pub(crate) mod lighting;
@@ -28,6 +29,9 @@ pub(crate) mod rigging;
 pub(super) const VERBS: &[&str] = &[
     "read-sbs",
     "read-detail-source",
+    "read-texture-decals",
+    "preview-texture-decal",
+    "edit-texture-decal",
     "read-components",
     "select-components",
     "preview-component-edit",

@@ -274,8 +274,14 @@ impl Document {
 
     pub(crate) fn edit_sculpt_modifiers(&mut self, edit: ModifierEdit) -> Result<(), String> {
         let id = &edit.target.object;
-        if self.sculpt_object_state(id)?.asset != edit.target.base_asset {
+        let state = self.sculpt_object_state(id)?;
+        if state.asset != edit.target.base_asset {
             return Err("The Sculpt base mesh changed. Inspect its modifier stack again.".into());
+        }
+        if state.has_texture_decals() {
+            return Err(
+                "Remove or flatten editable decals before changing the modifier stack".into(),
+            );
         }
         if let ModifierOperation::ApplyFirst { id: modifier_id } = &edit.operation {
             let first = self

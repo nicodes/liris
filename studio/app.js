@@ -812,7 +812,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   <dialog id="path-simplify-dialog" aria-labelledby="path-simplify-title">
     <form id="path-simplify-form">
       <div class="between"><h2 id="path-simplify-title">Simplify path</h2>
@@ -1178,6 +1178,19 @@ function mount() {
   setupSheetExport()
   $('#sculpt-texture-file').addEventListener('change', uploadSculptTexture)
   setupSculptTextureEditor()
+  SculptDecal.setup({
+    scope: () => {
+      if (mode !== 'sculpt' || !doc?.sculpt) return null
+      const {material,tile,texture}=sculptTextureSlot()
+      if (!texture) return null
+      return {prefix:projectPrefix,revision:doc.revision,asset:doc.sculpt.asset,object:doc.sculpt_scene?.active,
+        material,tile,texture,bounds:doc.sculpt.base_bounds,blocked:Boolean(busy || sculptDraft)}
+    },
+    bytes:fileBase64,
+    save:(edit,revision,onError)=>apply([{op:'edit_texture_decal',edit}],revision,onError),
+    reply:jsonReply,
+    latest:async()=>{const state=await readState(stateTag);if(state&&state.next.revision>doc.revision)acceptState(state)}
+  })
   $('#open-scene-glb-file').addEventListener('change', event => importSculptMesh(event, false, true))
   $('#open-obj-file').addEventListener('change', event => importSculptMesh(event, false))
   $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
@@ -28289,6 +28302,7 @@ function sculptTextureInspector() {
     </div>
     <p class="muted">${channels.length>1?'Remove roughness and metallic maps, then flatten before replacing the color PNG.':
       texture?.layers?.length?'Flatten this texture before replacing the color PNG.':'Color textures appear in Shaded and Color.'}</p>
+    ${texture?'<button type="button" id="sculpt-decal-open" data-action="sculpt-decal" aria-haspopup="dialog">Decals…</button>':''}
     <button type="button" id="sculpt-bake-open" data-action="sculpt-bake" aria-haspopup="dialog" ${!Number.isInteger(tile)||blocked?'disabled':''}>Bake maps…</button>
     ${sculptMeshMapControls(material,tile,blocked)}
     <p id="sculpt-texture-note" role="status" class="muted"${sculptTextureNote ? '' : ' hidden'}>${escape(sculptTextureNote)}</p>
@@ -29715,6 +29729,10 @@ function beginSculptPaint(editor, point, pointer) {
   if (!payload) return false
   if (texture.layers?.length) payload.layer=layer.id
   const mask=sculptMaskPaintTarget(editor,layer), channel=sculptScalarChannel(editor)
+  if (layer.decal && !mask) {
+    sculptPaintStatus('Edit the projector or paint this decal’s layer mask.')
+    return false
+  }
   if (mask || channel) {
     const erase=editor.tool==='erase', field=$(mask?'#sculpt-mask-value':'#sculpt-channel-value')
     if (!mask && erase && !layer[channel]) {sculptPaintStatus('Add paint to this channel before erasing.');return false}
@@ -30033,6 +30051,7 @@ function syncSculptStage() {
   }
   syncSculptTextureEditor()
   syncSculptBake()
+  SculptDecal.sync()
   SculptSceneStudio.sync()
   SculptAnimationStudio.sync()
   SculptPhysicsStudio.sync()
@@ -30323,6 +30342,7 @@ async function sculptAction(action, value) {
   else if (action === 'sculpt-texture-remove') removeSculptTexture()
   else if (action === 'sculpt-texture-download') downloadSculptTexture()
   else if (action === 'sculpt-bake') openSculptBake()
+  else if (action === 'sculpt-decal') SculptDecal.open()
   else if (action === 'sculpt-mesh-map-set') {
     sculptMeshMapFileTarget=sculptMeshMapTarget()
     $('#sculpt-mesh-map-file').click()

@@ -3926,6 +3926,7 @@ enum Post {
     },
     SculptRig(Option<String>, u64),
     SculptModifiers(Option<String>, u64),
+    SculptDecal(Option<String>, u64),
     SculptGeometry(Option<String>, u64),
     SculptOrganic(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
@@ -4237,6 +4238,12 @@ impl Post {
             return Ok(Self::SculptOrganic(
                 project.map(str::to_owned),
                 required_revision(query, "Sculpt brush")?,
+            ));
+        }
+        if endpoint == "sculpt-decal" {
+            return Ok(Self::SculptDecal(
+                project.map(str::to_owned),
+                required_revision(query, "Sculpt decal preview")?,
             ));
         }
         if endpoint == "sculpt-modifiers" {
@@ -7048,6 +7055,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sculpt-components.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-decal.js" => (
+            include_bytes!("../studio/sculpt-decal.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-geometry.js" => (
             include_bytes!("../studio/sculpt-geometry.js"),
             "text/javascript; charset=utf-8",
@@ -7389,6 +7400,11 @@ where
         Post::EpisodeThumbnail(..) => (JSON, 4096, "Expected bounded thumbnail options"),
         Post::SculptOrganic(..) => (JSON, 32 * 1024, "Expected a bounded Sculpt brush request"),
         Post::SculptModifiers(..) => (JSON, 8192, "Expected a bounded Sculpt modifier request"),
+        Post::SculptDecal(..) => (
+            JSON,
+            liris::DECAL_SOURCE_MAX_BYTES.div_ceil(3) * 4 + 8192,
+            "Expected a bounded Sculpt decal preview and an optional PNG up to 8 MiB",
+        ),
         Post::SculptPhysics(..) => (JSON, 32, "Expected an empty Sculpt physics bake request"),
         Post::SculptPath(..) => (JSON, 8192, "Expected bounded Sculpt path render settings"),
         Post::SculptDense { .. } => (

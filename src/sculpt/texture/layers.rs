@@ -17,6 +17,9 @@ use crate::{
 };
 
 mod channel;
+mod decal;
+pub use decal::DECAL_SOURCE_MAX_BYTES;
+pub(crate) use decal::TextureDecalEdit;
 mod mask;
 mod plane;
 use channel::Plane;
@@ -57,6 +60,12 @@ pub(crate) struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     roughness: Option<Plane>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) decal: Option<decal::Decal>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -157,6 +166,7 @@ impl Layer {
             visible: true,
             mask: None,
             roughness: None,
+            decal: None,
             metallic: None,
         }
     }
@@ -169,6 +179,12 @@ impl Layer {
         }
         if let Some(mask) = &self.mask {
             mask.validate()?;
+        }
+        if let Some(decal) = &self.decal {
+            decal.validate()?;
+            if self.roughness.is_some() || self.metallic.is_some() {
+                return Err("decal layers only carry projected base color and alpha".into());
+            }
         }
         for plane in [&self.roughness, &self.metallic].into_iter().flatten() {
             plane.validate()?;
@@ -237,6 +253,7 @@ impl Texture {
     pub(in crate::sculpt) fn pixel_cost(&self) -> u64 {
         pixel_count(self.width, self.height)
             * (1 + self.layers.as_deref().map_or(0, stack_assets) as u64)
+            + self.layers.as_deref().map_or(0, decal_source_pixels)
     }
 
     pub(super) fn paint_source<'a>(&'a self, id: Option<&str>) -> Result<&'a str, String> {
@@ -246,6 +263,12 @@ impl Texture {
             Some(layers) => {
                 let id = id.ok_or("painting a layered texture requires an explicit layer ID")?;
                 let layer = &layers[layer_index(layers, id)?];
+                if layer.decal.is_some() {
+                    return Err(
+                        "edit the decal projector or paint its mask instead of its baked color"
+                            .into(),
+                    );
+                }
                 if !layer.visible {
                     return Err(format!("cannot paint hidden texture layer {id:?}"));
                 }
@@ -257,6 +280,14 @@ impl Texture {
 
 fn stack_assets(stack: &[Layer]) -> usize {
     stack.iter().map(|layer| layer.assets().count()).sum()
+}
+
+fn decal_source_pixels(stack: &[Layer]) -> u64 {
+    stack
+        .iter()
+        .filter_map(|layer| layer.decal.as_ref())
+        .map(decal::Decal::source_pixels)
+        .sum()
 }
 
 fn layer_limit() -> String {
@@ -299,6 +330,22 @@ impl Sculpt {
     }
 
     fn check_stack_pixels(&self, index: usize, layers: usize) -> Result<(), String> {
+        self.check_stack_budget(
+            index,
+            layers,
+            self.textures[index]
+                .layers
+                .as_deref()
+                .map_or(0, decal_source_pixels),
+        )
+    }
+
+    fn check_stack_budget(
+        &self,
+        index: usize,
+        layers: usize,
+        source_pixels: u64,
+    ) -> Result<(), String> {
         let other = self
             .textures
             .iter()
@@ -308,6 +355,7 @@ impl Sculpt {
             .sum::<u64>();
         let texture = &self.textures[index];
         if other
+            + source_pixels
             + self.mesh_map_pixels()
             + pixel_count(texture.width, texture.height) * (1 + layers as u64)
             > SCULPT_TEXTURE_MAX_PIXELS
@@ -466,7 +514,7 @@ impl Document {
         work: &mut u64,
     ) -> Result<(), String> {
         let sculpt = self.sculpt.as_mut().expect("texture slot");
-        sculpt.check_stack_pixels(index, stack_assets(&stack))?;
+        sculpt.check_stack_budget(index, stack_assets(&stack), decal_source_pixels(&stack))?;
         let texture = &mut sculpt.textures[index];
         let same_keys = visible_key(texture.stack().iter()) == visible_key(stack.iter());
         if !same_keys {

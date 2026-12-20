@@ -9,7 +9,9 @@ use crate::raster::{
 };
 
 mod layers;
+pub use layers::DECAL_SOURCE_MAX_BYTES;
 pub use layers::SCULPT_TEXTURE_MAX_LAYERS;
+pub(crate) use layers::TextureDecalEdit;
 pub(crate) use layers::{
     AddTextureLayer, AddTextureMask, Channel, CopyTextureMask, DuplicateTextureLayer,
     FillTextureChannel, MaskEdit, SetTextureLayer, SetTextureMask, validate_composites,
@@ -121,6 +123,9 @@ impl Sculpt {
                             .flat_map(layers::Layer::assets),
                     )
                     .map(|asset| (asset, texture.width, texture.height))
+                    .chain(texture.layers.iter().flatten().filter_map(|layer| {
+                        layer.decal.as_ref().map(|decal| decal.source_reference())
+                    }))
             })
             .chain(
                 self.mesh_maps
@@ -168,12 +173,45 @@ impl Sculpt {
                 return Err("duplicate Sculpt texture slot".into());
             }
             texture.validate_layers()?;
+            self.validate_decal_dependency(texture)?;
             pixels += texture.pixel_cost();
         }
         if pixels > SCULPT_TEXTURE_MAX_PIXELS {
             return Err(format!(
                 "Sculpt textures exceed the {SCULPT_TEXTURE_MAX_PIXELS} decoded pixel budget"
             ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_texture_decals(&self) -> bool {
+        self.textures
+            .iter()
+            .flat_map(|texture| texture.layers.iter().flatten())
+            .any(|layer| layer.decal.is_some())
+    }
+
+    pub(crate) fn validate_decal_dependencies(&self) -> Result<(), String> {
+        for texture in &self.textures {
+            self.validate_decal_dependency(texture)?;
+        }
+        Ok(())
+    }
+
+    fn validate_decal_dependency(&self, texture: &Texture) -> Result<(), String> {
+        for decal in texture
+            .layers
+            .iter()
+            .flatten()
+            .filter_map(|layer| layer.decal.as_ref())
+        {
+            if decal.mesh() != self.asset
+                || !self.modifiers.is_empty()
+                || self.rig.is_some()
+                || self.organic.is_some()
+            {
+                return Err("remove or flatten the retained decal before changing its base mesh, UVs, modifiers, or rig".into());
+            }
         }
         Ok(())
     }

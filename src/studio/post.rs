@@ -142,6 +142,7 @@ impl Studio {
             | Post::SculptDense { .. }
             | Post::SculptRig(..)
             | Post::SculptModifiers(..)
+            | Post::SculptDecal(..)
             | Post::SculptGeometry(..)
             | Post::SculptOrganic(..)
             | Post::ImportMesh(..)
@@ -2314,6 +2315,31 @@ impl Studio {
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::SculptDecal(project, revision) => {
+                let request: crate::sculpt_cli::decal::StudioPreview =
+                    decode(&body, "Invalid Sculpt decal preview")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let (bytes, report) = crate::sculpt_cli::decal::preview(
+                    &ProjectFile::new(path),
+                    revision,
+                    request.edit,
+                    request.view,
+                )
+                .map_err(ApiError::edit)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                let mut result = response(StatusCode::OK, PNG, body);
+                if let Ok(coverage) = HeaderValue::from_str(&report["coverage"].to_string()) {
+                    result
+                        .headers_mut()
+                        .insert("x-liris-decal-coverage", coverage);
+                }
+                Ok(result)
             }
             Post::SculptModifiers(project, revision) => {
                 let (_, path) = self.map_project(project.as_deref())?;

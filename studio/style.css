@@ -4782,3 +4782,15 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #audio-repeat-wave{display:flex;min-width:0;overflow:hidden;background:var(--input)}
 #audio-repeat-wave[hidden]{display:none}
 #audio-repeat-wave canvas{box-sizing:border-box;min-width:0;height:44px;border-inline-end:1px solid var(--accent)}
+
+#sculpt-decal-dialog{width:min(720px,calc(100% - 24px));max-height:calc(100% - 24px)}
+.sculpt-decal-scroll{max-height:65vh;overflow:auto;padding:0 3px}
+#sculpt-decal-form{display:grid;gap:8px}
+#sculpt-decal-form label{display:grid;gap:3px;min-width:0}
+#sculpt-decal-form input,#sculpt-decal-form select{min-width:0;width:100%}
+#sculpt-decal-form fieldset{min-width:0;padding:4px 8px 8px}
+.sculpt-decal-vector{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#sculpt-decal-results:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:8px}
+#sculpt-decal-results figure{margin:0;min-width:0}
+#sculpt-decal-results img{width:100%;height:clamp(112px,30vh,210px);object-fit:contain;background:var(--input)}
+.sculpt-decal-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px}

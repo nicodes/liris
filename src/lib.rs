@@ -291,16 +291,16 @@ pub use sculpt::physics as sculpt_physics;
 pub use sculpt::rigging as sculpt_rigging;
 pub use sculpt::scene as sculpt_scene;
 pub use sculpt::{
-    GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
-    SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE,
-    SCULPT_BAKE_MAX_DISTANCE, SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE,
-    SCULPT_BAKE_RAY_BUDGET, SCULPT_MESH_MAP_MAX_BYTES, SCULPT_MESH_MAP_MAX_COUNT,
-    SCULPT_MESH_MAP_MAX_DIMENSION, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS,
-    SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_LAYERS,
-    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SceneGlbExport, SceneGlbSummary,
-    SculptBakeCoverage, SculptBakeMap, SculptBakeOptions, SculptBakeProjection, SculptDetailSource,
-    SculptMeshMap, SculptRenderOptions, TexturePlacement, USD_MAX_BYTES, USDZ_MAX_BYTES,
-    is_valid_sculpt_material_name,
+    DECAL_SOURCE_MAX_BYTES, GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES,
+    ObjPlacement, SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE,
+    SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE, SCULPT_BAKE_MAX_DISTANCE, SCULPT_BAKE_MAX_RAYS,
+    SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE, SCULPT_BAKE_RAY_BUDGET, SCULPT_MESH_MAP_MAX_BYTES,
+    SCULPT_MESH_MAP_MAX_COUNT, SCULPT_MESH_MAP_MAX_DIMENSION, SCULPT_PNG_MAX_DIMENSION,
+    SCULPT_PNG_MAX_PIXELS, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION,
+    SCULPT_TEXTURE_MAX_LAYERS, SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SceneGlbExport,
+    SceneGlbSummary, SculptBakeCoverage, SculptBakeMap, SculptBakeOptions, SculptBakeProjection,
+    SculptDetailSource, SculptMeshMap, SculptRenderOptions, TexturePlacement, USD_MAX_BYTES,
+    USDZ_MAX_BYTES, is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 use timeline::captions::CaptionTracks;
@@ -1528,6 +1528,9 @@ enum Change {
     },
     CreateTexture(sculpt::texture::CreateTexture),
     AddTextureLayer(sculpt::texture::AddTextureLayer),
+    EditTextureDecal {
+        edit: sculpt::texture::TextureDecalEdit,
+    },
     SetTextureLayer(sculpt::texture::SetTextureLayer),
     DuplicateTextureLayer(sculpt::texture::DuplicateTextureLayer),
     RemoveTextureLayer {
@@ -2131,6 +2134,7 @@ impl Change {
             | Self::SculptCamera { .. }
             | Self::CreateTexture(_)
             | Self::AddTextureLayer(_)
+            | Self::EditTextureDecal { .. }
             | Self::SetTextureLayer(_)
             | Self::DuplicateTextureLayer(_)
             | Self::RemoveTextureLayer { .. }
@@ -2488,6 +2492,7 @@ impl Document {
                     &mut format_work,
                     &mut grid_recalculations,
                 )?;
+                candidate.validate_texture_decal_dependencies()?;
                 candidate.validate_hierarchy()?;
                 candidate.validate_compound_structure()?;
                 if compound_paint {
@@ -2769,6 +2774,9 @@ impl Document {
         if let Some(tiles) = self.sculpt.as_ref().and_then(Sculpt::material_tiles) {
             state["sculpt"]["material_tiles"] =
                 serde_json::to_value(tiles).expect("Sculpt tiles are JSON serializable");
+        }
+        if let Some(bounds) = self.sculpt_decal_base_bounds() {
+            state["sculpt"]["base_bounds"] = bounds;
         }
         if let Some(deck) = state.get_mut("docs").and_then(|docs| docs.get_mut("deck")) {
             docs::strip_slide_media(deck);
@@ -3391,6 +3399,9 @@ impl Document {
             Change::SculptCamera { edit } => self.edit_sculpt_camera(edit)?,
             Change::CreateTexture(args) => self.create_texture(args, processed_pixels)?,
             Change::AddTextureLayer(args) => self.add_texture_layer(args, processed_pixels)?,
+            Change::EditTextureDecal { edit } => {
+                self.edit_texture_decal(edit, processed_pixels)?;
+            }
             Change::SetTextureLayer(args) => self.set_texture_layer(args, processed_pixels)?,
             Change::DuplicateTextureLayer(args) => {
                 self.duplicate_texture_layer(args, processed_pixels)?
@@ -3819,6 +3830,7 @@ impl Document {
         self.validate_sculpt_physics()?;
         self.validate_sculpt_lighting()?;
         self.validate_sculpt_modifiers()?;
+        self.validate_texture_decal_dependencies()?;
         self.validate_sculpt_organic()?;
         self.validate_typography_budget()?;
         self.font_assets.referenced_by(

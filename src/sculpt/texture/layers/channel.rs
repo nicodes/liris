@@ -161,6 +161,9 @@ impl Document {
         layer: usize,
         channel: Channel,
     ) -> Result<(u32, u32), String> {
+        if stack[layer].decal.is_some() {
+            return Err("use a separate Paint layer for roughness or metallic".into());
+        }
         let sculpt = self.sculpt.as_ref().expect("texture slot");
         sculpt.check_stack_pixels(
             index,

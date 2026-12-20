@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 493a5c21be4bd282f2f024e5a068348e0705ab0cb224f1c1ebfb316662c69bb2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0b9c06e5a73e389ceada4051cf9d275506d8ed3aa29b20d80a8be296607ad5e0 -->
 
 # Liris
 
@@ -4573,6 +4573,19 @@ The CLI takes a linear `--value` from 0 to 1, defaulting to 1. The other brush s
 In **Paint texture**, choose the destination paint layer. Under **Mask**, choose the source in **Copy mask from**. Review any existing destination and check the replacement field if you want to overwrite it. Choose **Copy to selected layer**. Use **Undo texture edit** to restore the previous destination.
 
 `sculpt copy-texture-mask` takes the material, tile, source and destination layer IDs and saved revision. Use `--replace true` for an existing mask. Copying preserves the 16-bit values, enabled flag and mask background inside that tile. Later paints can change either layer independently.
+
+### Project an editable image decal
+
+In Sculpt, open **Textures**, select an existing material and UV tile, and choose **Decals**. Pick a local PNG for a new decal or select a saved decal to reposition it. Set the center, normal, up direction, size, roll and depth in base-mesh coordinates. Inspect the UV and model previews before applying.
+
+Only front-facing surfaces within the depth slab receive the projection. Limit depth when nearby surfaces should stay clear. Overlapping UV texels that would share the decal are refused. Use the texture layer’s mask, opacity or order to change the composite while keeping the projector editable. Remove or flatten the decal before replacing its base mesh or UVs or adding modifiers.
+
+```text
+liris sculpt read-texture-decals panel.json --if-revision 2
+liris sculpt preview-texture-decal panel.json --spec '{"action":"set","material":"Enamel","tile":1001,"layer":"mark","projector":{"center":[0.3,0.1,0],"normal":[0,0,1],"up":[0,1,0],"size":[0.8,0.5],"roll":25,"depth":0.15}}' --output decal-review.png --if-revision 2
+```
+
+Use `edit-texture-decal` with the reviewed revision to apply. The texture PNG includes the composite’s alpha. GLB bakes the composite through the material atlas and keeps projector editing in the Liris project.
 
 ### Paint roughness and metallic channels
 

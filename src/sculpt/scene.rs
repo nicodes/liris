@@ -874,6 +874,11 @@ impl Document {
         if digest == expected_asset {
             return Ok(digest);
         }
+        if updated.has_texture_decals() {
+            return Err(
+                "remove or flatten editable decals before replacing the mesh or its UVs".into(),
+            );
+        }
         if updated.rig.as_ref().is_some_and(|rig| rig.bound()) {
             return Err("Unbind the skin before replacing its base mesh".into());
         }

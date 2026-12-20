@@ -256,6 +256,9 @@ impl Document {
         let object = &edit.target.object;
         let state = self.sculpt_object_state(object)?;
         guard_asset(state, &edit.target)?;
+        if state.has_texture_decals() {
+            return Err("Remove or flatten editable decals before changing the base surface with brush strokes".into());
+        }
         let base_asset = self.mesh_assets.get(&state.asset)?;
         let mut strokes = state
             .organic

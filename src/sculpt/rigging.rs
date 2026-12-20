@@ -449,6 +449,9 @@ impl Document {
             self.sculpt_modifier_state_mut(&edit.object)?.rig = None;
             return Ok(());
         }
+        if state.has_texture_decals() {
+            return Err("Remove or flatten editable decals before rigging the base mesh".into());
+        }
         let mut rig = state.rig.as_deref().cloned().unwrap_or_default();
         let mesh = &self.mesh_assets.get(&edit.expected_asset)?.mesh;
         for operation in edit.operations {

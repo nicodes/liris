@@ -564,6 +564,15 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes a previewed Sculpt decal PNG without replacing an existing file.
+    pub fn write_sculpt_decal_preview(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+    ) -> Result<(), ProjectError> {
+        store(path, bytes, false)
+    }
+
     /// Writes a Sculpt PNG without replacing an existing file.
     pub fn write_mesh_png(
         &self,
