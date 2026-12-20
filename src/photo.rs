@@ -65,6 +65,8 @@ pub(super) const VERBS: &[&str] = &[
     "rasterize-smart",
     "photos",
     "add-photo",
+    "create-virtual-copy",
+    "detach-virtual-copy",
     "add-photos",
     "set-photo",
     "remove-photo",

@@ -1423,6 +1423,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "[--filter ID | [--search TEXT] [--album ID] [--rating N] [--rating-op OP] [--flag FLAG] [--label LABEL]]",
             "shoot.json --search sunset --rating 4 --flag pick".into(),
         ),
+        "create-virtual-copy" => (
+            vec![argument("source","photo-id",true),argument("id","new-photo-id",true)],
+            vec![option("name","string",true)],
+            "SOURCE ID --name NAME","shoot.json frame alt --name 'Sunset alternate' --if-revision 2".into(),
+        ),
+        "detach-virtual-copy" => (
+            vec![argument("id","virtual-copy-id",true)],vec![],"ID","shoot.json alt --if-revision 3".into(),
+        ),
         "add-photo" | "add-photos" => (
             vec![argument("id","photo-id",true),argument("source",if verb=="add-photo" {"png-jpeg-dng-file-or-stdin"} else {"png-jpeg-dng-file"},true)],
             if verb=="add-photo" { vec![option("name","string",false)] } else { vec![] },
@@ -2670,9 +2678,21 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             }
             description["photo_development"] = development;
         }
-        "photos" | "add-photo" | "add-photos" | "set-photo" | "remove-photo" | "place-photo"
-        | "add-album" | "set-album" | "remove-album" | "include-photo" | "exclude-photo"
-        | "save-filter" | "remove-filter" => {
+        "photos"
+        | "add-photo"
+        | "add-photos"
+        | "set-photo"
+        | "remove-photo"
+        | "place-photo"
+        | "add-album"
+        | "set-album"
+        | "remove-album"
+        | "include-photo"
+        | "exclude-photo"
+        | "save-filter"
+        | "remove-filter"
+        | "create-virtual-copy"
+        | "detach-virtual-copy" => {
             let library = photo::library::help();
             if let Some(example) = library["batch_examples"].get(verb) {
                 description["batch_example"] = json!([example]);
@@ -4585,9 +4605,20 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("outline-text", [id]) => json!({"id":id}),
         (
-            "add-photo" | "add-photos" | "set-photo" | "remove-photo" | "place-photo" | "add-album"
-            | "set-album" | "remove-album" | "include-photo" | "exclude-photo" | "save-filter"
-            | "remove-filter",
+            "add-photo"
+            | "add-photos"
+            | "set-photo"
+            | "remove-photo"
+            | "place-photo"
+            | "add-album"
+            | "set-album"
+            | "remove-album"
+            | "include-photo"
+            | "exclude-photo"
+            | "save-filter"
+            | "remove-filter"
+            | "create-virtual-copy"
+            | "detach-virtual-copy",
             _,
         ) => return photo::library::steps(op, a),
         ("import-xmp", _) => return Ok(vec![photo::sidecar::change(a)?]),
@@ -5842,6 +5873,7 @@ fn run() -> Result<Option<Value>> {
             | "add-comment"
             | "reply-comment"
             | "add-photo"
+            | "create-virtual-copy"
             | "place-photo"
             | "include-photo"
             | "exclude-photo"
@@ -5918,6 +5950,7 @@ fn run() -> Result<Option<Value>> {
             | "add-mix-bus"
             | "remove-mix-bus"
             | "remove-photo"
+            | "detach-virtual-copy"
             | "add-album"
             | "set-album"
             | "remove-album"

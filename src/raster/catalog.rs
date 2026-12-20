@@ -166,6 +166,12 @@ impl PhotoQuery {
 pub(crate) struct Photo {
     pub(crate) id: String,
     pub(crate) name: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    copy_of: Option<String>,
     pub(crate) asset: String,
     #[serde(
         default,
@@ -407,6 +413,16 @@ impl PhotoLibrary {
             "filter",
         )?;
         for photo in &self.photos {
+            if let Some(id) = &photo.copy_of {
+                let origin = &self.photos[self.photo_index(id)?];
+                if origin.copy_of.is_some()
+                    || origin.source_digest() != photo.source_digest()
+                    || origin.raw_asset != photo.raw_asset
+                    || (origin.width, origin.height) != (photo.width, photo.height)
+                {
+                    return Err(format!("invalid origin for virtual copy {:?}", photo.id));
+                }
+            }
             validate_dimensions(photo.width, photo.height)?;
             check_rating(photo.rating)?;
             if !valid_digest(&photo.asset) {
@@ -674,6 +690,7 @@ impl Document {
         library.photos.push(Photo {
             id: args.id,
             name: args.name,
+            copy_of: None,
             asset: asset.clone(),
             source_asset: None,
             raw_asset,
@@ -686,6 +703,40 @@ impl Document {
             label: Label::None,
         });
         self.assets.insert(asset, image);
+        Ok(())
+    }
+
+    pub(crate) fn create_virtual_copy(
+        &mut self,
+        source: &str,
+        id: String,
+        name: String,
+    ) -> Result<(), String> {
+        let library = &mut self.photo_library;
+        check_new(
+            &library.photos,
+            "photo",
+            &id,
+            &name,
+            PHOTO_MAX_PHOTOS,
+            |photo| &photo.id,
+        )?;
+        let mut copy = library.photos[library.photo_index(source)?].clone();
+        if copy.copy_of.is_none() {
+            copy.copy_of = Some(copy.id);
+        }
+        copy.id = id;
+        copy.name = name;
+        library.photos.push(copy);
+        Ok(())
+    }
+
+    pub(crate) fn detach_virtual_copy(&mut self, id: &str) -> Result<(), String> {
+        let library = &mut self.photo_library;
+        let index = library.photo_index(id)?;
+        if library.photos[index].copy_of.take().is_none() {
+            return Err(format!("photo {id:?} is not a virtual copy"));
+        }
         Ok(())
     }
 
@@ -724,6 +775,15 @@ impl Document {
     pub(crate) fn remove_photo(&mut self, id: &str) -> Result<(), String> {
         let library = &mut self.photo_library;
         let index = library.photo_index(id)?;
+        if library
+            .photos
+            .iter()
+            .any(|photo| photo.copy_of.as_deref() == Some(id))
+        {
+            return Err(format!(
+                "Photo {id:?} has virtual copies. Detach or remove its copies before removing the original."
+            ));
+        }
         library.photos.remove(index);
         library.print.unassign_photo(id);
         for album in &mut library.albums {
@@ -874,6 +934,81 @@ mod tests {
             .iter()
             .map(|photo| photo["id"].as_str().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn virtual_copies_fork_saved_pixels_and_pin_the_original() {
+        let mut doc = Document::new(20, 16).unwrap();
+        doc.edit(&[
+            add("original", "Field.png", &png()),
+            json!({"op":"develop_photo","id":"original","exposure":0.5}),
+            json!({"op":"set_photo","id":"original","rating":3,"flag":"pick"}),
+            json!({"op":"create_virtual_copy","source":"original","id":"alternate","name":"Alt"}),
+        ])
+        .unwrap();
+        let exported = |document: &Document, id| {
+            document
+                .export_photo(id, PhotoExportFormat::Png, None)
+                .unwrap()
+        };
+        let saved = exported(&doc, "original");
+        let view = doc.photos(&PhotoQuery::default(), None).unwrap();
+        let first = &view["photos"][0];
+        let second = &view["photos"][1];
+        assert_eq!(second["copy_of"], "original");
+        for field in ["asset", "source_asset", "development", "rating", "flag"] {
+            assert_eq!(second[field], first[field], "{field}");
+        }
+        assert_eq!(exported(&doc, "alternate"), saved);
+
+        doc.edit(&[
+            json!({"op":"develop_photo","id":"alternate","exposure":1.25}),
+            json!({"op":"create_virtual_copy","source":"alternate","id":"variant","name":"Copy of alt"}),
+            json!({"op":"place_photo","id":"variant","layer":"placed"}),
+        ]).unwrap();
+        assert_eq!(exported(&doc, "original"), saved);
+        let alternate = exported(&doc, "alternate");
+        assert_ne!(alternate, saved);
+        assert_eq!(exported(&doc, "variant"), alternate);
+        assert_eq!(
+            doc.inspect()["photo_library"]["photos"][2]["copy_of"],
+            "original"
+        );
+        let unchanged = doc.inspect();
+        assert!(
+            doc.edit(&[
+                json!({"op":"set_photo","id":"variant","rating":5}),
+                json!({"op":"remove_photo","id":"original"}),
+            ])
+            .unwrap_err()
+            .contains("Detach or remove")
+        );
+        assert_eq!(doc.inspect(), unchanged);
+
+        let serialized = serde_json::to_value(&doc).unwrap();
+        for bad_origin in ["missing", "alternate", "variant"] {
+            let mut invalid = serialized.clone();
+            invalid["photo_library"]["photos"][2]["copy_of"] = json!(bad_origin);
+            assert!(serde_json::from_value::<Document>(invalid).is_err());
+        }
+        let mut doc: Document = serde_json::from_value(serialized).unwrap();
+        doc.edit(&[
+            json!({"op":"detach_virtual_copy","id":"variant"}),
+            json!({"op":"remove_photo","id":"alternate"}),
+            json!({"op":"remove_photo","id":"original"}),
+        ])
+        .unwrap();
+        assert_eq!(doc.inspect()["photo_library"]["photos"][0]["id"], "variant");
+        assert!(
+            doc.inspect()["photo_library"]["photos"][0]
+                .get("copy_of")
+                .is_none()
+        );
+        assert_eq!(exported(&doc, "variant"), alternate);
+        assert_eq!(
+            doc.inspect()["layers"][0]["raster"]["asset"],
+            unchanged["layers"][0]["raster"]["asset"]
+        );
     }
 
     #[test]

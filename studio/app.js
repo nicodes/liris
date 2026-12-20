@@ -20363,8 +20363,18 @@ function photoLibraryDialog() {
           </div>
           <div class="photo-library-actions"><button type="submit" id="photo-library-save" class="cta">Save photo</button>
             <button type="button" id="photo-library-develop">Develop…</button>
-            <button type="button" id="photo-library-place">Place on canvas</button><button type="button" id="photo-library-remove">Remove</button></div>
-          <p class="muted">Placing makes an editable copy and keeps the library original.</p>
+            <button type="button" id="photo-library-place">Place on canvas</button>
+            <button type="button" id="photo-library-copy-open">Create virtual copy…</button>
+            <button type="button" id="photo-library-detach" hidden>Detach copy</button>
+            <button type="button" id="photo-library-remove">Remove</button></div>
+          <p class="muted" id="photo-library-origin" hidden></p>
+          <p class="muted">Placing makes an editable copy and keeps the library photo.</p>
+        </form>
+        <form id="photo-library-copy" hidden>
+          <h3>Create virtual copy</h3>
+          <label>Copy name<input id="photo-library-copy-name" maxlength="320" required></label>
+          <p class="muted">Shares the original file. Starts with this photo’s saved edits and can be developed independently.</p>
+          <div class="photo-library-actions"><button type="submit" id="photo-library-copy-save" class="cta">Create copy</button></div>
         </form>
         <details id="photo-library-export">
           <summary>Download saved photo</summary>
@@ -20433,13 +20443,14 @@ function libraryResult(session) {
 function libraryPhotoCard(photo,selected,disabled) {
   const asset=libraryAsset(photo.asset)
   return `<button type="button" class="photo-library-card" data-library-photo="${escape(photo.id)}" aria-pressed="${selected}"
-    aria-label="${escape(photo.name + ' · ' + libraryRatings[photo.rating][1] + ' · ' + libraryFlags[photo.flag] + ' · ' + libraryLabels[photo.label] + (photo.raw_asset?' · DNG original':''))}"
+    aria-label="${escape(photo.name + ' · ' + libraryRatings[photo.rating][1] + ' · ' + libraryFlags[photo.flag] + ' · ' + libraryLabels[photo.label] + (photo.raw_asset?' · DNG original':'') + (photo.copy_of?' · Virtual copy':''))}"
     ${disabled&&!selected?'disabled':''}>
     <span class="photo-library-thumb">${asset?`<img src="${asset}" alt="" loading="lazy" decoding="async">`:''}
       ${photo.flag!=='none'?`<small>${libraryFlags[photo.flag]}</small>`:''}
       ${photo.raw_asset?'<small class="photo-library-raw-badge">DNG</small>':''}</span>
     <strong title="${escape(photo.name)}">${escape(photo.name)}</strong>
     <span class="photo-library-card-meta"><span aria-hidden="true">${'★'.repeat(photo.rating)}${'☆'.repeat(5-photo.rating)}</span>
+      ${photo.copy_of?'<span>Copy</span>':''}
       ${photo.label!=='none'?`<i data-library-color="${escape(photo.label)}" aria-hidden="true"></i>`:''}</span>
   </button>`
 }
@@ -20450,9 +20461,9 @@ function syncPhotoLibrary() {
   const {photos,albums,filters}=photoLibraryState(), {draft}=session
   const shown=libraryResult(session), stale=draft && draft.revision!==doc.revision
   const allBlocked=session.saving || Boolean(session.fileCheck) || mode!=='photo'
-  const pendingPhoto=draft?.kind==='photo', pendingAlbum=draft?.kind==='album', pendingFilter=draft?.kind==='filter'
+  const pendingPhoto=draft?.kind==='photo', pendingCopy=draft?.kind==='copy', pendingAlbum=draft?.kind==='album', pendingFilter=draft?.kind==='filter'
   const blocked=allBlocked || Boolean(stale)
-  const missing=Boolean((pendingPhoto&&!libraryPhoto(draft.id)) || (pendingAlbum&&draft.id&&!libraryAlbum(draft.id))
+  const missing=Boolean(((pendingPhoto||pendingCopy)&&!libraryPhoto(draft.id)) || (pendingAlbum&&draft.id&&!libraryAlbum(draft.id))
     || (pendingFilter&&draft.query.album&&!libraryAlbum(draft.query.album)))
   if (!draft && !shown.some(photo=>photo.id===session.photo)) session.photo=shown[0]?.id ?? ''
   if (photoLibraryDownload?.session===session && session.photo!==photoLibraryDownload.id) {
@@ -20496,8 +20507,22 @@ function syncPhotoLibrary() {
     input.disabled=blocked || !photo || Boolean(draft&&!pendingPhoto)
   }
   $('#photo-library-save').disabled=blocked || !photo || !pendingPhoto
-  $('#photo-library-place').disabled=$('#photo-library-remove').disabled=$('#photo-library-develop').disabled=
-    allBlocked || !photo || Boolean(draft)
+  const photoBlocked=allBlocked || !photo || Boolean(draft)
+  const copies=photo?photos.filter(item=>item.copy_of===photo.id).length:0
+  $('#photo-library-place').disabled=$('#photo-library-develop').disabled=photoBlocked
+  $('#photo-library-remove').disabled=photoBlocked || copies>0
+  $('#photo-library-copy-open').disabled=photoBlocked || photos.length>=128
+  $('#photo-library-detach').hidden=!photo?.copy_of
+  $('#photo-library-detach').disabled=photoBlocked
+  const origin=$('#photo-library-origin')
+  origin.textContent=photo?.copy_of?'Virtual copy of '+(libraryPhoto(photo.copy_of)?.name ?? photo.copy_of)
+    :copies?`${copies} virtual ${copies===1?'copy':'copies'}. Detach or remove them before removing this original.`:''
+  origin.hidden=!origin.textContent
+  $('#photo-library-copy').hidden=!pendingCopy
+  const copyName=$('#photo-library-copy-name')
+  if (pendingCopy && copyName.value!==draft.name) copyName.value=draft.name
+  copyName.disabled=blocked || missing
+  $('#photo-library-copy-save').disabled=blocked || missing || photos.length>=128
   $('#photo-library-export').hidden=$('#photo-library-xmp').hidden=!photo
   const exporting=photoLibraryDownload?.session===session, jpeg=$('#photo-library-download-format').value==='jpeg'
   $('#photo-library-download').disabled=$('#photo-library-xmp-open').disabled=$('#photo-library-xmp-download').disabled=
@@ -20648,6 +20673,14 @@ async function commitPhotoLibrary(action) {
     }
     change={op:'set_photo',id:draft.id,...draft.fields}
     if (change.name!==undefined) change.name=change.name.trim()
+  } else if (action==='copy' && draft?.kind==='copy' && libraryPhoto(draft.id) && photos.length<128) {
+    const name=draft.name.trim()
+    if (!validLibraryName(name,true)) {
+      session.message='Use a copy name of 1–160 printable characters, without slashes.'
+      syncPhotoLibrary()
+      return
+    }
+    change={op:'create_virtual_copy',source:draft.id,id:makeLibraryId('photo-',photos)(),name}
   } else if (collectionAction && draft?.kind===(action==='save-album'?'album':'filter')) {
     const name=draft.name.trim()
     if (!validLibraryName(name)) {
@@ -20666,7 +20699,9 @@ async function commitPhotoLibrary(action) {
     if (action==='place' && photo) {
       const board=activeBoard()
       change={op:'place_photo',id:photo.id,layer:uniqueLayerId('image'),x:board.x,y:board.y}
-    } else if (action==='remove-photo' && photo && window.confirm(`Remove ${photo.name} from the library? Placed copies stay on the canvas.`))
+    } else if (action==='detach-copy' && photo?.copy_of) {
+      change={op:'detach_virtual_copy',id:photo.id}
+    } else if (action==='remove-photo' && photo && !photos.some(item=>item.copy_of===photo.id) && window.confirm(`Remove ${photo.name} from the library? Placed copies stay on the canvas.`))
       change={op:'remove_photo',id:photo.id}
     else if (action==='membership' && album && photo)
       change={op:album.photos.includes(photo.id)?'exclude_photo':'include_photo',album:album.id,id:photo.id}
@@ -20691,13 +20726,15 @@ async function commitPhotoLibrary(action) {
     session.draft=undefined
     if (['add_album','set_album'].includes(change?.op)) session.albumTarget=change.id
     if (change?.op==='remove_album') session.albumTarget=''
+    if (change?.op==='create_virtual_copy') session.photo=change.id
     if (change?.op==='save_filter') {
       session.filter=change.id
       session.query={}
       clearLibraryQueryControls()
     }
     session.message=action==='import'?`Imported ${changes.length} ${changes.length===1?'photo':'photos'}.`
-      :action==='save-photo'?'Photo saved.':action==='membership'?'Album updated.':'Library updated.'
+      :action==='save-photo'?'Photo saved.':action==='membership'?'Album updated.'
+        :action==='copy'?'Virtual copy created.':action==='detach-copy'?'Virtual copy detached.':'Library updated.'
     if (action==='place') {
       $('#photo-library-dialog').close()
       say('Photo placed on canvas.')
@@ -20707,6 +20744,11 @@ async function commitPhotoLibrary(action) {
   } finally {
     session.saving=false
     syncPhotoLibrary()
+    if (photoLibrarySession===session && !session.draft && ['copy','detach-copy'].includes(action)) {
+      const card=$('#photo-library-gallery').querySelector(`[data-library-photo="${CSS.escape(session.photo)}"]`)
+      const focus=card || $('#photo-library-search')
+      focus.focus({preventScroll:true})
+    }
   }
 }
 
@@ -20795,6 +20837,22 @@ function setupPhotoLibrary() {
     syncPhotoLibrary()
   })
   $('#photo-library-meta').addEventListener('submit',event=>{event.preventDefault();commitPhotoLibrary('save-photo')})
+  $('#photo-library-copy-open').addEventListener('click',()=>{
+    const session=photoLibrarySession, photo=libraryPhoto(session?.photo)
+    if (!photo || session.draft || session.saving || busy || photoLibraryState().photos.length>=128) return
+    session.draft={kind:'copy',id:photo.id,revision:doc.revision,name:[...photo.name].slice(0,155).join('')+' copy'}
+    session.message=''
+    syncPhotoLibrary()
+    const input=$('#photo-library-copy-name')
+    input.focus()
+    input.select()
+  })
+  $('#photo-library-copy-name').addEventListener('input',event=>{
+    const draft=photoLibrarySession?.draft
+    if (draft?.kind==='copy') draft.name=event.target.value
+  })
+  $('#photo-library-copy').addEventListener('submit',event=>{event.preventDefault();commitPhotoLibrary('copy')})
+  $('#photo-library-detach').addEventListener('click',()=>commitPhotoLibrary('detach-copy'))
   $('#photo-library-album-target').addEventListener('change',event=>{
     photoLibrarySession.albumTarget=event.target.value
     syncPhotoLibrary()
@@ -20816,9 +20874,11 @@ function setupPhotoLibrary() {
     syncPhotoLibrary()
   })
   $('#photo-library-discard').addEventListener('click',()=>{
+    const copy=photoLibrarySession.draft?.kind==='copy'
     photoLibrarySession.draft=undefined
     photoLibrarySession.message=''
     syncPhotoLibrary()
+    if (copy) ($('#photo-library-copy-open:enabled') || $('#photo-library-search')).focus()
   })
   const close=()=>{
     if (photoLibrarySession?.saving || photoLibrarySession?.draft && !window.confirm('Discard pending library changes?')) return
@@ -33195,12 +33255,16 @@ function cliCommands(cli, filePath, shell) {
       command('export-slides','photo-album.pptx','--layout','4title','--captions','--if-revision',String(doc.revision)),
       command('add-photo',makeLibraryId('photo-',photoLibraryState().photos)(),'source.jpg','--if-revision',String(doc.revision)),
       ...(photoLibraryState().photos[0] ? [
+        ...(photoLibraryState().photos.length<128?[command('create-virtual-copy',photoLibraryState().photos[0].id,
+          makeLibraryId('photo-',photoLibraryState().photos)(),'--name','Alternate grade','--if-revision',String(doc.revision))]:[]),
         command('preview-xmp',photoLibraryState().photos[0].id,'source.xmp','--scope','metadata','--if-revision',String(doc.revision)),
         command('export-xmp',photoLibraryState().photos[0].id,'saved-photo.xmp','--if-revision',String(doc.revision)),
         command('preview-development',photoLibraryState().photos[0].id,'preview.png','--exposure','0.5','--if-revision',String(doc.revision)),
         command('export-photo',photoLibraryState().photos[0].id,'saved-photo.jpg','--quality','90','--if-revision',String(doc.revision)),
         command('place-photo',photoLibraryState().photos[0].id,uniqueLayerId('image'),
         '--x',String(x),'--y',String(y),'--if-revision',String(doc.revision))] : []),
+      ...photoLibraryState().photos.filter(photo=>photo.copy_of).slice(0,1).map(photo=>
+        command('detach-virtual-copy',photo.id,'--if-revision',String(doc.revision))),
       command('add-layer', uniqueLayerId('image'), '--board', activeBoard().id, '--background', 'transparent'),
       commandFor('photo', 'import', 'new-layered-photo.json', 'source.psd'),
       command('place', uniqueLayerId('image'), 'source.jpg', '--x', String(x), '--y', String(y),

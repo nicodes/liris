@@ -20,6 +20,7 @@ pub(crate) fn help() -> Value {
             "maximum_import_bytes_per_cli_batch":PHOTO_IMPORT_MAX_BATCH_BYTES
         },
         "imports":"Add-photo accepts a file or stdin. Add-photos takes ID and file pairs and commits all imports together. Default display names are leaf filenames, or the ID for stdin. Batch image_data uses standard padded base64. DNG imports embed the original bytes including metadata.",
+        "virtual_copies":"A virtual copy forks the saved development, masks and photo metadata with a new ID and name. Copying a copy preserves the same original. Albums and print assignments remain attached to their own entries. Detach or remove all copies before removing the original. Detaching retains the current image and development.",
         "rating":{"minimum":0,"maximum":5,"zero":"unrated; disables the rating constraint in a query","comparison":RATING_OPS,"default_comparison":"at-least"},
         "flags":FLAGS,
         "labels":LABELS,
@@ -27,6 +28,8 @@ pub(crate) fn help() -> Value {
         "assets":"Photo records contain a normalized PNG asset digest. Studio serves referenced assets as /assets/SHA256.png.",
         "batch_examples":{
             "add-photo":{"op":"add_photo","id":"frame","name":"Frame.jpg","image_data":"STANDARD_PADDED_BASE64"},
+            "create-virtual-copy":{"op":"create_virtual_copy","source":"frame","id":"alt","name":"Sunset alternate"},
+            "detach-virtual-copy":{"op":"detach_virtual_copy","id":"alt"},
             "set-photo":{"op":"set_photo","id":"frame","rating":4,"flag":"pick","label":"green"},
             "remove-photo":{"op":"remove_photo","id":"frame"},
             "place-photo":{"op":"place_photo","id":"frame","layer":"print-layer","x":12,"y":8},
@@ -153,6 +156,10 @@ fn import_photo(
 pub(crate) fn steps(verb: &str, args: &[String]) -> Result<Vec<Value>> {
     let mut remaining = PHOTO_IMPORT_MAX_BATCH_BYTES;
     let change = match (verb, args) {
+        ("create-virtual-copy", [source, id, flag, name]) if flag == "--name" => {
+            json!({"source":source,"id":id,"name":name})
+        }
+        ("detach-virtual-copy", [id]) => json!({"id":id}),
         ("add-photo", [id, source, flags @ ..]) => {
             let fields = options(flags, &["name"])?;
             import_photo(id, source, fields.get("name"), &mut remaining)?

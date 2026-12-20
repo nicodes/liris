@@ -450,13 +450,24 @@ mod tests {
         let bytes = dng_fixture();
         let raw = digest(&bytes);
         let mut doc = Document::new(20, 16).unwrap();
-        doc.edit(&[add("shot", &bytes), add("duplicate", &bytes)])
-            .unwrap();
+        doc.edit(&[
+            add("shot", &bytes),
+            json!({"op":"create_virtual_copy","source":"shot","id":"duplicate","name":"RAW alternate"}),
+        ]).unwrap();
         assert_eq!(photo(&doc)["raw_asset"], raw);
+        assert_eq!(
+            doc.inspect()["photo_library"]["photos"][1]["raw_asset"],
+            raw
+        );
         assert!(doc.asset_png(&raw).is_none() && doc.inspect().get("raw_assets").is_none());
         let original = doc
             .export_photo("shot", PhotoExportFormat::Png, None)
             .unwrap();
+        assert_eq!(
+            doc.export_photo("duplicate", PhotoExportFormat::Png, None)
+                .unwrap(),
+            original,
+        );
         let expected = dng::develop(&bytes, 1.25, 4300, -21.0).unwrap();
         let colors = patch(json!({"exposure":1.25,"temperature":4300,"tint":-21.0}));
         let preview = doc.preview_development(colors).unwrap();

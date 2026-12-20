@@ -1707,6 +1707,14 @@ enum Change {
     Heal(CloneStroke),
     Repair(RepairStroke),
     AddPhoto(raster::AddPhoto),
+    CreateVirtualCopy {
+        source: String,
+        id: String,
+        name: String,
+    },
+    DetachVirtualCopy {
+        id: String,
+    },
     SetPhoto(raster::SetPhoto),
     DevelopPhoto(PhotoDevelopmentEdit),
     ImportXmp(PhotoXmpEdit),
@@ -1987,6 +1995,8 @@ impl Change {
             | Self::RemoveCaption { .. }
             | Self::ImportCaptions(_)
             | Self::AddPhoto(_)
+            | Self::CreateVirtualCopy { .. }
+            | Self::DetachVirtualCopy { .. }
             | Self::SetPhoto(_)
             | Self::DevelopPhoto(_)
             | Self::ImportXmp(_)
@@ -3461,6 +3471,10 @@ impl Document {
             Change::RemoveMask { id } => self.remove_raster_mask(&id)?,
             Change::ApplyMask { id } => self.apply_raster_mask(&id, processed_pixels)?,
             Change::AddPhoto(args) => self.add_photo(args, photo_work, processed_pixels)?,
+            Change::CreateVirtualCopy { source, id, name } => {
+                self.create_virtual_copy(&source, id, name)?
+            }
+            Change::DetachVirtualCopy { id } => self.detach_virtual_copy(&id)?,
             Change::SetPhoto(args) => self.set_photo(args)?,
             Change::DevelopPhoto(args) => {
                 self.develop_photo(args, processed_pixels, &mut photo_work.mask_work)?

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a5a601bef6420d7b1bcc150e1a2adc6fc4e3cf89a6d38cf556fa699bff851dc7 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e5074c1cf4342890b09723a7e00469d3a1eed01e4f8c098fbc5d882f2fdf326a -->
 
 # Liris
 
@@ -1729,6 +1729,12 @@ Each edit starts from the source. Unspecified settings keep their previous value
 Preview writes a PNG without saving edits. Export uses the saved appearance at the library image’s own dimensions, independent of the canvas. Give a new path or use `-` for standard output. Choose `--format png` or `--format jpeg` when streaming. JPEG uses a white background and accepts quality 1 through 100.
 
 DNG support covers small, single-image classic TIFF files with uncompressed 16-bit strips, 2 × 2 RGB Bayer patterns or three-channel linear RGB, a single camera matrix and as-shot neutral values. Both byte orders are supported. Development uses bilinear interpolation for Bayer data and a linear exposure adjustment before conversion to sRGB. Temperature and tint are relative adjustments. Previews, placed pixels and exports are 8-bit. Compressed or tiled DNG, embedded preview directories, rotated or cropped data, dual profiles and other camera RAW formats are unsupported. The original bytes and previews share the project's size limit.
+
+### Compare a virtual copy
+
+In the Photo library, select a catalog photo and choose **Create virtual copy**. Name the new entry and adjust its development independently. The new copy starts with the selected variant’s settings and continues to point to the first original. Export the entries separately to compare their adjustment choices.
+
+Keep the original while variants refer to it. Use **Detach copy** to turn a variant into an independent catalog entry while preserving its current image and adjustments. Use `photo photos` to inspect origin IDs and `photo create-virtual-copy` or `photo detach-virtual-copy` with the current revision.
 
 ## Adjust exposure in part of a photo
 
