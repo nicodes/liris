@@ -21,6 +21,7 @@ use crate::{
     episode::{
         EpisodeResolution,
         audio::{EPISODE_PCM_POLICY_VERSION, EpisodeAudioProcessor, prepare_episode_pcm_mix},
+        graphics::EpisodeGraphicsCompositor,
     },
     recordings::RecordingRoot,
 };
@@ -72,7 +73,7 @@ const NATIVE_PCM_PIPELINE: EpisodePcmPipeline = EpisodePcmPipeline {
     prepare: prepare_native_mix,
 };
 
-/// A pinned project's future graphics overlay in packed, straight-alpha RGBA.
+/// A pinned project's graphics overlay in packed, straight-alpha RGBA.
 pub trait EpisodeRgbaOverlay {
     /// Whether any nontransparent pixel can appear within this half-open frame range.
     fn has_frames(&self, _frames: std::ops::Range<u32>) -> bool {
@@ -100,6 +101,23 @@ pub struct EpisodeRgbaPipeline {
     pub version: &'static str,
     pub prepare: EpisodeRgbaFactory,
 }
+
+fn prepare_native_graphics<'a>(
+    document: &'a Document,
+    program: &'a EpisodeResolution,
+) -> Result<Option<Box<dyn EpisodeRgbaOverlay + 'a>>, String> {
+    if document.episode_graphics().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Box::new(EpisodeGraphicsCompositor::new(
+        document, program,
+    )?)))
+}
+
+const NATIVE_RGBA_PIPELINE: EpisodeRgbaPipeline = EpisodeRgbaPipeline {
+    version: "liris-episode-graphics-v1",
+    prepare: prepare_native_graphics,
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -324,7 +342,12 @@ impl EpisodeRenderQueue {
     }
 
     pub fn run(&self, id: &str, root: &RecordingRoot) -> Result<EpisodeRenderJob, String> {
-        self.run_with_pcm(id, root, Some(NATIVE_PCM_PIPELINE))
+        self.run_with_pipelines(
+            id,
+            root,
+            Some(NATIVE_PCM_PIPELINE),
+            Some(NATIVE_RGBA_PIPELINE),
+        )
     }
 
     pub fn run_with_pcm(
@@ -333,7 +356,7 @@ impl EpisodeRenderQueue {
         root: &RecordingRoot,
         pipeline: Option<EpisodePcmPipeline>,
     ) -> Result<EpisodeRenderJob, String> {
-        self.run_with_pipelines(id, root, pipeline, None)
+        self.run_with_pipelines(id, root, pipeline, Some(NATIVE_RGBA_PIPELINE))
     }
 
     pub fn run_with_pipelines(
@@ -349,7 +372,12 @@ impl EpisodeRenderQueue {
     }
 
     pub fn start(self, id: String, root: RecordingRoot) -> Result<EpisodeRenderJob, String> {
-        self.start_with_pcm(id, root, Some(NATIVE_PCM_PIPELINE))
+        self.start_with_pipelines(
+            id,
+            root,
+            Some(NATIVE_PCM_PIPELINE),
+            Some(NATIVE_RGBA_PIPELINE),
+        )
     }
 
     pub fn start_with_pcm(
@@ -358,7 +386,7 @@ impl EpisodeRenderQueue {
         root: RecordingRoot,
         pipeline: Option<EpisodePcmPipeline>,
     ) -> Result<EpisodeRenderJob, String> {
-        self.start_with_pipelines(id, root, pipeline, None)
+        self.start_with_pipelines(id, root, pipeline, Some(NATIVE_RGBA_PIPELINE))
     }
 
     pub fn start_with_pipelines(

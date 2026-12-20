@@ -1,5 +1,6 @@
 //! Non-destructive source choices and the independently approved episode program.
 pub mod audio;
+pub mod graphics;
 mod publication;
 mod speech;
 pub use publication::{
@@ -131,6 +132,8 @@ pub(crate) struct Episode {
     audio: Option<audio::EpisodeAudioSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publication: Option<publication::Publication>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    graphics: Vec<graphics::EpisodeGraphic>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -282,6 +285,7 @@ impl Document {
     }
 
     pub(crate) fn validate_episode(&self) -> Result<(), String> {
+        self.validate_episode_graphics()?;
         if let Some(settings) = self.episode_audio() {
             settings.validate()?;
         }

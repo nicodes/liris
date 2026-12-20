@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 980b0a0d73c1bb943fc52c729de33f08c4f5de87d3af69d6df22c0df220b6292 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6630fcafbadaff8c8d5ad0afd81dd0fa0c7e386b1f6632e86082463c8855571b -->
 
 # Liris
 
@@ -3037,6 +3037,20 @@ liris video queue-episode-render episode.json --filename crossing-captioned.mp4 
 Open the job and render as usual. Captions are fixed into the image on frames inside the approved cues. A clean version can use a separate job with the option off and an SRT or WebVTT file for selectable subtitles.
 
 A resumed render verifies its saved work. If the video color conversion has changed, Studio and `inspect-episode-render` report that cached pictures need rebuilding. Verified audio can be reused. To make a new version of a completed movie, queue a new job with a different filename.
+
+### Time a title to an approved cut
+
+In Video, open **Episode cut → Graphics and diagrams**. Add a title, lower third, callout or diagram. The graphic stays editable. To connect an explanation to the words that motivated it, use a speech anchor with the clip ID and a selection of transcript word IDs. Other anchors use a source interval in a clip, a marker or output frames.
+
+For an approved episode with at least 48 frames at revision 8, create a two-second title at 24 fps and inspect its transparent preview.
+
+```text
+liris video edit-episode-graphics episode.json --if-revision 8 --spec '{"action":"set","spec":{"id":"opening","anchor":{"kind":"output","start_frame":0,"end_frame":48},"content":{"kind":"title","title":"Last boat home"},"keys":[{"at":0,"opacity":0,"y":25},{"at":200,"opacity":1000},{"at":1000,"opacity":1000}]}}'
+liris video read-episode-graphics episode.json --if-revision 9
+liris video preview-episode-graphics episode.json --if-revision 9 --frame 12 --width 640 --height 360 > title.json
+```
+
+The preview returns a base64 PNG in `png`. The end frame is excluded. Animation time and opacity run from 0 to 1000. Placement and translation use thousandths of the picture dimensions. For diagrams, supply named nodes, optional reveal times and links by ID. Pin a graphic to keep the current output interval through a later edit. Read the resolved intervals after revising the cut, then queue a new render to include the changes.
 
 ### Open a short QuickTime movie
 

@@ -90,6 +90,7 @@ impl Studio {
             | Post::Episode(..)
             | Post::EpisodeAudio(..)
             | Post::EpisodePublication(..)
+            | Post::EpisodeGraphics(..)
             | Post::Speech(..)
             | Post::PlaceMov(..)
             | Post::PlaceSequence(..)
@@ -1218,6 +1219,19 @@ impl Studio {
                     revision,
                     request,
                     &mut || cancelled.load(Ordering::Relaxed),
+                )
+                .map_err(ApiError::edit)?;
+                Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::EpisodeGraphics(project, revision) => {
+                let request = decode(&body, "Invalid episode graphics operation")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let result = crate::video::episode_graphics::execute(
+                    &ProjectFile::new(path),
+                    revision,
+                    request,
+                    None,
+                    &mut || cancelled.load(std::sync::atomic::Ordering::Relaxed),
                 )
                 .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))

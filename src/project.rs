@@ -1715,6 +1715,7 @@ pub enum ProjectEdit {
     Episode(Box<crate::episode::EpisodeEdit>),
     EpisodeAudio(Option<Box<crate::episode::audio::EpisodeAudioSettings>>),
     EpisodePublication(crate::episode::PublicationEdit),
+    EpisodeGraphics(crate::episode::graphics::GraphicEdit),
     PlaceSmart(PreparedSmart, String, f64, f64),
     ReplaceSmart(PreparedSmart, String),
     PlaceSequence(SequencePlacement),
@@ -2858,6 +2859,18 @@ impl ProjectFile {
                 let mut edited = project.document.clone();
                 edited
                     .edit_episode_publication(edit)
+                    .map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(edited, revision);
+            }
+            ProjectEdit::EpisodeGraphics(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Episode graphics edits require an expected revision".into(),
+                    ));
+                }
+                let mut edited = project.document.clone();
+                edited
+                    .edit_episode_graphics(edit)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

@@ -4,6 +4,7 @@ pub(crate) mod compositions;
 pub(crate) mod episode;
 pub(crate) mod episode_audio;
 pub(crate) mod episode_delivery;
+pub(crate) mod episode_graphics;
 pub(crate) mod episode_publication;
 pub(crate) mod episode_render;
 pub(crate) mod expression;
@@ -78,6 +79,9 @@ pub(super) const VERBS: &[&str] = &[
     "apply-episode",
     "queue-episode-render",
     "read-episode-publication",
+    "read-episode-graphics",
+    "edit-episode-graphics",
+    "preview-episode-graphics",
     "edit-episode-publication",
     "export-episode-captions",
     "export-episode-metadata",

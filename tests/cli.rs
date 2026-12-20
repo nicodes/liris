@@ -137,6 +137,139 @@ fn episode_full_range_quicktime_round_trips_into_delivery_preset() {
 }
 
 #[test]
+fn episode_graphics_follow_approved_speech_and_preserve_pinned_frames() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let data = support::transcript::recording(&workspace.0.join(PROJECT));
+    fs::write(workspace.0.join("words.json"), data.to_string()).unwrap();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "96"]);
+    video(&[
+        "import-transcript",
+        PROJECT,
+        "take",
+        "words.json",
+        "--if-revision",
+        "1",
+    ]);
+    let revision = || video(&["inspect", PROJECT])["revision"].to_string();
+    let edit = |verb: &str, value: Value| {
+        video(&[
+            verb,
+            PROJECT,
+            "--spec",
+            &value.to_string(),
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let cut = |reversed: bool| {
+        let mut clips = vec![
+            json!({"id":"first","source":{"recording":"take","start_us":0,"end_us":2_000_000},"reason":"First shot"}),
+            json!({"id":"second","source":{"recording":"take","start_us":2_000_000,"end_us":4_000_000},"reason":"Second shot"}),
+        ];
+        if reversed {
+            clips.reverse();
+        }
+        edit(
+            "save-episode-draft",
+            json!({"brief":{"audience":"Viewers","target_duration_us":4_000_000},"clips":clips}),
+        );
+        for id in ["first", "second"] {
+            edit(
+                "edit-episode-choice",
+                json!({"action":"decide","id":id,"decision":"accepted"}),
+            );
+        }
+        video(&["apply-episode", PROJECT, "--if-revision", &revision()]);
+    };
+    cut(false);
+    let anchor =
+        json!({"kind":"speech","clip":"second","selection":{"recording":"take","segment":2}});
+    for id in ["follows", "pinned"] {
+        edit(
+            "edit-episode-graphics",
+            json!({"action":"set","spec":{"id":id,"anchor":anchor,
+            "content":{"kind":"lower_third","name":"Interview","role":"Host"},
+            "placement":{"x":100,"y":750,"width":560,"height":180}}}),
+        );
+    }
+    let first = edit(
+        "edit-episode-graphics",
+        json!({"action":"pin","id":"pinned","pinned":true}),
+    );
+    assert_eq!(first["graphics"][0]["range"]["start_frame"], 50);
+    assert!(
+        first["graphics"][0]["diagnostics"]
+            .to_string()
+            .contains("caption area")
+    );
+    cut(true);
+    let reopened = video(&[
+        "read-episode-graphics",
+        PROJECT,
+        "--if-revision",
+        &revision(),
+    ]);
+    assert_eq!(reopened["graphics"][0]["range"]["start_frame"], 2);
+    assert_eq!(reopened["graphics"][1]["range"]["start_frame"], 50);
+    assert!(
+        reopened["graphics"][0]["diagnostics"]
+            .to_string()
+            .contains("moved")
+    );
+    edit(
+        "edit-episode-graphics",
+        json!({"action":"set","spec":{"id":"diagram","anchor":{"kind":"output","start_frame":0,"end_frame":24},
+        "content":{"kind":"diagram","nodes":[{"id":"a","label":"Light","x":250,"y":500},{"id":"b","label":"Color","x":750,"y":500,"reveal":500}],"links":[{"from":"a","to":"b"}]}}}),
+    );
+    let render = |frame: &str| {
+        let response = video(&[
+            "preview-episode-graphics",
+            PROJECT,
+            "--frame",
+            frame,
+            "--width",
+            "320",
+            "--height",
+            "180",
+            "--if-revision",
+            &revision(),
+        ]);
+        let png = STANDARD.decode(response["png"].as_str().unwrap()).unwrap();
+        let (_, _, rgba) = decode_rgba_png(&png);
+        rgba
+    };
+    let early = render("0");
+    let later = render("14");
+    let absent = render("95");
+    assert_eq!(&early[..4], &[0, 0, 0, 0]);
+    assert!(early.chunks_exact(4).any(|pixel| pixel[3] > 0));
+    assert_ne!(early, later);
+    assert!(absent.chunks_exact(4).all(|pixel| pixel[3] == 0));
+    use liris::{
+        ProjectFile, episode::graphics::EpisodeGraphicsCompositor,
+        render_queue::episode::EpisodeRgbaOverlay,
+    };
+    let snapshot = ProjectFile::new(workspace.0.join(PROJECT)).read().unwrap();
+    let program = snapshot
+        .document
+        .resolve_episode_program()
+        .unwrap()
+        .unwrap();
+    let mut overlay = EpisodeGraphicsCompositor::new(&snapshot.document, &program).unwrap();
+    assert!(overlay.has_frames(0..15));
+    assert!(!overlay.has_frames(95..96));
+    let mut raw = Vec::new();
+    overlay.write_frames(13, 2, 320, 180, &mut raw).unwrap();
+    let frame = 320 * 180 * 4;
+    assert_eq!(raw.len(), 2 * frame);
+    assert_eq!(&raw[frame..], later);
+}
+
+#[test]
 fn episode_publication_retimes_approved_speech_and_flags_independent_copy_overrides() {
     let workspace = Workspace::new();
     workspace.create_project();

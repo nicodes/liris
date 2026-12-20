@@ -45,17 +45,19 @@ impl<'a> Overlays<'a> {
         captions: bool,
         art: Option<EpisodeRgbaPipeline>,
     ) -> Result<Self, String> {
-        let key = format!(
-            "episode-overlay-v1:{}:{}",
-            captions,
+        let compositor = art
+            .map(|pipeline| (pipeline.prepare)(doc, program))
+            .transpose()?
+            .flatten();
+        let graphics_version = if compositor.is_some() {
             art.map_or("none", |art| art.version)
-        );
+        } else {
+            "none"
+        };
+        let key = format!("episode-overlay-v1:{}:{}", captions, graphics_version);
         let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
         let overlay = Self {
-            art: art
-                .map(|pipeline| (pipeline.prepare)(doc, program))
-                .transpose()?
-                .flatten(),
+            art: compositor,
             captions: if captions {
                 Some(Captions::new(approved_captions(doc)?, program.clock, size))
             } else {

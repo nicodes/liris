@@ -639,6 +639,7 @@ pub(super) fn help() -> Value {
     help["episode_render"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-render","actions":["queue","list","run","cancel","inspect","remove"],"workflow":"Queue by revision and local MP4 basename. Run or resume from verified originals and checkpoints. The master is published beside the project."});
     help["episode_publication"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-publication?revision=N","actions":["read","edit","caption_file","metadata_file","frame"],"cli_describe":"liris video describe read-episode-publication"});
     help["episode_delivery"] = json!({"verify":"POST [PROJECT_PREFIX]/episode-delivery","download":"GET [PROJECT_PREFIX]/episode-delivery/JOB_ID","preset":liris::render_queue::episode::delivery_preset()});
+    help["episode_graphics"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-graphics?revision=N","actions":["read","edit","preview"],"cli_describe":"liris video describe edit-episode-graphics"});
     help["multicam"] = json!({
         "read":"GET [PROJECT_PREFIX]/state",
         "preview":"GET [PROJECT_PREFIX]/multicam.png?revision=N&frame=N[&angle=SOURCE_LAYER_ID]",
@@ -3757,6 +3758,7 @@ enum Post {
     Episode(Option<String>, u64),
     EpisodeAudio(Option<String>, u64),
     EpisodePublication(Option<String>, u64),
+    EpisodeGraphics(Option<String>, u64),
     Speech(Option<String>, u64),
     Preferences(preferences::Request),
     Extension(extensions::Request),
@@ -4005,6 +4007,12 @@ impl Post {
             return Ok(Self::EpisodePublication(
                 project.map(str::to_owned),
                 required_revision(query, "Episode publication")?,
+            ));
+        }
+        if endpoint == "episode-graphics" {
+            return Ok(Self::EpisodeGraphics(
+                project.map(str::to_owned),
+                required_revision(query, "Episode graphics")?,
             ));
         }
         if endpoint == "speech" {
@@ -6600,6 +6608,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-episode-publication.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-episode-graphics.js" => (
+            include_bytes!("../studio/video-episode-graphics.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-episode.js" => (
             include_bytes!("../studio/video-episode.js"),
             "text/javascript; charset=utf-8",
@@ -6906,6 +6918,11 @@ where
             JSON,
             crate::video::episode_publication::MAX_BODY,
             "Expected a bounded episode publication operation",
+        ),
+        Post::EpisodeGraphics(..) => (
+            JSON,
+            crate::video::episode_graphics::MAX_BODY,
+            "Expected bounded episode graphic settings",
         ),
         Post::Speech(..) => (
             JSON,
