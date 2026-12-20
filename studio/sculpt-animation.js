@@ -245,11 +245,18 @@ const SculptAnimationStudio = (() => {
     get('view-camera').addEventListener('change',event=>{camera=event.target.value;syncSculptStage()})
   }
 
+  function reviewFrame(frame,name) {
+    if (sculptDraft || !doc.sculpt_cameras?.some(item=>item.name===name)) return
+    camera=name
+    get('view-camera').value=name
+    sample(frame)
+  }
+
   const frameOptions = () => sampled===null ? {} : {frame:sampled}
   const cameraOptions = () => sampled===null || !camera ? {} : {camera}
   const useViewportCamera = () => {
     camera=''
     get('view-camera').value=''
   }
-  return {markup,transport,setup,sync,frameOptions,cameraOptions,useViewportCamera,previewFrame:sample,active:()=>sampled!==null}
+  return {markup,transport,setup,sync,frameOptions,cameraOptions,useViewportCamera,previewFrame:sample,reviewFrame,active:()=>sampled!==null}
 })()

@@ -196,16 +196,16 @@ impl Document {
         &self,
         options: &SculptRenderOptions,
     ) -> Result<(Vec<u8>, &'static str), String> {
-        if let Some(frame) = options.frame {
-            self.require_sculpt_physics_frame(frame)?;
-            let sampled = self.at_frame(frame)?;
-            let settings = SculptRenderOptions {
-                frame: None,
-                ..options.clone()
-            };
-            return sampled.render_mesh_png_with_projection(&settings);
-        }
         if options.lighting.is_some() {
+            if let Some(frame) = options.frame {
+                self.require_sculpt_physics_frame(frame)?;
+                let sampled = self.at_frame(frame)?;
+                let settings = SculptRenderOptions {
+                    frame: None,
+                    ..options.clone()
+                };
+                return sampled.render_mesh_png_with_projection(&settings);
+            }
             let settings = SculptPathOptions {
                 camera: options.clone(),
                 samples: 1,
@@ -215,7 +215,27 @@ impl Document {
             let (png, report) = self.render_sculpt_path(&settings, |_, _| {}, || false)?;
             return Ok((png, report.projection));
         }
-        self.with_sculpt_evaluation(|document| document.render_evaluated_mesh_png(options))
+        let (pixels, projection) = self.render_sculpt_rgba(options)?;
+        Ok((
+            encode_png(options.width, options.height, pixels)?,
+            projection,
+        ))
+    }
+
+    pub(super) fn render_sculpt_rgba(
+        &self,
+        options: &SculptRenderOptions,
+    ) -> Result<(Vec<u8>, &'static str), String> {
+        if let Some(frame) = options.frame {
+            self.require_sculpt_physics_frame(frame)?;
+            let sampled = self.at_frame(frame)?;
+            let settings = SculptRenderOptions {
+                frame: None,
+                ..options.clone()
+            };
+            return sampled.render_sculpt_rgba(&settings);
+        }
+        self.with_sculpt_evaluation(|document| document.render_evaluated_mesh_rgba(options))
     }
 
     fn sculpt_raster_bounds(
@@ -232,7 +252,7 @@ impl Document {
         }
     }
 
-    fn render_evaluated_mesh_png(
+    fn render_evaluated_mesh_rgba(
         &self,
         options: &SculptRenderOptions,
     ) -> Result<(Vec<u8>, &'static str), String> {
@@ -263,8 +283,7 @@ impl Document {
             }
             rasterize(&surfaces, &config)?
         };
-        let png = encode_png(config.width, config.height, pixels)?;
-        Ok((png, config.projection.as_str()))
+        Ok((pixels, config.projection.as_str()))
     }
 }
 

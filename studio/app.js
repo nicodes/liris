@@ -1326,6 +1326,7 @@ function mount() {
   setupSculptViewport()
   SculptSceneStudio.setup()
   SculptAnimationStudio.setup()
+  SculptMotionReviewStudio.setup()
   SculptPhysicsStudio.setup()
   SculptLightingStudio.setup()
   attachFinderOpener()
@@ -5453,6 +5454,7 @@ const finderButtons = {
   'sketch-boundary': ['#cad-stage [data-cad-action="boundary"]','#cad-boundary-dialog'],
   'sketch-offset': ['#cad-stage [data-cad-action="offset"]','#cad-offset-dialog'],
   'stencil': ['#stencil-open, #cad-stage [data-stencil-open]','#stencil-dialog'],
+  'sculpt-motion-review': ['#sculpt-motion-review-open','#sculpt-motion-review-dialog'],
   'material-graph': ['[data-open-material-graph]','#material-dialog'],
   'video-audio-keys': ['[data-action="video-audio-keys-open"]','#audio-keys-dialog'],
   'level-controls': ['[data-action="video-level-controls-open"]','#level-controls-dialog'],
@@ -5476,8 +5478,10 @@ function finderDestination(row) {
     const panel=button.closest('[popover]')
     const modelingOpener=mode==='sculpt' && panel?.id==='sculpt-modeling-tools'
       && ((id==='stencil' && button.id==='stencil-open') || (id==='material-graph' && button.id==='sculpt-open-material'))
+    const motionReviewOpener=mode==='sculpt' && panel?.id==='sculpt-motion-tools'
+      && id==='sculpt-motion-review' && button.id==='sculpt-motion-review-open'
     return button.matches('button:enabled') && !button.closest('[hidden],[inert],[aria-hidden="true"],dialog:not([open])')
-      && (!panel || panel.id==='project-menu' || modelingOpener)
+      && (!panel || panel.id==='project-menu' || modelingOpener || motionReviewOpener)
   })
   if (!eligible) return null
   if (id.startsWith('sheet-') && (docsView!=='sheets' || !currentSheet() || sheetWorking)) return null
@@ -31290,6 +31294,7 @@ function sculptStage() {
       </div>
       <div id="sculpt-motion-tools" class="sculpt-tool-panel" popover role="group" aria-label="Motion tools">
         <button type="button" popovertarget="sculpt-animation-dialog" aria-haspopup="dialog">Animation</button>
+        <button type="button" id="sculpt-motion-review-open" aria-haspopup="dialog">Motion review…</button>
         <button type="button" id="sculpt-rig-open" aria-haspopup="dialog">Rigging</button>
         <button type="button" popovertarget="sculpt-physics-dialog" aria-haspopup="dialog">Physics</button>
       </div>
@@ -31350,6 +31355,7 @@ function sculptStage() {
     <p class="sculpt-error" id="sculpt-error" role="alert" hidden></p>
     ${SculptAnimationStudio.transport()}
     ${SculptAnimationStudio.markup()}
+    ${SculptMotionReviewStudio.markup()}
     ${SculptPhysicsStudio.markup()}
     ${SculptSceneStudio.markup()}
     ${SculptLightingStudio.markup()}
@@ -33628,6 +33634,7 @@ function syncSculptStage() {
   SculptDecal.sync()
   SculptSceneStudio.sync()
   SculptAnimationStudio.sync()
+  SculptMotionReviewStudio.sync()
   SculptPhysicsStudio.sync()
   SculptLightingStudio.sync()
   const mesh = doc.sculpt

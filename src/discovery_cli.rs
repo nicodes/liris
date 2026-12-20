@@ -70,6 +70,12 @@ impl StudioLink {
 use Workspace::{Audio, Canvas, Docs, Draw, Photo, Sculpt, Video};
 
 const STUDIO_LINKS: &[StudioLink] = &[
+    StudioLink::new(
+        &[Sculpt],
+        &["inspect-motion-sheet", "render-motion-sheet"],
+        "sculpt-motion-review",
+        "Motion review",
+    ),
     StudioLink::new(&[], &["read-handoff"], "handoff", "Handoff note"),
     StudioLink::new(
         &[],

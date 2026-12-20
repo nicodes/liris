@@ -335,5 +335,5 @@ const SculptLightingStudio = (() => {
       }
     })
   }
-  return {markup,setup:setupControls,sync,preview:()=>preview}
+  return {markup,setup:setupControls,sync,preview:()=>preview,clearPreview:()=>{preview=''}}
 })()

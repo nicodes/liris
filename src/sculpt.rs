@@ -34,6 +34,7 @@ pub use glb::{
     AnimatedGlbImportSummary, AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary,
     GLB_MAX_BYTES, GlbPlacement, SceneGlbExport, SceneGlbSummary,
 };
+pub(crate) mod motion_review;
 pub(crate) mod procedural;
 mod render;
 pub mod rigging;

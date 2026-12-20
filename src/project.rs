@@ -1645,6 +1645,36 @@ impl Snapshot {
         Ok(summary)
     }
 
+    /// Writes a Sculpt motion review PNG and its JSON sidecar without replacing files.
+    pub fn write_sculpt_motion_review(
+        &self,
+        path: &Path,
+        options: &crate::SculptMotionReviewOptions,
+    ) -> Result<crate::SculptMotionReviewReport, ProjectError> {
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            return Err(ProjectError::InvalidPath(
+                "Sculpt motion review output must end in .png",
+            ));
+        }
+        let sidecar = path.with_extension("json");
+        for output in [path, sidecar.as_path()] {
+            if optional_metadata(output)?.is_some() {
+                return Err(ProjectError::AlreadyExists(output.to_owned()));
+            }
+        }
+        let review = self
+            .sculpt_motion_review(options, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        let data =
+            serde_json::to_vec_pretty(&review.report).map_err(ProjectError::InvalidProject)?;
+        store_sprite_pair(path, &review.png, &sidecar, &data)?;
+        Ok(review.report)
+    }
+
     /// Writes a PNG and its JSON sidecar beside it without replacing existing files.
     pub fn write_sprite_sheet(
         &self,

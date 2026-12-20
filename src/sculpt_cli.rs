@@ -22,6 +22,7 @@ pub(crate) mod density;
 pub(crate) mod geometry;
 pub(crate) mod lighting;
 pub(crate) mod modifiers;
+pub(crate) mod motion_review;
 pub(crate) mod organic;
 pub(crate) mod physics;
 pub(crate) mod rigging;
@@ -138,6 +139,8 @@ pub(super) const VERBS: &[&str] = &[
     "set-environment",
     "path-render",
     "path-sequence",
+    "inspect-motion-sheet",
+    "render-motion-sheet",
     "inspect-path",
     "read-scene",
     "export-scene-glb",

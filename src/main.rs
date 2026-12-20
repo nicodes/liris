@@ -457,6 +457,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
 
     if workspace == Workspace::Sculpt
+        && let Some(description) = sculpt_cli::motion_review::describe(verb)
+    {
+        return Ok(description);
+    }
+    if workspace == Workspace::Sculpt
         && let Some(description) = sculpt_cli::describe_detail(verb)
             .or_else(|| sculpt_cli::components::describe(verb))
             .or_else(|| sculpt_cli::density::describe(verb))
@@ -6599,7 +6604,9 @@ fn run() -> Result<Option<Value>> {
     }
     let read_only = matches!(
         op.as_str(),
-        "preview-merge"
+        "inspect-motion-sheet"
+            | "render-motion-sheet"
+            | "preview-merge"
             | "merge"
             | "export-prototype"
             | "export-colors"
@@ -6760,6 +6767,9 @@ fn run() -> Result<Option<Value>> {
             .to_string());
         }
         return match op.as_str() {
+            "inspect-motion-sheet" | "render-motion-sheet" if workspace == Workspace::Sculpt => {
+                sculpt_cli::motion_review::run(&snapshot, &op, args, expected)
+            }
             "bake" => sculpt_cli::bake(&snapshot, args),
             "export-scene-glb" => sculpt_cli::export_scene_glb(&snapshot, args),
             "export-animated-scene-glb" if expected.is_some() => {

@@ -5349,3 +5349,71 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   margin-block: .75rem;
   overflow-wrap: anywhere;
 }
+
+
+#sculpt-motion-review-dialog{box-sizing:border-box;width:min(660px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;overflow-wrap:anywhere}
+.sculpt-review-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem .65rem;margin:.65rem 0}
+.sculpt-review-fields label{display:grid;gap:4px;min-width:0}
+.sculpt-review-fields :is(input,select){box-sizing:border-box;width:100%;min-width:0}
+#sculpt-motion-review-cells{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:.55rem;padding:0;list-style:none}
+#sculpt-motion-review-cells li{min-width:0}
+#sculpt-motion-review-cells button{display:grid;gap:3px;width:100%;min-width:0;text-align:left;padding:4px}
+.sculpt-review-thumbnail{display:block;width:100%;background-color:var(--input);background-repeat:no-repeat}
+#sculpt-motion-review-cells small{color:var(--muted)}
+
+/* Keep editing fields and actions visible in narrow preview windows. */
+:is(#path-endpoints-dialog, #path-anchors-dialog, #split-grid-dialog, #sculpt-motion-review-dialog) :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 8px;
+  background: var(--input, #191a1f);
+  color: inherit;
+  border: 1px solid var(--line, #41414c);
+  border-radius: var(--r, 6px);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+:is(#path-endpoints-dialog, #path-anchors-dialog, #split-grid-dialog, #sculpt-motion-review-dialog) .cluster {
+  flex-wrap: wrap;
+}
+:is(#path-endpoints-dialog, #path-anchors-dialog, #split-grid-dialog, #sculpt-motion-review-dialog) .cluster button {
+  min-width: max-content;
+}
+#sculpt-motion-review-cells {
+  grid-template-columns: repeat(auto-fit, minmax(min(108px, 100%), 1fr));
+}
+#sculpt-motion-review-cells button {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  justify-items: start;
+  height: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 7px;
+}
+.sculpt-review-thumbnail {
+  margin-bottom: 4px;
+  border-radius: 3px;
+}
+#sculpt-motion-review-cells small {
+  line-height: 1.4;
+}
+@media (max-width: 440px) {
+  #sculpt-motion-review-dialog {
+    padding: 15px;
+  }
+  #sculpt-motion-review-form .cluster {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #sculpt-motion-review-form .cluster button {
+    min-width: 0;
+    padding-inline: 5px;
+    min-height: 34px;
+    white-space: normal;
+  }
+  #sculpt-motion-review-form .cta {
+    grid-column: 1 / -1;
+  }
+}

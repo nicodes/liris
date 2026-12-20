@@ -312,6 +312,10 @@ pub use sculpt::density as sculpt_density;
 pub use sculpt::geometry as sculpt_geometry;
 pub use sculpt::lighting as sculpt_lighting;
 pub use sculpt::modifiers as sculpt_modifiers;
+pub use sculpt::motion_review::{
+    MAX_MOTION_REVIEW_CELL_SIDE, MAX_MOTION_REVIEW_PIXELS, MAX_MOTION_REVIEW_SAMPLES,
+    SculptMotionReview, SculptMotionReviewOptions, SculptMotionReviewReport,
+};
 pub use sculpt::organic as sculpt_organic;
 pub use sculpt::physics as sculpt_physics;
 pub use sculpt::rigging as sculpt_rigging;

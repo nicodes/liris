@@ -280,6 +280,8 @@ fn sculpt_routes_help() -> Value {
         "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
         "fit_camera":"GET [PROJECT_PREFIX]/sculpt-fit-camera?revision=N[&width=N&height=N&margin=PX&object=ID&frame=N&camera=NAME or projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&target=X,Y,Z&distance=RADII]",
         "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv|material|roughness|metallic&camera=NAME or projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&target=X,Y,Z&distance=RADII&background=transparent|%23RRGGBB]",
+        "motion_review":"GET [PROJECT_PREFIX]/sculpt-motion-sheet?revision=N&camera=NAME&from=N&to=N&samples=N&columns=N&width=N&height=N[&view=material|shaded|wire]",
+        "motion_review_response":{"report":"Frame times, boxes and sampled alpha bounds","png":"Lossless PNG as base64"},
         "png_media_type":PNG,
         "set_texture":"POST [PROJECT_PREFIX]/set-texture?revision=N&material=NAME&tile=UDIM",
         "remove_texture":{"op":"remove_texture","material":"NAME","tile":1001},
@@ -7936,6 +7938,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sculpt-physics.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/sculpt-motion-review.js" => (
+            include_bytes!("../studio/sculpt-motion-review.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sculpt-animation.js" => (
             include_bytes!("../studio/sculpt-animation.js"),
             "text/javascript; charset=utf-8",
@@ -9007,6 +9013,69 @@ where
                 let project = project.map(str::to_owned);
                 return blocking(move || {
                     studio.sculpt_physics_status(project.as_deref(), revision)
+                })
+                .await;
+            }
+            if endpoint == "sculpt-motion-sheet" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Sculpt motion review")?;
+                let mut values = json!({});
+                for name in ["from", "to", "samples", "columns", "width", "height"] {
+                    let number = fields
+                        .remove(name)
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .ok_or_else(|| {
+                            ApiError::invalid(format!(
+                                "Sculpt motion review requires integer {name}"
+                            ))
+                        })?;
+                    values[name] = json!(number);
+                }
+                values["camera"] = json!(
+                    fields
+                        .remove("camera")
+                        .ok_or_else(|| ApiError::invalid("Choose a saved Sculpt camera"))?
+                );
+                if let Some(view) = fields.remove("view") {
+                    values["view"] = json!(view);
+                }
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid(
+                        "Unknown Sculpt motion review query option",
+                    ));
+                }
+                let options = serde_json::from_value::<liris::SculptMotionReviewOptions>(values)
+                    .map_err(|error| ApiError::invalid(error.to_string()))?;
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is preparing another image. Try again.")
+                    })?;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    use base64::{Engine, engine::general_purpose::STANDARD};
+                    let (_, path) = studio.map_project(project.as_deref())?;
+                    let snapshot = ProjectFile::new(path)
+                        .read()
+                        .map_err(ApiError::unavailable)?;
+                    if snapshot.revision != revision {
+                        return Err(ApiError::edit(ProjectError::Conflict {
+                            current_revision: snapshot.revision,
+                        }));
+                    }
+                    let review = snapshot
+                        .sculpt_motion_review(&options, || cancelled.load(Ordering::Relaxed))
+                        .map_err(render_error)?;
+                    let packed = json!({"report":review.report, "png":STANDARD.encode(review.png)});
+                    let bytes = serde_json::to_vec(&packed)
+                        .map_err(|error| render_error(error.to_string()))?;
+                    Ok(response(
+                        StatusCode::OK,
+                        JSON,
+                        Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+                    ))
                 })
                 .await;
             }

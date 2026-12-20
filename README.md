@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dd3fe77644afd07f2c3b016dec0369e3bce51f6169965de45f88be3e8d5bd606 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 33c9a4235ec70015de09ab022000a8648e476ca8fbb2da3761192c905b6adc4b -->
 
 # Liris
 
@@ -798,6 +798,19 @@ liris draw split-grid poster.json panel --rows 2 --columns 3 --row-gutter 6 --co
 The six IDs in this example run from label-r1-c1 to label-r2-c3. The default prefix appends -grid to the source ID. Use a different prefix if a cell ID is already in use. Cells occupy the original geometry bounds and retain the solid fill, stroke and opacity. A stroke can extend into a gutter, which is measured between rectangle edges.
 
 Use a visible, unlocked, untransformed rectangle without rounded corners or protected references. Use nonnegative gutters and cells at least one pixel wide and high. The grid supports up to 64 rows or columns and up to 256 cells in one edit.
+
+### Review a Sculpt motion range
+
+In **Sculpt → Motion → Motion review**, choose a saved camera, first and last frame, sample count, and cell size. Render the review to inspect the frames and their coverage. Select a cell to review that frame and camera in the viewport. Download the lossless PNG and matching JSON at the saved revision.
+
+```text
+liris sculpt inspect-motion-sheet turn.json --spec '{"camera":"Review","from":0,"to":24,"samples":7,"columns":4,"width":192,"height":144,"view":"material"}' --if-revision 3
+liris sculpt render-motion-sheet turn.json review.png --spec '{"camera":"Review","from":0,"to":24,"samples":7,"columns":4,"width":192,"height":144,"view":"material"}' --if-revision 3
+```
+
+The inclusive frame range includes both endpoints. Short ranges use fewer samples to avoid duplicates. Choose material, shaded, or wireframe. The native renderer uses a transparent background and packs each evaluated cell without resizing it. The PNG and JSON are written without replacing existing files. Inspect renders the same sampled frames to calculate coverage and returns JSON without saving files.
+
+The JSON gives the zero-based frame, exact timestamp as a rational number of seconds, cell rectangle, and nonzero-alpha bounds within that cell. A blank tile has no nonzero-alpha pixels. A touched edge indicates possible cropping. The review supports up to 16 samples and 512 pixels per cell side, subject to the total sheet size limit.
 
 ### Leave a project note
 
