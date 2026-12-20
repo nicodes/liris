@@ -126,6 +126,9 @@ impl Document {
     pub fn preview_edit(&self, change: Value) -> Result<Value, String> {
         let change = Change::parse(&change).map_err(|error| error.to_string())?;
         match &change {
+            Change::ApplyMixStrip { track, preset } => {
+                return self.preview_mix_strip(track, preset.clone());
+            }
             Change::Sequence(crate::audio::SequenceEdit::NoteTool {
                 pattern,
                 notes,

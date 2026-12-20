@@ -423,3 +423,81 @@ fn mixer_sidechain_ducks_using_an_inaudible_post_fader_bus_and_keeps_range_histo
     .unwrap();
     assert!(take(&doc, None, None).iter().all(|&sample| sample == bed));
 }
+
+#[test]
+fn mixer_strip_presets_change_only_portable_fields() {
+    let input = wave(48_000, 2, &[[0.5, -0.25]; 16]);
+    let mut doc = Document::from_wav(&input, "cue").unwrap();
+    assert!(doc.export_mix_strip("audio:audio-1").is_err());
+    doc.edit(&[
+        json!({"op":"save_audio_tracks"}),
+        json!({"op":"add_mix_bus","id":"room","name":"Room"}),
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{
+            "gain_db":-9,"pan":0.4,"output":"none",
+            "gain_keys":[{"frame":4,"value":-12}],
+            "sends":[{"bus":"room","gain_db":-6,"pre_fader":true}],
+            "sidechain":{"key":"beats:1","threshold_db":-18,"ratio":4,"attack_ms":10,"release_ms":150},
+            "echo":{"delay_ms":30,"mix":0.5}
+        }}),
+        json!({"op":"set_mix_track","track":"beats:1","mix":{
+            "gain_db":-3,"pan":-0.2,"low_pass_hz":1500,
+            "inserts":[{"effect":{"kind":"invert"}},{"effect":{"kind":"time_shift","samples":7},"bypass":true}]
+        }}),
+    ]).unwrap();
+    let target = "audio:audio-1";
+    assert!(
+        doc.export_mix_strip(target)
+            .unwrap_err()
+            .contains("sidechain")
+    );
+    let preset = doc.export_mix_strip("beats:1").unwrap();
+    assert_eq!(Document::inspect_mix_strip(preset.clone()).unwrap(), preset);
+    for (field, value) in [
+        ("version", json!(2)),
+        ("sidechain", Value::Null),
+        ("output", json!("none")),
+        ("pan", json!(2)),
+        ("inserts", json!([{"effect":{"kind":"vst3"}}])),
+    ] {
+        let mut invalid = preset.clone();
+        invalid[field] = value;
+        assert!(Document::inspect_mix_strip(invalid).is_err(), "{field}");
+    }
+    let change = json!({"op":"apply_mix_strip","track":target,"preset":preset});
+    let before = doc.read_mixer().unwrap();
+    let preview = doc.preview_edit(change.clone()).unwrap();
+    assert_eq!(preview["changes"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        preview["retained"],
+        json!({"gain_keys":1,"pan_keys":0,"sidechain":true})
+    );
+    assert_eq!(doc.read_mixer().unwrap(), before);
+    doc.edit(std::slice::from_ref(&change)).unwrap();
+    let after = doc.read_mixer().unwrap();
+    let a = &after["tracks"][0];
+    let b = &before["tracks"][0];
+    for field in ["id", "name", "clips"] {
+        assert_eq!(a[field], b[field]);
+    }
+    for field in [
+        "output",
+        "sends",
+        "sidechain",
+        "gain_keys",
+        "pan_keys",
+        "mute",
+        "solo",
+    ] {
+        assert_eq!(a["mix"][field], b["mix"][field]);
+    }
+    assert_eq!(a["mix"]["gain_db"], -3.0);
+    assert_eq!(a["mix"]["pan"], -0.2);
+    assert_eq!(a["mix"]["inserts"], preset["inserts"]);
+    assert!(a["mix"].get("echo").is_none());
+    assert_eq!(
+        doc.preview_edit(change.clone()).unwrap()["changes"],
+        json!([])
+    );
+    assert!(doc.edit(&[change]).is_err());
+    assert_eq!(doc.read_mixer().unwrap(), after);
+}

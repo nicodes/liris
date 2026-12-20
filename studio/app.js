@@ -16423,6 +16423,13 @@ function setupAudioRecorder() {
 function setupAudioMixer() {
   audioMixer = createAudioMixer({
     read: revision => request(projectPrefix + '/mixer?revision=' + revision),
+    exportStrip: (track, revision) => request(projectPrefix + '/mix-strip-preset?' + new URLSearchParams({track,revision})),
+    previewStrip: (change, revision) => request(projectPrefix + '/preview-edit', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({change,revision}),
+    }),
+    downloadStrip: preset => saveDownload(
+      new Blob([JSON.stringify(preset,null,2)+'\n'], {type:'application/json'}), 'mixer-strip.json'
+    ),
     revision: () => doc?.revision,
     refresh: reloadState,
     frame: () => audioPosition(),

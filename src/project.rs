@@ -2926,6 +2926,15 @@ impl ProjectFile {
                         "Manual stencil mat edits require an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::ApplyMixStrip { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Applying a mixer strip preset requires an expected revision".into(),
+                    ));
+                }
                 let edited = project
                     .document
                     .edited_changes(changes.into_iter().map(Ok))

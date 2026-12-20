@@ -308,6 +308,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if workspace == Workspace::Audio
         && let Some(description) = audio::strip_silence::describe(verb)
+            .or_else(|| audio::strip_preset::describe(verb))
             .or_else(|| audio::plugin_bounce::describe(verb))
             .or_else(|| audio::vst3::describe(verb))
             .or_else(|| audio::sample_browser::describe(verb))
@@ -5730,6 +5731,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && input[0] == audio::consolidate::VERB {
         return audio::consolidate::run(&input[1..]);
+    }
+    if workspace == Workspace::Audio && audio::strip_preset::VERBS.contains(&input[0].as_str()) {
+        return audio::strip_preset::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Audio && audio::strip_silence::VERBS.contains(&input[0].as_str()) {
         return audio::strip_silence::run(&input);

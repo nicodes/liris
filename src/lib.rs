@@ -1645,6 +1645,10 @@ enum Change {
     SaveTracks,
     SaveAudioTracks,
     SetMixTrack(audio::mixer::SetMixTrack),
+    ApplyMixStrip {
+        track: String,
+        preset: audio::mixer::strip::MixStripPreset,
+    },
     AddMixBus {
         id: String,
         name: String,
@@ -2131,6 +2135,7 @@ impl Change {
             | Self::SaveTracks
             | Self::SaveAudioTracks
             | Self::SetMixTrack(_)
+            | Self::ApplyMixStrip { .. }
             | Self::AddMixBus { .. }
             | Self::RemoveMixBus { .. }
             | Self::AddTrack(_)
@@ -3540,6 +3545,7 @@ impl Document {
             Change::SaveTracks => self.save_video_tracks()?,
             Change::SaveAudioTracks => self.save_audio_tracks()?,
             Change::SetMixTrack(edit) => self.set_mix_track(edit)?,
+            Change::ApplyMixStrip { track, preset } => self.apply_mix_strip(&track, preset)?,
             Change::AddMixBus { id, name } => self.add_mix_bus(&id, &name)?,
             Change::RemoveMixBus { id } => self.remove_mix_bus(&id)?,
             Change::AddTrack(edit) => self.add_video_track(edit)?,

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6c426497d859ea9b64574a3953772fd0b9556cb4e01a3f278c0e285b740c1b2b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 48035fa2c8e7bd3eab3851dce56c7fe30fd04f0686439a23bedce1b39d7c7dd8 -->
 
 # Liris
 
@@ -3604,6 +3604,19 @@ liris video seek seek-cuts.json --from 47 --to end --if-revision 1
 ```
 
 `seek` returns a position, preview frame and any matching clip edges. The first example finds the cut at frame 24. The last picture in the second clip is frame 47. The timeline ends at position 48, where the preview stays on frame 47. Edit searches are strictly directional and stay put if no edge is found. Pass comma-separated track IDs for targeted searches and use `previous-edit-all` or `next-edit-all` to include all tracks. Seeking leaves the saved document and the other editor's playhead unchanged.
+
+### Reuse a mixer strip preset
+
+In **Audio → Mixer**, choose the saved channel, expand **Mixer strip preset**, and download the saved strip. Select a destination, choose the JSON file and preview the changed settings before applying. Changes to the project require a new preview. Undo restores the preceding strip.
+
+```text
+liris audio export-mix-strip source.json audio:audio-1 --if-revision 7 > strip.json
+liris audio inspect-mix-strip strip.json
+liris audio preview-mix-strip target.json bus:room strip.json --if-revision 2
+liris audio apply-mix-strip target.json bus:room strip.json --if-revision 2
+```
+
+Presets carry static gain, pan, low-pass, echo, and ordered built-in inserts with bypass settings. The receiving channel keeps its routing, sends, automation, sidechain, clip assignments, mute and solo. Existing automation can still override the transferred static values. A source with a sidechain cannot be exported. Portable strips do not contain native plug-in state.
 
 ### Lower a track when another plays
 

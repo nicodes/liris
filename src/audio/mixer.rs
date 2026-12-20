@@ -12,6 +12,7 @@ mod inserts;
 mod render;
 mod routing;
 pub(crate) mod sidechain;
+pub(crate) mod strip;
 use inserts::Insert;
 pub use inserts::mixer_effect_catalog;
 pub(super) use render::Render;

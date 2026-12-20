@@ -1468,6 +1468,7 @@ impl Studio {
             "" | "state"
                 | "setup"
                 | "mixer"
+                | "mix-strip-preset"
                 | "video-lanes"
                 | "video-seek"
                 | "symbols"
@@ -1858,8 +1859,8 @@ impl Studio {
                     &export_filename(&info.filename, None, "-stencil.svg"),
                 )
             }
-            "mixer" => {
-                let revision = required_revision(query, "Audio mixer")?;
+            "mixer" | "mix-strip-preset" => {
+                let (revision, mut fields) = revision_query_fields(query, "Audio mixer")?;
                 let snapshot = ProjectFile::new(path)
                     .read()
                     .map_err(ApiError::unavailable)?;
@@ -1867,6 +1868,25 @@ impl Studio {
                     return Err(ApiError::edit(ProjectError::Conflict {
                         current_revision: snapshot.revision,
                     }));
+                }
+                let track = if endpoint == "mix-strip-preset" {
+                    Some(
+                        fields
+                            .remove("track")
+                            .ok_or_else(|| ApiError::invalid("Provide a mixer track ID"))?,
+                    )
+                } else {
+                    None
+                };
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected Audio mixer query arguments"));
+                }
+                if let Some(track) = track {
+                    let preset = snapshot
+                        .document
+                        .export_mix_strip(&track)
+                        .map_err(render_error)?;
+                    return Ok(json_reply(StatusCode::OK, preset));
                 }
                 let mut mixer = snapshot.document.read_mixer().map_err(render_error)?;
                 mixer["revision"] = json!(revision);

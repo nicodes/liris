@@ -66,6 +66,19 @@ function audioMixerDialog() {
         <button type="submit" id="audio-mixer-apply" class="cta">Apply mix</button>
       </div>
     </form>
+    <details id="audio-mixer-strip">
+      <summary>Mixer strip preset</summary>
+      <div class="mix-section">
+        <button type="button" id="audio-mixer-strip-export">Download saved strip</button>
+        <label>Strip preset JSON <input type="file" id="audio-mixer-strip-file" accept=".json,application/json"></label>
+        <div class="mix-actions">
+          <button type="button" id="audio-mixer-strip-preview">Preview settings</button>
+          <button type="button" id="audio-mixer-strip-apply" class="cta">Apply preset</button>
+        </div>
+        <p id="audio-mixer-strip-status" role="status"></p>
+        <ul id="audio-mixer-strip-changes" aria-label="Preset changes" hidden></ul>
+      </div>
+    </details>
     <details id="audio-mixer-routing">
       <summary>Audio track routing</summary>
       <p id="audio-mixer-members" class="muted"></p>
@@ -96,7 +109,7 @@ function audioMixerDialog() {
 function createAudioMixer(hooks) {
   const node = key => document.getElementById('audio-mixer-' + key)
   const dialog = node('dialog'), form = node('form'), drafts = new Map()
-  let state, busy = false, epoch = 0, editedFrame
+  let state, busy = false, epoch = 0, editedFrame, stripPreview
   const select = node('track'), lane = node('automation')
   const chosen = () => state?.tracks.find(track => track.id === select.value)
   const pending = () => drafts.get(select.value)
@@ -139,7 +152,67 @@ function createAudioMixer(hooks) {
     node('add-bus').disabled = busy || !state || Boolean(stale) || buses().length >= state.maximum_buses
     node('remove-bus').hidden = channel?.kind !== 'bus'
     node('remove-bus').disabled = disabled || Boolean(draft)
+    const savedChannel = channel && (channel.kind !== 'audio' || state.saved_tracks)
+    const canPreviewStrip = !disabled && savedChannel && !draft && node('strip-file').files?.length
+    node('strip-export').disabled = busy || !savedChannel || Boolean(stale)
+    node('strip-preview').disabled = !canPreviewStrip
+    node('strip-apply').disabled = !canPreviewStrip || !stripPreview?.report.changes.length
+    if (stripPreview && (stale || stripPreview.change.track !== channel?.id || draft)) {
+      clearStrip('Preview again after reviewing the saved mixer.')
+    }
     if (stale && !busy) report('The project changed. Review the latest mixer before applying.')
+  }
+
+  function clearStrip(message = '') {
+    stripPreview = undefined
+    node('strip-status').textContent = message
+    node('strip-changes').hidden = true
+    node('strip-changes').replaceChildren()
+    node('strip-apply').disabled = true
+  }
+
+  function showStrip(preview) {
+    const labels = {gain_db:'Gain (dB)',pan:'Pan',low_pass_hz:'Low-pass (Hz)',echo:'Echo',inserts:'Insert rack'}
+    const format = (key,value) => {
+      if (key==='echo') return value ? `${value.delay_ms} ms · ${value.mix*100}% wet` : 'Off'
+      if (key==='low_pass_hz' && !value) return 'Off'
+      if (key==='inserts') return value.map(row => {
+        const {kind,...settings} = row.effect
+        const name = catalog().find(effect=>effect.kind===kind)?.label ?? kind
+        const parameters = Object.entries(settings).map(([id,setting])=>`${id} ${setting}`).join(', ')
+        return `${name}${parameters ? ` (${parameters})` : ''}${row.bypass?' · bypassed':''}`
+      }).join(' → ') || 'Empty'
+      return String(value)
+    }
+    const list = node('strip-changes')
+    list.replaceChildren(...preview.changes.map(({property,before,after})=>{
+      const entry=document.createElement('li')
+      entry.textContent=`${labels[property]} · ${format(property,before)} → ${format(property,after)}`
+      return entry
+    }))
+    list.hidden = !preview.changes.length
+    const {gain_keys,pan_keys,sidechain} = preview.retained
+    const retained = []
+    if (gain_keys) retained.push(`${gain_keys} gain automation ${gain_keys===1?'key':'keys'}`)
+    if (pan_keys) retained.push(`${pan_keys} pan automation ${pan_keys===1?'key':'keys'}`)
+    if (sidechain) retained.push('sidechain')
+    node('strip-status').textContent = (preview.changes.length ?
+      `Preview for ${chosen().name}. Routing stays in place.` : 'The saved strip already has these settings.') +
+      (retained.length ? ` Retains ${retained.join(', ')}.` : '')
+  }
+
+  async function readStrip(work) {
+    const track=select.value, revision=state.revision, ticket=epoch
+    busy=true
+    sync()
+    try {
+      const result=await work(track,revision)
+      if (dialog.open && ticket===epoch && revision===hooks.revision() && select.value===track) return result
+    } catch(error) {
+      if (ticket===epoch && dialog.open) clearStrip(error.message)
+    } finally {
+      if (ticket===epoch) {busy=false;sync()}
+    }
   }
 
   function button(text, label, handler) {
@@ -409,7 +482,38 @@ function createAudioMixer(hooks) {
   node('remove-bus').addEventListener('click',()=>{
     if (chosen()?.kind==='bus') commit([{op:'remove_mix_bus',id:select.value.slice(4)}])
   })
-  select.addEventListener('change',paint)
+  node('strip-file').addEventListener('change',()=>{clearStrip();sync()})
+  node('strip-export').addEventListener('click',async()=>{
+    const preset=await readStrip(hooks.exportStrip)
+    if (!preset) return
+    hooks.downloadStrip(preset)
+    node('strip-status').textContent='Mixer strip downloaded.'
+  })
+  node('strip-preview').addEventListener('click',async()=>{
+    clearStrip()
+    const file=node('strip-file').files[0]
+    if (!file) return
+    if (file.size>8192) {clearStrip('Mixer strip presets must be at most 8192 bytes.');return}
+    const result=await readStrip(async(track,revision)=>{
+      let preset
+      try {preset=JSON.parse(await file.text())}
+      catch {throw new Error('Choose a valid mixer strip JSON file.')}
+      const change={op:'apply_mix_strip',track,preset}
+      const report=await hooks.previewStrip(change,revision)
+      return {change,report,revision}
+    })
+    if (!result || node('strip-file').files[0]!==file) return
+    stripPreview=result
+    showStrip(result.report)
+    sync()
+  })
+  node('strip-apply').addEventListener('click',async()=>{
+    const next=stripPreview
+    if (!next?.report.changes.length || next.revision!==hooks.revision() || next.change.track!==select.value || pending()) return
+    clearStrip()
+    await commit([next.change],select.value)
+  })
+  select.addEventListener('change',()=>{clearStrip();paint()})
   lane.addEventListener('change',paint)
   node('playhead').addEventListener('click',()=>{node('key-frame').value=hooks.frame()})
   node('key-add').addEventListener('click',()=>{
@@ -446,7 +550,7 @@ function createAudioMixer(hooks) {
     commit(edits)
   })
   node('close').addEventListener('click',()=>dialog.close())
-  dialog.addEventListener('close',()=>{epoch++;busy=false})
+  dialog.addEventListener('close',()=>{epoch++;busy=false;clearStrip();node('strip-file').value=''})
   return {
     open(){dialog.showModal();load()},
     close(){if(dialog.open)dialog.close()},

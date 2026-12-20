@@ -12,6 +12,7 @@ pub(crate) use offline_clap::linux::{
 };
 pub(crate) mod recording;
 pub(crate) mod sample_browser;
+pub(crate) mod strip_preset;
 pub(crate) mod strip_silence;
 pub(crate) mod vst3;
 
@@ -45,6 +46,10 @@ pub(super) const VERBS: &[&str] = &[
     "place",
     "inspect",
     "read-mixer",
+    "export-mix-strip",
+    "inspect-mix-strip",
+    "preview-mix-strip",
+    "apply-mix-strip",
     "set-mix-track",
     "add-mix-bus",
     "remove-mix-bus",
