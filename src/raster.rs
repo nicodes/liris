@@ -86,6 +86,8 @@ mod raw_pool;
 pub(crate) use raw_pool::{RawPool, RawRecord, deserialize_raw_records};
 mod jpeg;
 mod publication;
+mod resample;
+pub use publication::ImportedImageCrop;
 pub(crate) use publication::{
     fit_publication_artwork, normalize_publication_artwork, prepare_publication_artwork,
 };

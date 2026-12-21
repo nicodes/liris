@@ -100,6 +100,9 @@ pub struct IdmlAssetPlacement {
     /// Clockwise right-angle turns of the graphic inside the frame.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_quarter_turns: Option<u8>,
+    /// Frame viewport in the oriented image's normalized pixel coordinates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_crop: Option<crate::ImportedImageCrop>,
 }
 
 fn is_false(value: &bool) -> bool {

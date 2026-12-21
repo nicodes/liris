@@ -8302,7 +8302,7 @@ function publicationRelinkDialog() {
         <select id="publication-relink-kind"><option value="replacement">Replacement PNG or JPEG</option><option value="cached">Original native file · cached JPEG</option></select>
       </label>
       <label><span id="publication-relink-file-label">Replacement PNG or JPEG</span><input type="file" id="publication-relink-file" accept=".png,.jpg,.jpeg,image/png,image/jpeg"></label>
-      <p class="muted">The replacement fills the frame from the center. The imported artwork’s original crop and image transform are unavailable. Only the file you choose is read.</p>
+      <p id="publication-relink-fit" class="muted"></p>
       <img id="publication-relink-image" alt="Publication page with the proposed artwork replacement" hidden>
       <p id="publication-relink-status" role="status"></p>
       <div class="publication-actions">
@@ -8360,6 +8360,11 @@ function syncPublicationRelink() {
   field('frame').textContent=placement?
     `Page ${page?.index ?? placement.page} · ${chosen.source_frame ?? 'Source frame'} · ${format(placement.width_mm)} × ${format(placement.height_mm)} mm at ${format(placement.x_mm)}, ${format(placement.y_mm)} mm${orientation}${imageOrientation}`:
     'The import did not verify a rectangular page frame for this graphic.'
+  field('fit').textContent=!placement
+    ? 'Only the file you choose is read.'
+    : placement.image_crop && !cached
+      ? 'Verified IDML crop. Choose the same image aspect ratio to preserve its original position and scale in the frame.'
+      : 'Centered cover. The source did not provide a supported image crop for this frame.'
   field('status').textContent=state.message
 }
 

@@ -39,7 +39,7 @@ pub(super) const COMMANDS: &[Command] = &[
 pub(super) fn help() -> Value {
     json!({
         "scope":"Review recovered graphic records. Only verified page-local rectangular frames can be resolved. Imported attachment paths and cached proxies are never opened.",
-        "placement":"An explicit PNG or JPEG replaces the frame using centered cover, rounded to source pixel boundaries. Verified IDML frame rotation and right-angle image orientation are kept. Original image crop, scale and effects are not reconstructed. Relinking an existing replacement preserves its layer geometry.",
+        "placement":"A verified IDML crop uses the saved normalized image viewport and requires a replacement of the same source aspect ratio. When the source does not prove a supported viewport, centered cover uses rounded source pixels. Read artwork to inspect each fit. Frame rotation and right-angle image orientation are kept where verified. Image effects are unavailable. Relinking an existing replacement preserves its layer geometry.",
         "limits":{"input_bytes":PUBLICATION_ARTWORK_SOURCE_MAX_BYTES,"source_pixels":4_000_000},
         "preview":"Renders the publication page with the replacement staged. Review and apply the same selected file with the same revision.",
         "export":"Resolved replacements are ordinary editable raster layers in the publication. Use PNG or PDF proof to include the resolved pixels. Editable IDML graphic exchange still requires loss acknowledgement."
@@ -140,7 +140,7 @@ pub(super) fn describe_batch(verb: &str) -> Option<Value> {
         "exactly_one_of":["--file","--folder"],
         "behavior":"Match supplied exact basenames to verified missing artwork. Multiple proved placements of the same source may share a file. The default refuses ambiguous or invalid inputs. With repeatable --use SLOT, only the selected, verified placements are staged. Other files and uses stay visible in the report, including remaining missing placements. Ambiguous targets cannot be selected.",
         "review":"Review preview-publication-relink-batch first. Set $plan to the returned plan token, then repeat the same file and placement selection and revision. Apply is one Undo step. Supply both proof options to render the selected page as a PNG without saving the project.",
-        "placement":"The page-local frame position, size, and supported rotation/orientation are preserved. The image is centered to cover the frame. Original crop, scale and effects are unavailable.",
+        "placement":"The page-local frame position, size and verified orientation are preserved. Each placement reports either a verified IDML crop or centered cover. Verified crops require a same-aspect replacement; unresolved transform or bounds evidence keeps centered cover. Image effects are unavailable.",
         "inputs":"An explicit file opens only its own path. A user-selected folder reads immediate regular PNG or JPEG files and lists unsupported entries. Imported paths never open.",
         "limits":{"files":liris::ARTWORK_BATCH_MAX_FILES,"input_bytes":liris::ARTWORK_BATCH_MAX_BYTES,"placements":liris::ARTWORK_BATCH_MAX_USES}
     }))

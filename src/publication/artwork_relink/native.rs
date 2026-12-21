@@ -43,6 +43,7 @@ fn matches_frame(layout: &Publication, frame: &Frame, record: &NativeAssetPlacem
         && frame.page == format!("page-{}", record.page)
         && frame.rotation_degrees.is_none()
         && frame.image_quarter_turns.is_none()
+        && frame.image_crop.is_none()
         && [frame.x_mm, frame.y_mm, frame.width_mm, frame.height_mm]
             == [
                 record.clip_x_mm,

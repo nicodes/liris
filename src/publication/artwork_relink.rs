@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    Document, Shape,
+    Document, ImportedImageCrop, Shape,
     groups::{Hierarchy, Matrix},
 };
 
@@ -49,6 +49,8 @@ struct Frame {
     rotation_degrees: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_quarter_turns: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_crop: Option<ImportedImageCrop>,
 }
 
 impl Frame {
@@ -59,6 +61,7 @@ impl Frame {
                 .into_iter()
                 .all(|size| (0.25..=2400.0).contains(&size))
             || layout.page_index(&self.page).is_err()
+            || self.image_crop.is_some_and(|crop| !crop.valid())
             || self
                 .image_quarter_turns
                 .is_some_and(|turns| !(1..=3).contains(&turns))
@@ -68,7 +71,10 @@ impl Frame {
         {
             return false;
         }
-        if self.rotation_degrees.is_none() && self.image_quarter_turns.is_none() {
+        if self.rotation_degrees.is_none()
+            && self.image_quarter_turns.is_none()
+            && self.image_crop.is_none()
+        {
             return (0.0..layout.width_mm).contains(&(x + w * 0.5))
                 && (0.0..layout.height_mm).contains(&(y + h * 0.5));
         }
@@ -82,6 +88,14 @@ impl Frame {
                 (-EPSILON_MM..=layout.width_mm + EPSILON_MM).contains(&page_x)
                     && (-EPSILON_MM..=layout.height_mm + EPSILON_MM).contains(&page_y)
             })
+    }
+
+    fn fit(&self) -> &'static str {
+        if self.image_crop.is_some() {
+            "verified-idml-crop"
+        } else {
+            "centered-cover"
+        }
     }
 
     fn raster_transform(&self, x: f64, y: f64) -> Option<Matrix> {
@@ -123,6 +137,7 @@ impl ArtworkSlot {
                             ],
                             None,
                             None,
+                            None,
                         )),
                     )
                 } else if let Some(place) = &asset.idml_placement {
@@ -138,6 +153,7 @@ impl ArtworkSlot {
                             ],
                             place.rotation_degrees,
                             place.image_quarter_turns,
+                            place.image_crop,
                         )),
                     )
                 } else {
@@ -150,6 +166,7 @@ impl ArtworkSlot {
                             [x_mm, y_mm, width_mm, height_mm],
                             rotation_degrees,
                             image_quarter_turns,
+                            image_crop,
                         )| {
                             Some(Frame {
                                 page: layout.pages.get(index.checked_sub(1)?)?.id.clone(),
@@ -159,6 +176,7 @@ impl ArtworkSlot {
                                 height_mm,
                                 rotation_degrees,
                                 image_quarter_turns,
+                                image_crop,
                             })
                         },
                     )
@@ -235,6 +253,9 @@ impl ArtworkSlot {
             map.remove("match_name");
             map.remove("source_group");
             map.remove("native_cache");
+            if let Some(frame) = &self.placement {
+                map.insert("fit".into(), json!(frame.fit()));
+            }
             if let Some(binding) = &self.native_cache {
                 map.insert("cached_artwork_format".into(), json!(binding.media_type));
             }
@@ -394,15 +415,19 @@ impl Document {
                 "Replacement artwork must contain 1 byte to 8 MiB of PNG or JPEG data".into(),
             );
         }
-        self.install_publication_artwork(id, |aspect, turns| {
-            crate::raster::prepare_publication_artwork(bytes, aspect, turns, pixels)
+        self.install_publication_artwork(id, |aspect, turns, crop| {
+            crate::raster::prepare_publication_artwork(bytes, aspect, turns, crop, pixels)
         })
     }
 
     fn install_publication_artwork(
         &mut self,
         id: &str,
-        replacement: impl FnOnce(f64, u8) -> Result<crate::raster::Image, String>,
+        replacement: impl FnOnce(
+            f64,
+            u8,
+            Option<ImportedImageCrop>,
+        ) -> Result<crate::raster::Image, String>,
     ) -> Result<(), String> {
         let slot = self.imported_artwork_slot(id)?;
         let frame = slot
@@ -437,7 +462,11 @@ impl Document {
             }
         }
         let transform = frame.raster_transform(x, y);
-        let raster = replacement(w / h, frame.image_quarter_turns.unwrap_or(0))?;
+        let raster = replacement(
+            w / h,
+            frame.image_quarter_turns.unwrap_or(0),
+            frame.image_crop,
+        )?;
         let layer = if let Some(layer) = existing {
             self.replace_publication_raster(&layer, raster)?;
             layer
@@ -687,5 +716,79 @@ mod tests {
         let alternate = encode_png(30, 42, [17, 78, 130, 255].repeat(30 * 42)).unwrap();
         reopened.edit(&[json!({"op":"relink_publication_artwork","id":slot,"image_data":STANDARD.encode(alternate)})]).unwrap();
         assert_eq!(reopened.layers[0].transform, original);
+    }
+    #[test]
+    fn verified_offset_crop_rotates_source_pixels_and_requires_compatible_shape() {
+        let graphic = r#"<Rectangle Self="asymmetric-frame" ItemTransform="1 0 0 1 20 -50" ContentType="GraphicType">
+          <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+            <PathPointType Anchor="8 3"/><PathPointType Anchor="72 3"/>
+            <PathPointType Anchor="72 51"/><PathPointType Anchor="8 51"/>
+          </PathPointArray></GeometryPathType></PathGeometry></Properties>
+          <Image Self="asymmetric-image" ItemTransform="0 2 -2 0 148 -37">
+            <Properties><GraphicBounds Left="10" Top="20" Right="90" Bottom="80"/></Properties>
+            <Link Self="asymmetric-link" LinkResourceURI="file:///unopened/panel.png" LinkResourceFormat="$ID/PNG"/>
+          </Image>
+        </Rectangle>"#;
+        let input = PreparedIdml::read_with_recovery(&package(graphic), true).unwrap();
+        let placement = input.report().linked_assets[2]
+            .idml_placement
+            .clone()
+            .unwrap();
+        let crop = placement.image_crop.unwrap();
+        assert_eq!(crop.source_aspect, 4.0 / 3.0);
+        for (actual, expected) in crop.normalized_rect.into_iter().zip([
+            20.0 / 120.0,
+            20.0 / 160.0,
+            84.0 / 120.0,
+            68.0 / 160.0,
+        ]) {
+            assert!((actual - expected).abs() < 1e-9);
+        }
+        let mut doc = input.document(true).unwrap();
+        let slot = "imported-graphic-3";
+        let report = doc.publication_imported_artwork().unwrap();
+        assert_eq!(report["artwork"][0]["fit"], "centered-cover");
+        assert_eq!(report["artwork"][2]["fit"], "verified-idml-crop");
+        let check = |width, height| {
+            encode_png(
+                width,
+                height,
+                (0..height)
+                    .flat_map(|y| {
+                        (0..width).flat_map(move |x| {
+                            [
+                                x as u8,
+                                y as u8,
+                                190,
+                                if x == 10 && y == 49 { 123 } else { 255 },
+                            ]
+                        })
+                    })
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let wrong = check(80, 80);
+        assert!(
+            doc.preview_publication_relink(slot, &wrong)
+                .unwrap_err()
+                .contains("aspect")
+        );
+        let image = check(80, 60);
+        let preview = doc.preview_publication_relink(slot, &image).unwrap();
+        doc.edit(&[json!({"op":"relink_publication_artwork","id":slot,"image_data":STANDARD.encode(image)})]).unwrap();
+        let raster = doc.layers.last().unwrap().raster.as_ref().unwrap();
+        assert_eq!((raster.width, raster.height), (32, 24));
+        let (width, height, pixels) =
+            crate::raster::decode_rgba(doc.asset_png(&raster.asset).unwrap(), true).unwrap();
+        assert_eq!((width, height), (32, 24));
+        assert_eq!(&pixels[..4], &[10, 49, 190, 123]);
+        assert_eq!(&pixels[pixels.len() - 4..], &[33, 18, 190, 255]);
+        let reopened: Document =
+            serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        assert_eq!(
+            reopened.render_png(Some("page-1"), 1, None).unwrap(),
+            preview
+        );
     }
 }

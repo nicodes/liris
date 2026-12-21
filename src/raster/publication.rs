@@ -3,17 +3,44 @@ use super::{
 };
 
 use crate::groups::Matrix;
+use serde::{Deserialize, Serialize};
+
+use super::resample::bilinear_sample;
 
 const MAX_SOURCE_PIXELS: u64 = 4_000_000;
+
+/// Verified IDML image viewport after applying the image's supported orientation.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportedImageCrop {
+    /// Intrinsic width divided by height, before any IDML scaling or rotation.
+    pub source_aspect: f64,
+    /// Left, top, right, bottom fractions of the oriented image.
+    pub normalized_rect: [f64; 4],
+}
+
+impl ImportedImageCrop {
+    pub(crate) fn valid(self) -> bool {
+        let [left, top, right, bottom] = self.normalized_rect;
+        (1.0 / 16384.0..=16384.0).contains(&self.source_aspect)
+            && self
+                .normalized_rect
+                .into_iter()
+                .all(|value| (0.0..=1.0).contains(&value))
+            && left < right
+            && top < bottom
+    }
+}
 
 pub(crate) fn prepare_publication_artwork(
     bytes: &[u8],
     aspect: f64,
     turns: u8,
+    crop: Option<ImportedImageCrop>,
     pixels: &mut u64,
 ) -> Result<Image, String> {
     let image = normalize_publication_artwork(bytes, pixels)?;
-    fit_publication_artwork(&image, aspect, turns)
+    fit_publication_artwork(&image, aspect, turns, crop)
 }
 
 pub(crate) fn normalize_publication_artwork(
@@ -49,7 +76,11 @@ pub(crate) fn fit_publication_artwork(
     image: &Image,
     aspect: f64,
     turns: u8,
+    crop: Option<ImportedImageCrop>,
 ) -> Result<Image, String> {
+    if let Some(crop) = crop {
+        return fit_imported_crop(image, turns, crop);
+    }
     let (source_width, source_height) = (image.width, image.height);
     let (width, height) = if turns.is_multiple_of(2) {
         (source_width, source_height)
@@ -93,6 +124,61 @@ pub(crate) fn fit_publication_artwork(
         }
     }
     encode_image(cropped_width, cropped_height, crop)
+}
+
+fn fit_imported_crop(image: &Image, turns: u8, crop: ImportedImageCrop) -> Result<Image, String> {
+    if !crop.valid() || turns > 3 {
+        return Err("Invalid saved IDML image crop".into());
+    }
+    let width = f64::from(image.width);
+    let height = f64::from(image.height);
+    // Tolerate subpixel point precision in the source descriptor, not a
+    // meaningfully different replacement image shape.
+    if (width / height / crop.source_aspect - 1.0).abs() > 0.001 {
+        return Err("Replacement does not match the verified IDML image aspect ratio. Choose the original image shape to preserve the crop.".into());
+    }
+    if turns == 0 && crop.normalized_rect == [0.0, 0.0, 1.0, 1.0] {
+        return Ok(image.clone());
+    }
+    let (oriented_width, oriented_height) = if turns.is_multiple_of(2) {
+        (width, height)
+    } else {
+        (height, width)
+    };
+    let [left, top, right, bottom] = crop.normalized_rect;
+    let region_width = (right - left) * oriented_width;
+    let region_height = (bottom - top) * oriented_height;
+    let columns = region_width.round().clamp(1.0, oriented_width) as u32;
+    let rows = region_height.round().clamp(1.0, oriented_height) as u32;
+    let (_, _, source) = decode_rgba(&image.png, true)?;
+    let max_col = oriented_width as i32 - 1;
+    let max_row = oriented_height as i32 - 1;
+    let sample = |col: i32, row: i32| {
+        let (col, row) = (col.clamp(0, max_col) as u32, row.clamp(0, max_row) as u32);
+        let (x, y) = match turns {
+            0 => (col, row),
+            1 => (row, image.height - 1 - col),
+            2 => (image.width - 1 - col, image.height - 1 - row),
+            3 => (image.width - 1 - row, col),
+            _ => unreachable!("validated crop orientation"),
+        };
+        let offset = (y as usize * image.width as usize + x as usize) * 4;
+        source[offset..offset + 4]
+            .try_into()
+            .expect("RGBA image sample")
+    };
+    let mut pixels = Vec::with_capacity(columns as usize * rows as usize * 4);
+    for row in 0..rows {
+        let y =
+            top * oriented_height + (f64::from(row) + 0.5) * region_height / f64::from(rows) - 0.5;
+        for column in 0..columns {
+            let x = left * oriented_width
+                + (f64::from(column) + 0.5) * region_width / f64::from(columns)
+                - 0.5;
+            pixels.extend_from_slice(&bilinear_sample(x, y, &sample));
+        }
+    }
+    encode_image(columns, rows, pixels)
 }
 
 fn raster(image: &Image) -> Raster {

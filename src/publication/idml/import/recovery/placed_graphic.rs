@@ -2,8 +2,8 @@
 //! map item-local points into the containing group's or spread's coordinates.
 
 use super::{IdmlAssetPlacement, Layout, MAX_DEPTH, PT_PER_MM, Rect, Xml, flag, graphic, id};
-use crate::groups::Matrix;
 use crate::publication::idml::import::{list, local_geometry};
+use crate::{ImportedImageCrop, groups::Matrix};
 
 const TRANSFORM_EPSILON: f64 = 0.000_001;
 const TRIM_EPSILON: f64 = 0.000_1;
@@ -45,6 +45,83 @@ fn image_turns(node: Xml<'_, '_>) -> Option<u8> {
             .all(|(actual, expected)| (actual - expected).abs() <= TRANSFORM_EPSILON)
     })
     .map(|turns| turns as u8)
+}
+
+/// Map actual IDML graphic bounds through the supported frame-relative image
+/// transform. No bounds are inferred from a link name, PPI or replacement file.
+fn image_crop(node: Xml<'_, '_>, shape: Rect) -> Option<ImportedImageCrop> {
+    if !node.has_tag_name("Image")
+        || image_turns(node).is_none()
+        || node
+            .children()
+            .filter(|child| child.has_tag_name("ClippingPathSettings"))
+            .any(|settings| {
+                !matches!(
+                    settings.attribute("ClippingType"),
+                    Some("None" | "$ID/None")
+                )
+            })
+    {
+        return None;
+    }
+    let mut boxes = node
+        .children()
+        .filter(|child| child.has_tag_name("Properties"))
+        .flat_map(|properties| {
+            properties
+                .children()
+                .filter(|child| child.has_tag_name("GraphicBounds"))
+        });
+    let bounds = boxes.next()?;
+    if boxes.next().is_some() {
+        return None;
+    }
+    let edge = |name| {
+        crate::publication::idml::import::number(bounds, name, f64::NAN)
+            .ok()
+            .filter(|value| value.is_finite())
+    };
+    let (left, top, right, bottom) = (edge("Left")?, edge("Top")?, edge("Right")?, edge("Bottom")?);
+    if right - left <= TRANSFORM_EPSILON || bottom - top <= TRANSFORM_EPSILON {
+        return None;
+    }
+    let [a, b, c, d, x, y] = components(node)?;
+    let matrix = if image_turns(node)?.is_multiple_of(2) {
+        if (b * (right - left)).abs() > TRIM_EPSILON || (c * (bottom - top)).abs() > TRIM_EPSILON {
+            return None;
+        }
+        Matrix([a, 0.0, 0.0, d, x, y])
+    } else {
+        if (a * (right - left)).abs() > TRIM_EPSILON || (d * (bottom - top)).abs() > TRIM_EPSILON {
+            return None;
+        }
+        Matrix([0.0, b, c, 0.0, x, y])
+    };
+    let [first_x, first_y] = point(matrix, left, top);
+    let [last_x, last_y] = point(matrix, right, bottom);
+    let origin_x = first_x.min(last_x);
+    let origin_y = first_y.min(last_y);
+    let width = (last_x - first_x).abs();
+    let height = (last_y - first_y).abs();
+    if width <= TRANSFORM_EPSILON
+        || height <= TRANSFORM_EPSILON
+        || shape.x < origin_x - TRIM_EPSILON
+        || shape.y < origin_y - TRIM_EPSILON
+        || shape.x + shape.w > origin_x + width + TRIM_EPSILON
+        || shape.y + shape.h > origin_y + height + TRIM_EPSILON
+    {
+        return None;
+    }
+    let crop = ImportedImageCrop {
+        source_aspect: (right - left) / (bottom - top),
+        normalized_rect: [
+            ((shape.x - origin_x) / width).clamp(0.0, 1.0),
+            ((shape.y - origin_y) / height).clamp(0.0, 1.0),
+            ((shape.x + shape.w - origin_x) / width).clamp(0.0, 1.0),
+            ((shape.y + shape.h - origin_y) / height).clamp(0.0, 1.0),
+        ],
+    };
+    crop.valid().then_some(crop)
 }
 
 fn active(node: Xml<'_, '_>) -> Option<()> {
@@ -228,5 +305,6 @@ pub(super) fn placement(
         clip_height_mm: shape.h / PT_PER_MM,
         rotation_degrees: rotated.then_some(rotation),
         image_quarter_turns: (turns != 0).then_some(turns),
+        image_crop: image_crop(content, shape).filter(|_| owner(slots, &corners, None).is_some()),
     })
 }

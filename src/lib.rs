@@ -161,6 +161,7 @@ pub use publication::{
 };
 use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
 pub use publication::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
+pub use raster::ImportedImageCrop;
 mod draw_perspective;
 mod draw_selection_sets;
 mod draw_similar;

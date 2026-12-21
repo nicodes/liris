@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3aec9dba04df53faf8ed09a3f9d1974da919b1bbd116028fd8efbfca5b8f69d8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 18564e7782b2210744b69ba74adaf38acb471fafa0ccdd8292e6faf79920b5c0 -->
 
 # Liris
 
@@ -2178,6 +2178,19 @@ liris canvas preview-publication-relink book.json imported-graphic-1 replacement
 liris canvas relink-publication-artwork book.json imported-graphic-1 replacement.png --if-revision 0
 ```
 
+### Preserve the original image crop when relinking IDML artwork
+
+In **Canvas → Imported artwork**, choose a missing frame. Studio shows **Verified IDML crop** when the import can locate the frame’s visible rectangle inside the original image. Choose a PNG or JPEG with the same image aspect ratio, then preview the page before applying. Batch relink uses the same crop for each selected frame, even when several frames share one artwork file.
+
+```text
+liris canvas inspect-idml brochure.idml --recover true
+liris canvas read-publication-artwork book.json --if-revision 0
+liris canvas preview-publication-relink book.json imported-graphic-1 artwork.png review.png --if-revision 0
+liris canvas relink-publication-artwork book.json imported-graphic-1 artwork.png --if-revision 0
+```
+
+The crop follows verified image scale and offset, with supported right-angle image orientation and frame rotation. Missing bounds, partial image coverage and unverified transforms keep the explicitly labeled centered-cover fit where the frame can still be resolved. Earlier recoveries must be reimported to read the new crop metadata. Native INDD caches use centered cover. Preview and print proof show the rendered result.
+
 ### Resolve artwork in a rotated IDML frame
 
 Open the recovered IDML publication, then choose **Imported artwork…** in Canvas. Studio shows the source page, the verified frame angle and any right-angle image rotation. Choose a PNG or JPEG and preview the page before applying the replacement.
@@ -2189,7 +2202,7 @@ liris canvas relink-publication-artwork book.json imported-graphic-1 replacement
 liris canvas export-proof book.json proof.pdf --if-revision 1
 ```
 
-Rotated artwork recovery supports straight rectangular frames and verified rotations or translations through ordinary groups. The full rotated frame must fit one page. The image uses a centered cover crop with any verified right-angle orientation. Skewed frames, curved corners and ambiguous page assignments stay unavailable for relink. Moving or resizing a resolved layer remains editable.
+Rotated artwork recovery supports straight rectangular frames and verified rotations or translations through ordinary groups. The full rotated frame must fit one page. The image uses a verified IDML crop where available, or centered cover, with any verified right-angle orientation. Skewed frames, curved corners and ambiguous page assignments stay unavailable for relink. Moving or resizing a resolved layer remains editable.
 
 ### Place a cached picture in its original frame
 

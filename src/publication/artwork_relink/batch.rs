@@ -67,6 +67,8 @@ struct UseReview<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     placement: Option<&'a Frame>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    fit: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     file: Option<usize>,
     status: &'static str,
     selectable: bool,
@@ -391,6 +393,7 @@ impl Document {
                 id: &slot.id,
                 name: &slot.name,
                 placement: slot.placement.as_ref(),
+                fit: slot.placement.as_ref().map(Frame::fit),
                 file: None,
                 status: "unmatched",
                 selectable: false,
@@ -460,7 +463,7 @@ impl Document {
                     .as_ref()
                     .expect("matched files were decoded");
                 let result =
-                    candidate.install_publication_artwork(uses[*at].id, |aspect, turns| {
+                    candidate.install_publication_artwork(uses[*at].id, |aspect, turns, crop| {
                         work =
                             work.saturating_add(u64::from(image.width) * u64::from(image.height));
                         if work > MAX_RASTER_EDIT_PIXELS {
@@ -468,7 +471,7 @@ impl Document {
                                 "Batch artwork placement exceeds the total pixel work limit".into(),
                             );
                         }
-                        fit_publication_artwork(image, aspect, turns)
+                        fit_publication_artwork(image, aspect, turns, crop)
                     });
                 if let Err(error) = result {
                     uses[*at].status = "blocked";
@@ -515,6 +518,7 @@ mod tests {
             height_mm: 14.0,
             rotation_degrees: Some(15.0),
             image_quarter_turns: Some(1),
+            image_crop: None,
         }
     }
 
@@ -743,12 +747,13 @@ mod tests {
             doc.review_artwork_batch(&input).unwrap().report["rejected_uses"],
             json!(["back"])
         );
-        doc.install_publication_artwork("front", |aspect, turns| {
+        doc.install_publication_artwork("front", |aspect, turns, crop| {
             let mut work = 0;
             fit_publication_artwork(
                 &normalize_publication_artwork(&chart(), &mut work)?,
                 aspect,
                 turns,
+                crop,
             )
         })
         .unwrap();
