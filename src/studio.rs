@@ -944,6 +944,7 @@ pub(super) fn help() -> Value {
         "change":{"op":"close_video_gap","track":"video-1","start":8,"end":13,"scope":"sync"}
     });
     help["caption_gestures"] = crate::video::caption_gestures::help();
+    help["video_key_reversal"] = crate::video::reverse_keys::help();
     help["video_tracks"] = json!({
         "output_preview":"POST [PROJECT_PREFIX]/preview-edit",
         "example":{"revision":4,"change":{"op":"set_track","id":"video-1","enabled":false}},
@@ -8642,6 +8643,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/video-episode-render.js" => (
             include_bytes!("../studio/video-episode-render.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/video-reverse-keys.js" => (
+            include_bytes!("../studio/video-reverse-keys.js"),
             "text/javascript; charset=utf-8",
         ),
         "/video-through-edits.js" => (

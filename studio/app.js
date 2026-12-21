@@ -1418,6 +1418,20 @@ function mount() {
   })
   setupPngExport()
   setupVideoCut()
+  VideoReverseKeys.mount({
+    active:()=>mode==='video' && Boolean(doc?.timeline), project:()=>projectPrefix, revision:()=>doc?.revision,
+    frames:()=>doc.timeline.frames, selected:videoLayer, layer:id=>layers.get(id),
+    label:layer=>layer ? title(layer) : 'Layer no longer exists',
+    draft:id=>{
+      const layer=layers.get(id)
+      return Boolean(layer && (videoSpanDrafts.has(id) || videoSpanHasKeyDraft(layer)))
+    },
+    reload:reloadState, apply,
+    preview:(change,revision,signal)=>request(projectPrefix+'/preview-edit',{
+      method:'POST',signal,headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({revision,change}),
+    }),
+  })
   const throughEdits=VideoThroughEdits.mount({
     revision:()=>doc?.revision, prefix:()=>projectPrefix, reload:reloadState, request, apply,
     canOpen:()=>mode==='video' && Boolean(doc?.timeline) && !busy && !drag, pause:stopVideo,
@@ -11199,6 +11213,7 @@ function videoTransport() {
     ${videoSequenceDialog()}
     ${moviePlacementDialog()}
     ${videoCutDialog()}
+    ${VideoReverseKeys.markup()}
     ${VideoSourceFrames.markup()}
     ${VideoThroughEdits.markup()}
     ${videoSpeedDialog()}
@@ -17395,6 +17410,7 @@ function videoKeyInspector() {
     <h3>${escape(title(layer))}</h3>
     <p class="muted">Frame ${videoFrame} · ${keyframe ? 'Keyframe' : 'No key on this frame'}</p>
     ${layer.track_locked ? '<p class="muted">Unlock this video track to edit keys.</p>' : layer.locked ? '<p class="muted">Unlock this layer in Draw or Photo to edit keys.</p>' : ''}
+    ${layer.keyframes?.length>1 ? `<button type="button" id="video-reverse-keys-open" aria-haspopup="dialog" ${itemLocked(layer)?'disabled':''}>Reverse keys</button>` : ''}
     ${videoShapeInspector(layer, keyframe)}
     ${videoHintsInspector(layer)}
     ${videoPathInspector(layer)}

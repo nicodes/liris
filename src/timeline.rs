@@ -16,6 +16,8 @@ pub use point_track::{
 };
 pub(crate) mod captions;
 pub(crate) mod cuts;
+mod reverse_keys;
+pub use reverse_keys::{VideoKeyReverse, VideoKeyReverseReport};
 pub(crate) mod frame_hold;
 mod source_frames;
 pub use audio_keys::{

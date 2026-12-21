@@ -153,6 +153,10 @@ impl Document {
                 return serde_json::to_value(self.preview_caption_gesture(input)?)
                     .map_err(|error| error.to_string());
             }
+            Change::ReverseVideoKeys(edit) => {
+                return serde_json::to_value(self.preview_video_key_reverse(edit)?)
+                    .map_err(|error| error.to_string());
+            }
             Change::RenderClipGain { id } => return self.preview_render_clip_gain(id),
             Change::JoinThroughEdit(edit) => {
                 return self.preview_join_through_edit(&edit.left, &edit.right);

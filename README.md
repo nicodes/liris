@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bd0e78455515331a78e60017dfd6da5581f5fe65a3ae4e60c3c5195c7167f18d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a24aaacc39657265f0dcd9fb3de0e95c033b35f861640baeab6034b20ca6b83e -->
 
 # Liris
 
@@ -3322,6 +3322,19 @@ liris video render scene.json timed.png --format apng
 Use `--ease` for all values supplied by the same command. Use `--easing` instead for a map of specific channels. A map can also update an existing key without resending its value. Use the same `easing` object in a `set_key` batch edit. Omitting a curve preserves its current setting. Setting `linear` clears it. Removing a key removes its outgoing curve.
 
 Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]` between 0 and 1. The horizontal axis represents elapsed time and the vertical axis represents progress toward the next value.
+
+### Reverse selected animation keys
+
+In **Video → Key Inspector → Reverse keys**, choose which saved keys to reverse. Narrow the displayed frame interval when a layer has many keys. Select at least two adjacent saved keys on each property, then preview the old and new frames and their outgoing easing. Apply once to save one undoable edit.
+
+Each property reverses within its own first and last selected frames. Other properties keep their keys, even on frames used by the reversal. Continuous easing follows the reversed segment, including position knots and Bézier handles. The easing outside the selected interval stays in place.
+
+```text
+liris video preview-reverse-keys motion.json beacon --keys '[{"frame":2,"property":"x"},{"frame":5,"property":"x"},{"frame":11,"property":"x"}]' --if-revision 4
+liris video reverse-keys motion.json beacon --keys '[{"frame":2,"property":"x"},{"frame":5,"property":"x"},{"frame":11,"property":"x"}]' --if-revision 4
+```
+
+The edit supports up to 512 saved position, opacity, rotation, scale or anchor selections on one editable top-level layer. Same-property keys within the selected interval must all be included. Interior holds, shape keys, overlapping motion paths, expressions and controller-driven keys require a different edit. If the saved revision changes, review and preview the latest keys before applying.
 
 ### Set position velocity
 

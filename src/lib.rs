@@ -398,7 +398,9 @@ pub use timeline::{
     AUDIO_KEY_MAX_FRAMES, AudioKeyChannel, AudioKeyFrame, AudioKeyOptions, AudioKeyPlan,
     AudioKeyProperty, AudioKeyRequest,
 };
-pub use timeline::{DrawKeyShift, DrawKeyShiftReport, MAX_SHIFT_DRAW_KEYS};
+pub use timeline::{
+    DrawKeyShift, DrawKeyShiftReport, MAX_SHIFT_DRAW_KEYS, VideoKeyReverse, VideoKeyReverseReport,
+};
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 pub use timeline::{
     LevelCapture, LevelControl, LevelControlEdit, LevelLink, LevelProperty, MAX_LEVEL_CONTROL_ROWS,
@@ -1804,6 +1806,7 @@ enum Change {
         easing: Option<Box<KeyEasing>>,
     },
     ShiftDrawKeys(timeline::DrawKeyShift),
+    ReverseVideoKeys(timeline::VideoKeyReverse),
     RemoveKey {
         id: String,
         frame: u32,
@@ -2222,6 +2225,7 @@ impl Change {
             | Self::SetKey { id, .. }
             | Self::RemoveKey { id, .. }
             | Self::ShiftDrawKeys(timeline::DrawKeyShift { id, .. })
+            | Self::ReverseVideoKeys(timeline::VideoKeyReverse { id, .. })
             | Self::SetMotionPath(timeline::MotionPathEdit { id, .. })
             | Self::SetGuide { id, .. }
             | Self::DetachMotionGuide { id, .. }
@@ -3930,6 +3934,7 @@ impl Document {
                 )?;
             }
             Change::ShiftDrawKeys(edit) => self.shift_draw_keys(edit)?,
+            Change::ReverseVideoKeys(edit) => self.reverse_video_keys(&edit)?,
             Change::RemoveKey {
                 id,
                 frame,

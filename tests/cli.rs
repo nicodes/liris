@@ -47413,3 +47413,163 @@ fn audio_piano_note_cuts_preview_the_exact_edits_and_refuse_stale_writes() {
     audio(&["redo", PROJECT]);
     assert_eq!(read(), glued);
 }
+
+#[test]
+fn video_reverse_keys_reflects_selected_channels_and_continuous_easing() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("video", args);
+    let revision = || video(&["inspect", PROJECT])["revision"].to_string();
+    let raw = || fs::read(workspace.0.join(PROJECT)).unwrap();
+    video(&["new", PROJECT, "--width", "96", "--height", "54"]);
+    video(&[
+        "apply",
+        PROJECT,
+        r##"[
+        {"op":"set_timeline","fps":12,"frames":16},
+        {"op":"create","kind":"rectangle","id":"badge","x":16,"y":20,"width":16,"height":12,"fill":"#57a8b6"},
+        {"op":"set_key","id":"badge","frame":2,"x":16,"easing":{"x":{"points":[[0.32,0.46]],"handles":[[[0.13,0.09],[0.24,0.28]],[[0.45,0.66],[0.81,1.03]]]}}},
+        {"op":"set_key","id":"badge","frame":5,"x":46,"easing":{"x":[0.4,0,0.75,1]}},
+        {"op":"set_key","id":"badge","frame":8,"y":20},
+        {"op":"set_key","id":"badge","frame":11,"x":56,"easing":{"x":"ease-in"}},
+        {"op":"set_key","id":"badge","frame":14,"x":65}
+    ]"##,
+        "--if-revision",
+        "0",
+    ]);
+    let position = |frame: u32| {
+        video(&["sample", PROJECT, "--frame", &frame.to_string()])["layers"][0]["x"]
+            .as_f64()
+            .unwrap()
+    };
+    let png = |frame: u32| {
+        let output = workspace
+            .workspace_command(
+                "video",
+                &[
+                    "render",
+                    PROJECT,
+                    "-",
+                    "--format",
+                    "png",
+                    "--frame",
+                    &frame.to_string(),
+                ],
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let before_values = (2..=11).map(position).collect::<Vec<_>>();
+    let before_center = png(5);
+    let before_end = png(11);
+    let original = raw();
+    let saved = revision();
+    let keys =
+        r#"[{"frame":11,"property":"x"},{"frame":2,"property":"x"},{"frame":5,"property":"x"}]"#;
+    let preview = video(&[
+        "preview-reverse-keys",
+        PROJECT,
+        "badge",
+        "--keys",
+        keys,
+        "--if-revision",
+        &saved,
+    ]);
+    let channel = &preview["plan"]["channels"][0];
+    assert_eq!(channel["start"], 2);
+    assert_eq!(channel["end"], 11);
+    assert_eq!(channel["keys"][0]["from"], 11);
+    assert_eq!(channel["keys"][1]["to"], 8);
+    assert_eq!(channel["keys"][2]["easing"], "ease-in");
+    assert_eq!(raw(), original);
+    video(&[
+        "reverse-keys",
+        PROJECT,
+        "badge",
+        "--keys",
+        keys,
+        "--if-revision",
+        &saved,
+    ]);
+    for (frame, value) in (2..=11).zip(before_values.iter().rev()) {
+        assert!((position(frame) - value).abs() < 1e-10);
+    }
+    assert_eq!(png(8), before_center);
+    assert_eq!(png(2), before_end);
+    let layers = video(&["inspect", PROJECT]);
+    let matched = layers["layers"][0]["keyframes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["frame"] == 8)
+        .unwrap();
+    assert_eq!(matched["y"], 20.0);
+    assert_eq!(matched["x"], 46.0);
+    let reversed = raw();
+    reject(&[
+        "reverse-keys",
+        PROJECT,
+        "badge",
+        "--keys",
+        keys,
+        "--if-revision",
+        &saved,
+    ]);
+    assert_eq!(raw(), reversed);
+    video(&["undo", PROJECT]);
+    assert_eq!(png(5), before_center);
+    assert_eq!(png(11), before_end);
+
+    video(&["set-key", PROJECT, "badge", "--frame", "8", "--x", "31"]);
+    let conflict = raw();
+    reject(&[
+        "preview-reverse-keys",
+        PROJECT,
+        "badge",
+        "--keys",
+        keys,
+        "--if-revision",
+        &revision(),
+    ]);
+    reject(&[
+        "reverse-keys",
+        PROJECT,
+        "badge",
+        "--keys",
+        keys,
+        "--if-revision",
+        &revision(),
+    ]);
+    assert_eq!(raw(), conflict);
+    video(&["undo", PROJECT]);
+    video(&[
+        "set-key", PROJECT, "badge", "--frame", "2", "--x", "16", "--ease", "hold",
+    ]);
+    reject(&[
+        "reverse-keys",
+        PROJECT,
+        "badge",
+        "--keys",
+        keys,
+        "--if-revision",
+        &revision(),
+    ]);
+    video(&["undo", PROJECT]);
+    video(&["set", PROJECT, "badge", "--locked", "true"]);
+    reject(&[
+        "preview-reverse-keys",
+        PROJECT,
+        "badge",
+        "--keys",
+        keys,
+        "--if-revision",
+        &revision(),
+    ]);
+    reject(&["reverse-keys", PROJECT, "badge", "--keys", keys]);
+}

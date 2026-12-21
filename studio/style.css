@@ -6036,3 +6036,11 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #caption-gesture-form > label { display:grid; min-width:0; gap:.35rem; margin:.55rem 0; }
 #caption-gesture-cues { width:100%; min-width:0; }
 #caption-gesture-ranges { max-height:13rem; overflow:auto; overflow-wrap:anywhere; padding-left:1.3rem; }
+
+#video-reverse-keys-dialog { width:min(580px,calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; overflow-wrap:anywhere; }
+.reverse-key-limits { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.45rem; }
+.reverse-key-limits label { display:grid; gap:.3rem; min-width:0; }
+.reverse-key-limits input { width:100%; min-width:0; }
+#video-reverse-keys-selection { min-width:0; margin:.7rem 0; }
+#video-reverse-keys-options, #video-reverse-keys-result { max-height:33vh; overflow:auto; }
+#video-reverse-keys-options label { display:flex; gap:.45rem; align-items:center; padding:.25rem; }

@@ -28,6 +28,7 @@ pub(crate) mod quicktime;
 pub(crate) mod recording_preview;
 pub(crate) mod recording_slate;
 pub(crate) mod recordings;
+pub(crate) mod reverse_keys;
 pub(crate) mod sequence;
 pub(crate) mod source_frames;
 pub(crate) mod speech;
@@ -221,6 +222,8 @@ pub(super) const VERBS: &[&str] = &[
     "set-keep-area",
     "onion",
     "set-key",
+    "preview-reverse-keys",
+    "reverse-keys",
     "place-sequence",
     "place-mov",
     "link",
