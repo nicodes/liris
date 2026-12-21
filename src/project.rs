@@ -3708,6 +3708,20 @@ impl ProjectFile {
                             .into(),
                     ));
                 }
+                if changes.iter().any(|change| {
+                    matches!(
+                        change,
+                        Change::EditMaterial {
+                            edit: crate::sculpt::procedural::MaterialEdit::Duplicate { .. }
+                        }
+                    )
+                }) && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Material node duplication requires an expected revision and its own edit"
+                            .into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes.iter().any(|change| {
                         matches!(
@@ -5540,6 +5554,47 @@ fn same_sequence_entry(first: &Metadata, second: &Metadata) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn material_duplication_refuses_unguarded_or_combined_project_edits() {
+        let space = TestDirectory::new();
+        let path = space.0.join("material-duplicate.json");
+        let file = ProjectFile::new(&path);
+        let mut document = Document::new(64, 48).unwrap();
+        document
+            .edit(&[json!({
+                "op":"edit_material","edit":{"action":"new","name":"Glaze","preset":"sbs"}
+            })])
+            .unwrap();
+        file.create(document).unwrap();
+        let original = fs::read(&path).unwrap();
+        let duplicate = json!({
+            "op":"edit_material","edit":{"action":"duplicate","edit":{"nodes":["gradient"]}}
+        });
+        let ordinary = json!({"op":"edit_material","edit":{"action":"set_graph","seed":17}});
+        for (expected, changes) in [
+            (None, vec![duplicate.clone()]),
+            (Some(0), vec![ordinary, duplicate.clone()]),
+        ] {
+            let error = file.update(expected, batch(changes)).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("expected revision and its own edit")
+            );
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert_eq!(file.read().unwrap().revision, 0);
+        }
+        let saved = file.update(Some(0), batch(vec![duplicate])).unwrap();
+        assert_eq!(saved.revision, 1);
+        assert_eq!(
+            saved.document.material_graph_state().unwrap()["nodes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            5
+        );
+    }
 
     #[test]
     fn revision_jump_preserves_history_metadata_and_refuses_pruning() {

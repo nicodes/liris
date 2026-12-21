@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 48ceb4f41e05754d7d957c0fb42bdc5f6520808d50dbe2dd94fe62661df0ffdb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 79338c5016e310022427da7e22834caecfe1abfe5c1a194da42e67fc3a79e420 -->
 
 # Liris
 
@@ -7627,3 +7627,14 @@ liris draw export-selection poster.json badge.png --ids badge --format png --if-
 Omit the IDs to use the saved selection. Use `-` as output to write bytes to stdout. The preview reports the crop's document position and whole-unit dimensions. The export starts at its own top-left origin. The original project and its history stay intact.
 
 Visible locked artwork exports with its group. Hidden artwork and guides are omitted. Pick a clipped group to preserve its clip. Vector files can retain shapes behind the clip as editable geometry. Choose PNG to deliver only painted pixels or to include raster artwork. Selections that need unsupported live dependencies or a backdrop are refused.
+
+### Duplicate a material graph branch
+
+Open **Sculpt → Material graph → Duplicate nodes** and choose one or more source nodes. Set an offset, name the copies if needed and choose whether to retain incoming connections from unselected nodes. Review new IDs and wires before duplicating. Existing output assignments stay in place. Reassign an output when you're ready to try the edited branch.
+
+```text
+liris sculpt preview-material-duplicate material.json '{"nodes":["roughness","normal"],"incoming":"keep","offset":[40,40],"ids":{"normal":"alternate-normal"}}' --if-revision 4
+liris sculpt duplicate-material-nodes material.json '{"nodes":["roughness","normal"],"incoming":"keep","offset":[40,40],"ids":{"normal":"alternate-normal"}}' --if-revision 4
+```
+
+Internal wires always connect the copies. With `"incoming":"omit"`, reconnect any required input before previewing that copy. A bypassed node requires a connected source. Copies use current effective parameter values. Existing controls, presets and comments stay with the original graph. Undo removes the new nodes and their wires together.

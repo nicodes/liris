@@ -15,6 +15,7 @@ use crate::{presentation::validate_name, valid_layer_id};
 pub(crate) mod bypass;
 pub(crate) mod comments;
 pub(crate) mod controls;
+pub(crate) mod duplicate;
 mod evaluate;
 pub(crate) mod layout;
 mod preview;
@@ -694,6 +695,9 @@ pub(crate) enum MaterialEdit {
     Layout {
         layout: layout::Layout,
     },
+    Duplicate {
+        edit: duplicate::Duplicate,
+    },
     Controls {
         edit: controls::Edit,
     },
@@ -770,6 +774,7 @@ impl Document {
             }
             Arrange {} => graph.arrange()?,
             Layout { layout } => graph.edit_layout(&layout)?,
+            Duplicate { edit } => graph.duplicate_nodes(&edit)?,
             Controls { edit } => graph.edit_controls(edit)?,
             Comments { edit } => graph.edit_comments(edit)?,
             AddNode {

@@ -16,6 +16,8 @@ pub(super) const VERBS: &[&str] = &[
     "edit-material-controls",
     "arrange-material",
     "preview-material-layout",
+    "preview-material-duplicate",
+    "duplicate-material-nodes",
     "layout-material-nodes",
     "add-material-node",
     "set-material-node",
@@ -80,6 +82,12 @@ fn command(verb: &str) -> Option<Command> {
             &[],
             Some("controls"),
             "Edit typed exposed controls, or save, apply or remove a named control preset in one guarded edit.",
+        ),
+        "preview-material-duplicate" | "duplicate-material-nodes" => (
+            &["edit"],
+            &[],
+            (verb == "duplicate-material-nodes").then_some("duplicate"),
+            "Review or duplicate graph nodes by stable ID. JSON keys: nodes, optional incoming (keep or omit), offset (integer pair), ids (source to new ID). Internal links are remapped. Original outputs, downstream wires and exposed controls stay intact. Copies start from effective values and remain independently editable.",
         ),
         "preview-material-layout" | "layout-material-nodes" => (
             &["mode"],
@@ -238,6 +246,14 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         let kind = match name {
             "output" => "png-file-or-stdout",
             "channel" => "material-output",
+            "edit"
+                if matches!(
+                    verb,
+                    "preview-material-duplicate" | "duplicate-material-nodes"
+                ) =>
+            {
+                "material-duplicate-json-or-stdin"
+            }
             "edit" => "material-control-edit-json-or-stdin",
             "tile" => "integer-udim",
             "source" => "node-id-or-disconnect",
@@ -271,6 +287,8 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                 "apply-material"
                     | "edit-material-controls"
                     | "preview-material-layout"
+                    | "preview-material-duplicate"
+                    | "duplicate-material-nodes"
                     | "layout-material-nodes"
                     | "set-material-node-bypass"
             ),
@@ -299,6 +317,9 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             r#"basalt.json '{"action":"set","id":"finish","value":0.65}' --if-revision 3"#
         }
         "arrange-material" => "basalt.json --if-revision 3",
+        "preview-material-duplicate" | "duplicate-material-nodes" => {
+            r#"basalt.json '{"nodes":["roughness","normal"],"incoming":"keep","offset":[40,40],"ids":{"normal":"test-normal"}}' --if-revision 3"#
+        }
         "preview-material-layout" | "layout-material-nodes" => {
             "basalt.json hdistribute --nodes gradient,color,roughness --if-revision 3"
         }
@@ -396,6 +417,13 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
     if matches!(verb, "preview-material-layout" | "layout-material-nodes") && revision.is_none() {
         return Err("Material layout preview and apply require --if-revision N".into());
     }
+    if matches!(
+        verb,
+        "preview-material-duplicate" | "duplicate-material-nodes"
+    ) && revision.is_none()
+    {
+        return Err("Material duplication preview and apply require --if-revision N".into());
+    }
     if let Some(action) = command.action {
         if matches!(verb, "edit-material-controls" | "set-material-node-bypass")
             && revision.is_none()
@@ -439,6 +467,14 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         let mut state = snapshot.document.material_graph_state()?;
         state["revision"] = json!(snapshot.revision);
         return Ok(Some(state));
+    }
+    if verb == "preview-material-duplicate" {
+        let mut plan =
+            snapshot
+                .document
+                .preview_edit(mutation("duplicate", positionals, values)?)?;
+        plan["revision"] = json!(snapshot.revision);
+        return Ok(Some(plan));
     }
     if verb == "preview-material-layout" {
         let mut plan = snapshot
@@ -541,16 +577,16 @@ fn mutation(action: &str, args: &[String], mut options: Value) -> Result<Value> 
                 }
             }
         }
-        "controls" => {
+        "controls" | "duplicate" => {
             let bytes = if args[0] == "-" {
-                crate::read_source("-", 16 * 1024, "material control edit")?
+                crate::read_source("-", 16 * 1024, "material graph edit")?
             } else if args[0].len() <= 16 * 1024 {
                 args[0].as_bytes().to_vec()
             } else {
-                return Err("Material control edit exceeds 16 KiB".into());
+                return Err("Material graph edit exceeds 16 KiB".into());
             };
             options["edit"] = serde_json::from_slice(&bytes)
-                .map_err(|error| format!("invalid material control edit: {error}"))?;
+                .map_err(|error| format!("invalid material graph edit: {error}"))?;
         }
         "layout" => {
             let nodes = options

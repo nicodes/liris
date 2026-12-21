@@ -79,6 +79,8 @@ pub(super) const VERBS: &[&str] = &[
     "edit-material-controls",
     "arrange-material",
     "preview-material-layout",
+    "preview-material-duplicate",
+    "duplicate-material-nodes",
     "layout-material-nodes",
     "add-material-node",
     "set-material-node",

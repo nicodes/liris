@@ -311,3 +311,27 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+#material-duplicate-dialog {
+  box-sizing: border-box;
+  width: min(39rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#material-duplicate-fields { min-width: 0; margin-block: 0.6rem; }
+#material-duplicate-fields input:not([type=checkbox]),
+#material-duplicate-fields select { box-sizing: border-box; width: 100%; min-width: 0; }
+#material-duplicate-nodes,
+#material-duplicate-rows { max-height: 13rem; overflow: auto; }
+#material-duplicate-nodes > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: .35rem .7rem;
+  padding-block: .35rem;
+}
+#material-duplicate-nodes label:first-child {
+  display: flex;
+  gap: .4rem;
+  align-items: start;
+}

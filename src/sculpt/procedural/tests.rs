@@ -589,3 +589,89 @@ fn sbs_normal_png_uses_lower_code_only_for_neutral_xy() {
     .1;
     assert_eq!(central, [128, 0, 128, 0, 255, 255].repeat(12));
 }
+
+#[test]
+fn duplicates_material_branch_with_reviewed_connections_and_independent_maps() {
+    let mut doc = Document::new(960, 540).unwrap();
+    doc.edit(&[
+        operation(json!({"action":"new","name":"Branches","preset":"sbs"})),
+        operation(json!({"action":"connect","source":"roughness","node":"normal","port":"source"})),
+    ])
+    .unwrap();
+    let normal = |doc: &Document| {
+        doc.material_map_png(MaterialOutput::Normal, 32, 32, 16)
+            .unwrap()
+    };
+    let original = normal(&doc);
+    let initial = doc.material_graph_state().unwrap();
+    let duplicate = operation(json!({"action":"duplicate","edit":{
+        "nodes":["normal","roughness"],"offset":[20,50],"ids":{"normal":"alternate-normal"}
+    }}));
+    let review = doc.preview_edit(duplicate.clone()).unwrap();
+    assert_eq!(
+        review["internal"],
+        json!([{"source":"roughness-copy","node":"alternate-normal","port":"source"}])
+    );
+    assert_eq!(
+        review["shared_inputs"],
+        json!([{"source":"gradient","node":"roughness-copy","port":"source"}])
+    );
+    assert_eq!(review["nodes"][0]["at"], json!([300, 240]));
+    assert_eq!(review["unchanged_outputs"], initial["outputs"]);
+    assert_eq!(doc.material_graph_state().unwrap(), initial);
+    doc.edit(&[duplicate]).unwrap();
+    assert_eq!(normal(&doc), original);
+    assert_eq!(
+        doc.material_node_png("alternate-normal", 32, 32, 16)
+            .unwrap(),
+        original
+    );
+    doc.edit(&[operation(
+        json!({"action":"set_node","id":"alternate-normal",
+        "spec":{"kind":"normal","strength":2.25,"method":"sbs"}}),
+    )])
+    .unwrap();
+    assert_eq!(normal(&doc), original);
+    doc.edit(&[operation(
+        json!({"action":"assign","output":"normal","source":"alternate-normal"}),
+    )])
+    .unwrap();
+    assert_ne!(normal(&doc), original);
+}
+
+#[test]
+fn material_duplicate_omit_refuses_disconnected_bypass_and_collisions_atomically() {
+    let mut doc = Document::new(960, 540).unwrap();
+    doc.edit(&[
+        operation(json!({"action":"new","name":"Branches","preset":"sbs"})),
+        operation(json!({"action":"set_node_bypass","id":"roughness","bypassed":true})),
+    ])
+    .unwrap();
+    let initial = doc.material_graph_state().unwrap();
+    for edit in [
+        json!({"nodes":["roughness"],"incoming":"omit"}),
+        json!({"nodes":["gradient"],"offset":[4096,0]}),
+        json!({"nodes":["gradient"],"ids":{"gradient":"normal"}}),
+        json!({"nodes":["gradient","gradient"]}),
+        json!({"nodes":["nonexistent"]}),
+    ] {
+        let edit = operation(json!({"action":"duplicate","edit":edit}));
+        assert!(doc.preview_edit(edit.clone()).is_err());
+        assert!(doc.edit(&[edit]).is_err());
+        assert_eq!(doc.material_graph_state().unwrap(), initial);
+    }
+    let edit = operation(
+        json!({"action":"duplicate","edit":{"nodes":["roughness","gradient"],"incoming":"omit"}}),
+    );
+    let review = doc.preview_edit(edit.clone()).unwrap();
+    assert_eq!(
+        review["internal"],
+        json!([{"source":"gradient-copy","node":"roughness-copy","port":"source"}])
+    );
+    assert_eq!(review["omitted_inputs"], json!([]));
+    doc.edit(&[edit]).unwrap();
+    assert_eq!(
+        doc.material_node_png("gradient", 16, 16, 8).unwrap(),
+        doc.material_node_png("roughness-copy", 16, 16, 8).unwrap()
+    );
+}
