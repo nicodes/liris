@@ -232,3 +232,91 @@ pub(super) fn run_batch(
     }
     Ok(Some(report))
 }
+
+pub(super) const CACHED_VERBS: &[&str] = &[
+    "preview-native-cached-artwork",
+    "place-native-cached-artwork",
+];
+
+pub(super) fn describe_cached(verb: &str) -> Option<Value> {
+    if !CACHED_VERBS.contains(&verb) {
+        return None;
+    }
+    let applying = verb == CACHED_VERBS[1];
+    let syntax = if applying {
+        "--plan TOKEN"
+    } else {
+        "[--proof-output FILE.png]"
+    };
+    let action = if applying {
+        "--plan \"$plan\""
+    } else {
+        "--proof-output review.png"
+    };
+    Some(json!({
+        "verb":verb,
+        "syntax":format!("liris canvas {verb} PROJECT SLOT INDD_OR_INDT --if-revision N {syntax}"),
+        "arguments":[crate::argument("project","project-file",true),crate::argument("slot",SLOT.1,true),crate::argument("source","original-indd-or-indt-file-or-stdin",true)],
+        "options":[crate::option("if-revision","nonnegative-integer",true),if applying {crate::option("plan","review-token",true)} else {crate::option("proof-output","new-png-file",false)}],
+        "requires_revision":true,
+        "examples":[format!("liris canvas {verb} book.json imported-graphic-1 original.indd --if-revision 0 {action}")],
+        "behavior":"After a fresh native Story recovery, review the cached JPEG belonging to a verified missing artwork frame. Supply the exact original source and revision. Review reports cached and original pixel sizes and whether the JPEG is reduced. Optional PNG proof shows centered cover, which can crop the JPEG. Original image scale, crop and effects are unavailable. Apply repeats the source and uses the returned plan token as one Undo step. TIFF can be extracted separately. Linked files are never opened.",
+        "maximum_source_bytes":liris::IDML_MAX_BYTES
+    }))
+}
+
+pub(super) fn run_cached(
+    project: &ProjectFile,
+    verb: &str,
+    args: &[String],
+) -> Result<Option<Value>> {
+    let [id, path, flags @ ..] = args else {
+        return Err(
+            "Supply the project, verified artwork slot, original native source and --if-revision"
+                .into(),
+        );
+    };
+    let applying = verb == CACHED_VERBS[1];
+    let mut revision = None;
+    let mut plan = None;
+    let mut output = None;
+    for pair in flags.chunks(2) {
+        match pair {
+            [flag, value] if flag == "--if-revision" && revision.is_none() => {
+                revision = Some(value.parse::<u64>().map_err(|_| "Invalid revision")?)
+            }
+            [flag, value] if flag == "--plan" && applying && plan.is_none() => {
+                plan = Some(value.as_str())
+            }
+            [flag, value] if flag == "--proof-output" && !applying && output.is_none() => {
+                output = Some(Path::new(value))
+            }
+            _ => return Err("Invalid or repeated native cached artwork option".into()),
+        }
+    }
+    let revision = revision.ok_or("Native cache review and placement require --if-revision")?;
+    if applying
+        && plan
+            .is_none_or(|token| token.len() != 64 || !token.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err("Supply the native cache plan returned by preview".into());
+    }
+    let before = project.read().map_err(|error| error.to_string())?;
+    if revision != before.revision {
+        return Err(ProjectError::Conflict {
+            current_revision: before.revision,
+        }
+        .to_string());
+    }
+    let source = super::idml::read_source(path)?;
+    let (mut report, png) = project
+        .publication_cached_artwork(revision, id, &source, plan, output.is_some(), || false)
+        .map_err(|error| error.to_string())?;
+    if let Some((output, png)) = output.zip(png) {
+        let bytes = before
+            .write_publication_relink_preview(output, &png)
+            .map_err(|error| error.to_string())?;
+        report["proof"] = json!({"bytes":bytes,"output":output});
+    }
+    Ok(Some(report))
+}

@@ -294,6 +294,7 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
         art,
         warnings,
         recovered: false,
+        native_digest: None,
         linked_assets: Vec::new(),
         linked_source_groups: Default::default(),
     })

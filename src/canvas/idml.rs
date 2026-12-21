@@ -226,7 +226,7 @@ pub(crate) fn recovery_option(value: Option<&str>) -> Result<bool> {
     }
 }
 
-fn read_source(source: &str) -> Result<Vec<u8>> {
+pub(super) fn read_source(source: &str) -> Result<Vec<u8>> {
     if source == "-" {
         read(io::stdin().lock())
     } else {

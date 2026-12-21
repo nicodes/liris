@@ -15,6 +15,7 @@ pub const PUBLICATION_ARTWORK_SOURCE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ARTWORK_SLOTS: usize = 128;
 
 pub(crate) mod batch;
+pub(super) mod native;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +29,8 @@ pub(super) struct ArtworkSlot {
     match_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_group: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_cache: Option<native::Binding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     placement: Option<Frame>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,7 +100,11 @@ impl Frame {
 }
 
 impl ArtworkSlot {
-    pub(super) fn from_import(layout: &Publication, assets: &[IdmlLinkedAsset]) -> Vec<Self> {
+    pub(super) fn from_import(
+        layout: &Publication,
+        assets: &[IdmlLinkedAsset],
+        native_digest: Option<&str>,
+    ) -> Vec<Self> {
         assets
             .iter()
             .take(MAX_ARTWORK_SLOTS)
@@ -169,6 +176,12 @@ impl ArtworkSlot {
                             .unwrap_or_default(),
                     ),
                     source_group: asset.source_group,
+                    native_cache: native::Binding::from_import(
+                        layout,
+                        placement.as_ref(),
+                        asset,
+                        native_digest,
+                    ),
                     placement,
                     layer: None,
                 }
@@ -221,6 +234,10 @@ impl ArtworkSlot {
         if let Some(map) = value.as_object_mut() {
             map.remove("match_name");
             map.remove("source_group");
+            map.remove("native_cache");
+            if let Some(binding) = &self.native_cache {
+                map.insert("cached_artwork_format".into(), json!(binding.media_type));
+            }
         }
         value["status"] = json!(if self.layer.is_some() {
             "resolved"
@@ -283,6 +300,7 @@ impl Publication {
             let mut copy = slot.clone();
             copy.id = ids.next("artwork");
             copy.layer = Some(layer.clone());
+            copy.native_cache = None;
             copy.placement
                 .as_mut()
                 .expect("verified placement")

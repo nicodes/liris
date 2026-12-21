@@ -8245,7 +8245,10 @@ function publicationRelinkDialog() {
     <form id="publication-relink-form">
       <label>Graphic<select id="publication-relink-slot"></select></label>
       <p id="publication-relink-frame"></p>
-      <label>Replacement PNG or JPEG<input type="file" id="publication-relink-file" accept=".png,.jpg,.jpeg,image/png,image/jpeg"></label>
+      <label id="publication-relink-kind-label" hidden>Artwork source
+        <select id="publication-relink-kind"><option value="replacement">Replacement PNG or JPEG</option><option value="cached">Original native file · cached JPEG</option></select>
+      </label>
+      <label><span id="publication-relink-file-label">Replacement PNG or JPEG</span><input type="file" id="publication-relink-file" accept=".png,.jpg,.jpeg,image/png,image/jpeg"></label>
       <p class="muted">The replacement fills the frame from the center. The imported artwork’s original crop and image transform are unavailable. Only the file you choose is read.</p>
       <img id="publication-relink-image" alt="Publication page with the proposed artwork replacement" hidden>
       <p id="publication-relink-status" role="status"></p>
@@ -8281,7 +8284,16 @@ function syncPublicationRelink() {
   const busy=Boolean(state.working)
   libraryOptions(field('slot'),graphics.map(item=>[item.id,`${item.name} · ${item.status==='unverified'?'Unverified frame':item.status==='resolved'?'Resolved':'Missing'}`]),state.id)
   field('slot').disabled=busy
-  field('file').disabled=busy||!placement
+  const cached=state.kind==='cached'
+  const eligible=chosen?.cached_artwork_format==='image/jpeg'&&chosen.status==='missing'
+  field('kind-label').hidden=!eligible
+  field('kind').disabled=busy
+  field('kind').value=state.kind
+  field('file-label').textContent=cached?'Original local INDD or INDT file':'Replacement PNG or JPEG'
+  field('file').accept=cached?'.indd,.indt':'.png,.jpg,.jpeg,image/png,image/jpeg'
+  field('file').disabled=busy||!placement||(cached&&!eligible)
+  field('preview').textContent=cached?'Preview cached picture':'Preview replacement'
+  field('apply').textContent=cached?'Place cached picture':'Apply replacement'
   field('close').disabled=state.working==='apply'
   field('preview').disabled=busy||!state.file||!placement
   field('apply').disabled=busy||!preview
@@ -8304,7 +8316,7 @@ function openPublicationRelink(opener) {
   if (!slots.length) return
   const field=publicationRelinkField
   const chosen=slots.find(item=>item.status==='missing') ?? slots[0]
-  publicationRelinkSession={prefix:projectPrefix,id:chosen.id,opener,message:''}
+  publicationRelinkSession={prefix:projectPrefix,id:chosen.id,opener,message:'',kind:'replacement'}
   field('file').value=''
   syncPublicationRelink()
   field('dialog').showModal()
@@ -8325,16 +8337,27 @@ async function previewPublicationRelink() {
     const bytes=await file.arrayBuffer()
     if (controller.signal.aborted) return
     const query=new URLSearchParams({revision,slot:id})
-    const response=await fetch(state.prefix+'/publication-relink.png?'+query,{
+    const cached=state.kind==='cached'
+    const operation=cached?'preview-native-cached-artwork':'publication-relink.png'
+    const response=await fetch(state.prefix+'/'+operation+'?'+query,{
       method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes,signal:controller.signal,
     })
+    if (response.status===409) await reloadState()
     if (!response.ok) await jsonReply(response)
-    if (!response.headers.get('Content-Type')?.startsWith('image/png')) throw Error('Studio did not return an artwork preview.')
-    const png=await response.blob()
+    const report=cached?await jsonReply(response):null
+    const png=cached?null:await response.blob()
     if (publicationRelinkSession!==state||controller.signal.aborted) return
-    if (revision!==doc.revision) throw Error('The publication changed. Preview the replacement again.')
-    state.preview={revision,id,bytes,url:URL.createObjectURL(png)}
-    state.message='Review the rendered page before applying this exact replacement.'
+    if (revision!==doc.revision) throw Error('The publication changed. Preview the artwork again.')
+    if (cached) {
+      const info=report.cached_rendition
+      state.preview={revision,id,bytes,plan:report.plan,url:'data:image/png;base64,'+report.proof_png}
+      const dimensions=(width,height)=>width+' × '+height
+      state.message=(info.reduced_proxy?'Reduced cached JPEG':'Cached JPEG')+' · '+dimensions(info.width,info.height)+' pixels (source '+dimensions(info.source_width,info.source_height)+'). Centered cover may crop pixels. Review this page before placing.'
+    } else {
+      if (!png.type.startsWith('image/png')) throw Error('Studio did not return an artwork preview.')
+      state.preview={revision,id,bytes,url:URL.createObjectURL(png)}
+      state.message='Review the rendered page before applying this exact replacement.'
+    }
   } catch(error) {
     if (!controller.signal.aborted) state.message=error.message
   } finally {
@@ -8361,6 +8384,16 @@ function setupPublicationRelink() {
   field('slot').addEventListener('change',event=>{
     const state=publicationRelinkSession
     state.id=event.target.value
+    state.kind='replacement'
+    state.file=undefined
+    state.message=''
+    field('file').value=''
+    discardPublicationRelinkPreview(state)
+    syncPublicationRelink()
+  })
+  field('kind').addEventListener('change',event=>{
+    const state=publicationRelinkSession
+    state.kind=event.target.value
     state.file=undefined
     state.message=''
     field('file').value=''
@@ -8373,8 +8406,9 @@ function setupPublicationRelink() {
     state.file=undefined
     state.message=''
     if (file) {
-      if (file.size>0 && file.size<=8*1024*1024) state.file=file
-      else state.message='Choose a nonempty PNG or JPEG of at most 8 MiB.'
+      const cached=state.kind==='cached'
+      if (file.size>0 && file.size<=(cached?16:8)*1024*1024) state.file=file
+      else state.message=cached?'Choose the original INDD or INDT file of at most 16 MiB.':'Choose a nonempty PNG or JPEG of at most 8 MiB.'
     }
     syncPublicationRelink()
   })
@@ -8387,10 +8421,23 @@ function setupPublicationRelink() {
     state.message='Saving reviewed artwork…'
     syncPublicationRelink()
     try {
-      const image_data=await fileBase64(new Blob([review.bytes]))
-      if (state!==publicationRelinkSession||review.revision!==doc.revision||state.prefix!==projectPrefix)
-        throw Error('The publication changed. Preview the replacement again.')
-      if (await apply([{op:'relink_publication_artwork',id:review.id,image_data}],review.revision,error=>{state.message=error})) {
+      let saved
+      if (review.plan) {
+        const query=new URLSearchParams({revision:review.revision,slot:review.id,plan:review.plan})
+        const response=await fetch(state.prefix+'/place-native-cached-artwork?'+query,{
+          method:'POST',headers:{'Content-Type':'application/octet-stream'},body:review.bytes,
+        })
+        if (response.status===409) await reloadState()
+        saved=(await jsonReply(response)).placed
+        if (saved && state===publicationRelinkSession && state.prefix===projectPrefix) await reloadState()
+      } else {
+        const image_data=await fileBase64(new Blob([review.bytes]))
+        if (state!==publicationRelinkSession||review.revision!==doc.revision||state.prefix!==projectPrefix)
+          throw Error('The publication changed. Preview the replacement again.')
+        saved=await apply([{op:'relink_publication_artwork',id:review.id,image_data}],review.revision,error=>{state.message=error})
+      }
+      if (saved && state===publicationRelinkSession) {
+        state.kind='replacement'
         state.file=undefined
         field('file').value=''
         discardPublicationRelinkPreview(state)

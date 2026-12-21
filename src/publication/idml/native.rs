@@ -6,6 +6,8 @@ mod raster;
 
 pub use raster::{NativeCachedRaster, NativeCachedRasterInfo, extract_indesign_cached_raster};
 
+pub(in crate::publication) use raster::verify_cached_artwork;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use index::{Index, NativeResult, Profile, u16_at};
@@ -126,6 +128,7 @@ pub(super) fn recover(bytes: &[u8]) -> NativeResult<(Layout, NativeInDesignProve
         art: Vec::new(),
         warnings,
         recovered: true,
+        native_digest: None,
         linked_assets: Vec::new(),
         linked_source_groups: Default::default(),
     };

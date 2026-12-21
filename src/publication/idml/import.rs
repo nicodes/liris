@@ -291,6 +291,7 @@ pub(super) fn read(bytes: &[u8], recover: bool) -> Result<Layout, String> {
         art: Vec::new(),
         warnings,
         recovered: recover,
+        native_digest: None,
         linked_assets: Vec::new(),
         linked_source_groups: Default::default(),
     };

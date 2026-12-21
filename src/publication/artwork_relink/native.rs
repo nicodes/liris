@@ -1,0 +1,185 @@
+//! Review and place a verified native frame's own cached artwork.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{EditBatch, ProjectEdit, ProjectError, ProjectFile};
+
+use super::{Engine, Frame, IdmlLinkedAsset, Publication, STANDARD, Value, json};
+use crate::publication::idml::{IDML_MAX_BYTES, NativeAssetPlacement, verify_cached_artwork};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Binding {
+    source_digest: String,
+    record: NativeAssetPlacement,
+    pub(super) media_type: String,
+}
+
+impl Binding {
+    pub(super) fn from_import(
+        layout: &Publication,
+        frame: Option<&Frame>,
+        asset: &IdmlLinkedAsset,
+        source_digest: Option<&str>,
+    ) -> Option<Self> {
+        let frame = frame?;
+        let record = asset.native_placement.as_ref()?;
+        let info = asset.cached_rendition.as_ref()?;
+        let source_digest = source_digest?;
+        if info.graphic_uid != record.graphic_uid || !matches_frame(layout, frame, record) {
+            return None;
+        }
+        Some(Self {
+            source_digest: source_digest.into(),
+            record: record.clone(),
+            media_type: info.media_type.into(),
+        })
+    }
+}
+
+fn matches_frame(layout: &Publication, frame: &Frame, record: &NativeAssetPlacement) -> bool {
+    frame.valid(layout)
+        && frame.page == format!("page-{}", record.page)
+        && frame.rotation_degrees.is_none()
+        && frame.image_quarter_turns.is_none()
+        && [frame.x_mm, frame.y_mm, frame.width_mm, frame.height_mm]
+            == [
+                record.clip_x_mm,
+                record.clip_y_mm,
+                record.clip_width_mm,
+                record.clip_height_mm,
+            ]
+        && frame.x_mm >= 0.0
+        && frame.y_mm >= 0.0
+        && frame.x_mm + frame.width_mm <= layout.width_mm + 0.000_1
+        && frame.y_mm + frame.height_mm <= layout.height_mm + 0.000_1
+}
+
+pub(in crate::publication) fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+impl ProjectFile {
+    /// Reviews a cached native JPEG or places it using the reviewed token and revision.
+    /// Source bytes are read only from the caller, and only the placed pixels enter the edit.
+    pub fn publication_cached_artwork(
+        &self,
+        revision: u64,
+        id: &str,
+        source: &[u8],
+        plan: Option<&str>,
+        proof: bool,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<(Value, Option<Vec<u8>>), ProjectError> {
+        use ProjectError::InvalidEdit;
+        let invalid = |message: &str| InvalidEdit(message.into());
+        let snapshot = self.read()?;
+        if snapshot.revision != revision {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        let document = &snapshot.document;
+        let layout = document
+            .publication
+            .as_ref()
+            .ok_or_else(|| invalid("No publication is open"))?;
+        let slot = document.imported_artwork_slot(id).map_err(InvalidEdit)?;
+        if slot.layer.is_some() {
+            return Err(invalid(
+                "This artwork is already resolved. Remove its replacement before placing the cached picture",
+            ));
+        }
+        let binding = slot.native_cache.as_ref().ok_or_else(||
+            invalid("No verified cache binding. Recover the original native stories with this version to review supported cached artwork"))?;
+        let frame = slot
+            .placement
+            .as_ref()
+            .filter(|frame| matches_frame(layout, frame, &binding.record))
+            .ok_or_else(|| {
+                invalid("The page-local frame no longer matches the verified native artwork record")
+            })?;
+        let index = id
+            .strip_prefix("imported-graphic-")
+            .and_then(|value| value.parse::<usize>().ok())
+            .and_then(|value| value.checked_sub(1))
+            .ok_or_else(|| invalid("This slot has no original native graphic record"))?;
+        if source.is_empty() || source.len() > IDML_MAX_BYTES {
+            return Err(invalid(
+                "Supply the original native source of at most 16 MiB",
+            ));
+        }
+        let source_digest = digest(source);
+        if source_digest != binding.source_digest {
+            return Err(invalid(
+                "Choose the exact original native source used to recover these stories",
+            ));
+        }
+        if binding.media_type == "image/tiff" {
+            return Err(invalid(
+                "Cached TIFF placement is unsupported. Export the verified rendition and provide a reviewed PNG or JPEG through Imported artwork",
+            ));
+        }
+        let raster = verify_cached_artwork(source, index, &binding.record).map_err(InvalidEdit)?;
+        let info = raster.info().clone();
+        if info.media_type != "image/jpeg" || info.media_type != binding.media_type {
+            return Err(invalid("Only a verified cached JPEG can be placed"));
+        }
+
+        let path = self
+            .path()
+            .canonicalize()
+            .map_err(|_| ProjectError::InvalidPath("Artwork review project path is unavailable"))?;
+        let mut review = Sha256::new();
+        review.update(b"liris-native-artwork-review-v1\0");
+        review.update(path.as_os_str().as_encoded_bytes());
+        review.update([0]);
+        review.update(revision.to_le_bytes());
+        review.update(id.as_bytes());
+        review.update([0]);
+        review.update(source_digest.as_bytes());
+        let token = format!("{:x}", review.finalize());
+        let change = json!({"op":"relink_publication_artwork","id":id,"image_data":STANDARD.encode(raster.into_bytes())});
+        let mut report = json!({
+            "revision":revision, "slot":id, "plan":token, "placement":frame, "cached_rendition":info,
+            "fit":"centered-cover",
+            "warning":"Cached artwork can have lower resolution than the original. Centered cover may crop pixels. The original crop, image transform, and effects are unavailable."
+        });
+        if let Some(plan) = plan {
+            if plan != token || proof {
+                return Err(invalid(
+                    "The reviewed cache plan does not match. Preview this slot and source again",
+                ));
+            }
+            let batch = EditBatch::try_from(vec![change])
+                .map_err(|error| InvalidEdit(error.to_string()))?;
+            let saved = self.update_cancellable(revision, ProjectEdit::Batch(batch), cancelled)?;
+            report["revision"] = json!(saved.revision);
+            report["placed"] = json!(true);
+            return Ok((report, None));
+        }
+        let mut candidate = document.clone();
+        candidate
+            .edit(&[change])
+            .map_err(|error| InvalidEdit(error.to_string()))?;
+        let png = if proof {
+            let boards = candidate.artboards();
+            let board = boards
+                .iter()
+                .find(|board| board.id == frame.page)
+                .ok_or_else(|| invalid("Artwork proof page is unavailable"))?;
+            if board.width.ceil() * board.height.ceil() > 2_000_000.0 {
+                return Err(invalid("Artwork proof exceeds two million page pixels"));
+            }
+            Some(
+                candidate
+                    .render_png(Some(&frame.page), 1, None)
+                    .map_err(InvalidEdit)?,
+            )
+        } else {
+            None
+        };
+        Ok((report, png))
+    }
+}

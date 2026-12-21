@@ -78,23 +78,53 @@ pub fn extract_indesign_cached_raster(
     bytes: &[u8],
     graphic_uid: u32,
 ) -> Result<NativeCachedRaster, String> {
-    fn extract(bytes: &[u8], graphic_uid: u32) -> NativeResult<NativeCachedRaster> {
-        let (index, _) = Index::open(bytes)?;
-        let document = index.object(1, DOCUMENT)?;
-        let profile = index.profile;
-        let spreads = profile.list(profile.component(&document, 0x501)?, 64)?;
-        let pages = read_pages(&index, &spreads)?;
-        let (links, _) = assets::scan(&index, &document, &pages)?;
-        if !links.iter().any(|link| {
-            link.native_placement
-                .as_ref()
-                .is_some_and(|p| p.graphic_uid == graphic_uid)
-        }) {
-            return Err(UNSUPPORTED);
+    extract(bytes, graphic_uid, None).map_err(str::to_owned)
+}
+
+pub(in crate::publication) fn verify_cached_artwork(
+    bytes: &[u8],
+    slot_index: usize,
+    expected: &crate::publication::idml::NativeAssetPlacement,
+) -> Result<NativeCachedRaster, String> {
+    extract(bytes, expected.graphic_uid, Some((slot_index, expected))).map_err(str::to_owned)
+}
+
+fn extract(
+    bytes: &[u8],
+    graphic_uid: u32,
+    binding: Option<(usize, &crate::publication::idml::NativeAssetPlacement)>,
+) -> NativeResult<NativeCachedRaster> {
+    let (index, _) = Index::open(bytes)?;
+    let document = index.object(1, DOCUMENT)?;
+    let profile = index.profile;
+    let spreads = profile.list(profile.component(&document, 0x501)?, 64)?;
+    let pages = read_pages(&index, &spreads)?;
+    let (links, _) = assets::scan(&index, &document, &pages)?;
+    if let Some((slot, expected)) = binding {
+        if links
+            .get(slot)
+            .and_then(|link| link.native_placement.as_ref())
+            != Some(expected)
+            || links
+                .iter()
+                .filter(|link| {
+                    link.native_placement.as_ref().is_some_and(|place| {
+                        place.graphic_uid == graphic_uid || place.frame_uid == expected.frame_uid
+                    })
+                })
+                .count()
+                != 1
+        {
+            return Err("The native graphic record does not match this verified artwork slot");
         }
-        read(&index, graphic_uid, true)
+    } else if !links.iter().any(|link| {
+        link.native_placement
+            .as_ref()
+            .is_some_and(|place| place.graphic_uid == graphic_uid)
+    }) {
+        return Err(UNSUPPORTED);
     }
-    extract(bytes, graphic_uid).map_err(str::to_owned)
+    read(&index, graphic_uid, true)
 }
 
 pub(super) fn read(

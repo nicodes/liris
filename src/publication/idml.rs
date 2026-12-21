@@ -13,6 +13,7 @@ use super::{
 mod export;
 mod import;
 mod native;
+pub(super) use native::verify_cached_artwork;
 
 pub use native::{
     NativeCachedRaster, NativeCachedRasterInfo, NativeInDesignProvenance,
@@ -71,7 +72,8 @@ pub struct IdmlLinkedAsset {
     pub cached_rendition: Option<NativeCachedRasterInfo>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, serde::Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct NativeAssetPlacement {
     pub page: usize,
     pub graphic_uid: u32,
@@ -124,6 +126,7 @@ struct Layout {
     art: Vec<Artwork>,
     warnings: BTreeSet<String>,
     recovered: bool,
+    native_digest: Option<String>,
     linked_assets: Vec<IdmlLinkedAsset>,
     linked_source_groups: std::collections::BTreeMap<String, u32>,
 }
@@ -268,7 +271,10 @@ impl PreparedIdml {
     /// Recovers editable text and supported frame geometry from an approved native format profile.
     pub fn read_native(bytes: &[u8]) -> Result<(Self, NativeInDesignProvenance), String> {
         native::recover(bytes)
-            .map(|(layout, provenance)| (Self(layout), provenance))
+            .map(|(mut layout, provenance)| {
+                layout.native_digest = Some(super::artwork_relink::native::digest(bytes));
+                (Self(layout), provenance)
+            })
             .map_err(str::to_owned)
     }
 
@@ -475,8 +481,11 @@ impl PreparedIdml {
         }
         document.edit(&edits)?;
         let layout = document.publication.as_mut().expect("IDML publication");
-        layout.imported_artwork =
-            super::artwork_relink::ArtworkSlot::from_import(layout, &model.linked_assets);
+        layout.imported_artwork = super::artwork_relink::ArtworkSlot::from_import(
+            layout,
+            &model.linked_assets,
+            model.native_digest.as_deref(),
+        );
         document
             .publication
             .as_ref()

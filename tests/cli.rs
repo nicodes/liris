@@ -47573,3 +47573,176 @@ fn video_reverse_keys_reflects_selected_channels_and_continuous_easing() {
     ]);
     reject(&["reverse-keys", PROJECT, "badge", "--keys", keys]);
 }
+
+#[test]
+fn canvas_places_only_the_reviewed_native_cache_and_undoes_the_result() {
+    let ws = Workspace::new();
+    let canvas = |args: &[&str]| ws.workspace_ok("canvas", args);
+    let fails = |args: &[&str]| ws.workspace_fails("canvas", args);
+    let jpeg = support::photo_jpeg(1);
+    let source = support::idml::native_cached_jpeg_story_fixture(&jpeg);
+    let path = ws.0.join("original.indt");
+    fs::write(&path, &source).unwrap();
+    let mut altered = source.clone();
+    *altered.last_mut().unwrap() = 1;
+    fs::write(ws.0.join("altered.indt"), altered).unwrap();
+    let slot = "imported-graphic-1";
+    canvas(&[
+        "import-indd-stories",
+        PROJECT,
+        "original.indt",
+        "--allow-loss",
+        "true",
+    ]);
+    let before = fs::read(ws.0.join(PROJECT)).unwrap();
+    let inspect = canvas(&["read-publication-artwork", PROJECT]);
+    assert_eq!(inspect["artwork"][0]["cached_artwork_format"], "image/jpeg");
+    let preview = "preview-native-cached-artwork";
+    let place = "place-native-cached-artwork";
+    let report = canvas(&[
+        preview,
+        PROJECT,
+        slot,
+        "original.indt",
+        "--if-revision",
+        "0",
+        "--proof-output",
+        "after.png",
+    ]);
+    assert_eq!(report["cached_rendition"]["reduced_proxy"], true);
+    assert_eq!(report["cached_rendition"]["width"], 3);
+    assert_eq!(report["fit"], "centered-cover");
+    assert!(!report.to_string().contains("fixture.invalid"));
+    assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), before);
+    assert!(
+        fs::read(ws.0.join("after.png"))
+            .unwrap()
+            .starts_with(b"\x89PNG")
+    );
+    for input in ["altered.indt", "missing.indt"] {
+        fails(&[preview, PROJECT, slot, input, "--if-revision", "0"]);
+    }
+    fails(&[
+        preview,
+        PROJECT,
+        "imported-graphic-2",
+        "original.indt",
+        "--if-revision",
+        "0",
+    ]);
+    let mut swapped: Value = serde_json::from_slice(&before).unwrap();
+    let binding = &mut swapped["document"]["publication"]["imported_artwork"][0]["native_cache"];
+    assert_eq!(binding["record"]["graphic_uid"], 22);
+    binding["record"]["graphic_uid"] = json!(27);
+    fs::write(
+        ws.0.join("swapped.json"),
+        serde_json::to_vec(&swapped).unwrap(),
+    )
+    .unwrap();
+    let swapped_output = ws
+        .workspace_command(
+            "canvas",
+            &[
+                preview,
+                "swapped.json",
+                slot,
+                "original.indt",
+                "--if-revision",
+                "0",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(!swapped_output.status.success());
+    assert!(
+        String::from_utf8_lossy(&swapped_output.stderr).contains("graphic record does not match")
+    );
+    let plan = report["plan"].as_str().unwrap();
+    fails(&[
+        place,
+        PROJECT,
+        slot,
+        "altered.indt",
+        "--plan",
+        plan,
+        "--if-revision",
+        "0",
+    ]);
+    fails(&[
+        place,
+        PROJECT,
+        slot,
+        "original.indt",
+        "--plan",
+        plan,
+        "--if-revision",
+        "1",
+    ]);
+    fails(&[
+        preview,
+        PROJECT,
+        slot,
+        "original.indt",
+        "--if-revision",
+        "0",
+        "--proof-output",
+        "after.png",
+    ]);
+    assert_eq!(fs::read(ws.0.join(PROJECT)).unwrap(), before);
+    let saved = canvas(&[
+        place,
+        PROJECT,
+        slot,
+        "original.indt",
+        "--plan",
+        plan,
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["placed"], true);
+    assert_eq!(
+        canvas(&["read-publication-artwork", PROJECT])["artwork"][0]["status"],
+        "resolved"
+    );
+    fails(&[
+        preview,
+        PROJECT,
+        slot,
+        "original.indt",
+        "--if-revision",
+        "1",
+    ]);
+    canvas(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(
+        canvas(&["read-publication-artwork", PROJECT])["artwork"][0]["status"],
+        "missing"
+    );
+    assert_eq!(fs::read(path).unwrap(), source);
+
+    let (tiff, _) = support::idml::native_cached_raster_story_fixture();
+    fs::write(ws.0.join("tiff.indt"), tiff).unwrap();
+    canvas(&[
+        "import-indd-stories",
+        "tiff.json",
+        "tiff.indt",
+        "--allow-loss",
+        "true",
+    ]);
+    let output = ws
+        .workspace_command(
+            "canvas",
+            &[
+                preview,
+                "tiff.json",
+                slot,
+                "tiff.indt",
+                "--if-revision",
+                "0",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("TIFF"));
+}

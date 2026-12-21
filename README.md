@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a24aaacc39657265f0dcd9fb3de0e95c033b35f861640baeab6034b20ca6b83e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 67d816a142dc0e2b787f72241e763b219fb4cd3e8122ffcbe33707f94f0ab4bb -->
 
 # Liris
 
@@ -2135,6 +2135,18 @@ liris canvas export-proof book.json proof.pdf --if-revision 1
 ```
 
 Rotated artwork recovery supports straight rectangular frames and verified rotations or translations through ordinary groups. The full rotated frame must fit one page. The image uses a centered cover crop with any verified right-angle orientation. Skewed frames, curved corners and ambiguous page assignments stay unavailable for relink. Moving or resizing a resolved layer remains editable.
+
+### Place a cached picture in its original frame
+
+Recover a native document with **Recover editable stories**. In Canvas, open **Project → Imported artwork** and select a missing graphic with a verified JPEG cache. Under **Artwork source**, choose **Original native file · cached JPEG** and select the exact local INDD or INDT used for recovery. Preview the page, then place the reviewed picture as editable artwork. Undo restores the missing graphic. Existing projects without a verified source binding can use fresh Story recovery to create a project with that binding.
+
+```text
+liris canvas import-indd-stories book.json source.indt --allow-loss true
+liris canvas preview-native-cached-artwork book.json imported-graphic-1 source.indt --if-revision 0 --proof-output review.png
+liris canvas place-native-cached-artwork book.json imported-graphic-1 source.indt --if-revision 0 --plan "$REVIEWED_PLAN"
+```
+
+Set `REVIEWED_PLAN` to the `plan` from preview. The report includes the cached and original pixel dimensions. The picture uses centered cover, which can crop a reduced proxy. Original image offsets, crop, transforms and effects are unavailable. If the source or revision changes, preview again. Linked locations are never opened. Cached TIFF remains available for explicit extraction, and a separately reviewed PNG or JPEG can be supplied through Imported artwork.
 
 ### Relink multiple publication artwork files
 

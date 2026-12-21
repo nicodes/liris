@@ -282,7 +282,7 @@ pub fn native_story_fixture() -> Vec<u8> {
 fn native_story_storage_fixture(
     legacy: bool,
     linked_asset: bool,
-    cached_tiff: Option<&[u8]>,
+    cached: Option<(&[u8], [u32; 2])>,
 ) -> Vec<u8> {
     const PAGE: usize = 4096;
     let mut source = vec![0; 13 * PAGE];
@@ -519,7 +519,7 @@ fn native_story_storage_fixture(
                 (25, 0x8c42, chunk(0x8c9b, words(&[0, 0x0101, 21, 1, 99]))),
             ]);
         }
-        if let Some(bytes) = cached_tiff {
+        if let Some((bytes, [width, height])) = cached {
             let dimensions = |width, height| {
                 [
                     words(&[2, 0x64, 4]),
@@ -530,13 +530,17 @@ fn native_story_storage_fixture(
                 ]
                 .concat()
             };
-            graphic.extend(chunk(0x1708, dimensions(4, 2)));
+            graphic.extend(chunk(0x1708, dimensions(width * 2, height * 2)));
             graphic.extend(chunk(0x170d, words(&[27])));
             objects.extend([
                 (
                     27,
                     0x1708,
-                    [chunk(0x1708, dimensions(2, 1)), chunk(0x119, words(&[28]))].concat(),
+                    [
+                        chunk(0x1708, dimensions(width, height)),
+                        chunk(0x119, words(&[28])),
+                    ]
+                    .concat(),
                 ),
                 (28, 0x0129, bytes.to_vec()),
             ]);
@@ -637,20 +641,24 @@ pub fn native_cached_raster_story_fixture() -> (Vec<u8>, Vec<u8>) {
     tiff.extend(0_u32.to_le_bytes());
     tiff.extend(pixels);
     (
-        native_dual_map_story_variant(8, false, true, Some(&tiff)),
+        native_dual_map_story_variant(8, false, true, Some((&tiff, [2, 1]))),
         tiff,
     )
+}
+
+pub fn native_cached_jpeg_story_fixture(bytes: &[u8]) -> Vec<u8> {
+    native_dual_map_story_variant(8, false, true, Some((bytes, [3, 2])))
 }
 
 fn native_dual_map_story_variant(
     active_map: usize,
     legacy: bool,
     linked_asset: bool,
-    cached_tiff: Option<&[u8]>,
+    cached: Option<(&[u8], [u32; 2])>,
 ) -> Vec<u8> {
     const PAGE: usize = 4096;
     const COUNT: usize = 16;
-    let mut bytes = native_story_storage_fixture(legacy, linked_asset, cached_tiff);
+    let mut bytes = native_story_storage_fixture(legacy, linked_asset, cached);
     bytes.resize((COUNT + 1) * PAGE, 0);
     for master in 0..=1 {
         bytes[master * PAGE + 280..master * PAGE + 284]

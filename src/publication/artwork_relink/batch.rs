@@ -538,6 +538,7 @@ mod tests {
                 source_frame: Some(id.into()),
                 match_name: Some(name.into()),
                 source_group: group,
+                native_cache: None,
                 placement: Some(frame(page, 28.0)),
                 layer: None,
             });

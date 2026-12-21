@@ -1111,6 +1111,12 @@ pub(super) fn help() -> Value {
         "export":"GET [PROJECT_PREFIX]/export.idml?revision=N[&allow_loss=true]",
         "upload_media": IDML_MEDIA
     });
+    help["publication_cached_artwork"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-native-cached-artwork?revision=N&slot=ID",
+        "place":"POST [PROJECT_PREFIX]/place-native-cached-artwork?revision=N&slot=ID&plan=TOKEN",
+        "upload_media":"application/octet-stream",
+        "payload":"Exact original INDD or INDT used for Story recovery (up to 16 MiB). Places only a verified cached JPEG."
+    });
     help["canvas_sketch"] = crate::canvas::sketch_design::help();
     help["canvas_sketch_routes"] = json!({
         "inspect_input":"POST /inspect-sketch",
@@ -5115,6 +5121,7 @@ enum Post {
     PublicationDuplicatePreview(Option<String>),
     PublicationRelinkPreview(Option<String>, u64, String),
     PublicationRelinkBatch(Option<String>, u64, bool),
+    PublicationCachedArtwork(Option<String>, u64, String, Option<String>),
     PublicationPackage(Option<String>, bool),
     ImportLayeredPhoto(LayeredFormat),
     ImportRaster(RasterInput),
@@ -6081,6 +6088,36 @@ impl Post {
                     return Ok(Self::PublicationPackage(
                         id.map(str::to_owned),
                         operation == "export-publication-package",
+                    ));
+                }
+                if matches!(
+                    operation,
+                    "preview-native-cached-artwork" | "place-native-cached-artwork"
+                ) {
+                    let (revision, mut fields) =
+                        revision_query_fields(query, "Native cached artwork")?;
+                    let slot = fields
+                        .remove("slot")
+                        .filter(|value| !value.is_empty() && value.len() <= 96)
+                        .ok_or_else(|| ApiError::invalid("Supply one verified artwork slot"))?;
+                    let plan = fields.remove("plan");
+                    let valid_plan = if operation == "place-native-cached-artwork" {
+                        plan.as_ref().is_some_and(|token| {
+                            token.len() == 64 && token.bytes().all(|c| c.is_ascii_hexdigit())
+                        })
+                    } else {
+                        plan.is_none()
+                    };
+                    if !fields.is_empty() || !valid_plan {
+                        return Err(ApiError::invalid(
+                            "Supply revision, artwork slot and a reviewed plan only when placing",
+                        ));
+                    }
+                    return Ok(Self::PublicationCachedArtwork(
+                        id.map(str::to_owned),
+                        revision,
+                        slot,
+                        plan,
                     ));
                 }
                 if operation == "publication-relink.png" {
@@ -9199,6 +9236,11 @@ where
             JSON,
             liris::ARTWORK_BATCH_MAX_BYTES.div_ceil(3) * 4 + 32 * 1024,
             "Choose up to 12 local artwork files totaling 8 MiB",
+        ),
+        Post::PublicationCachedArtwork(..) => (
+            "application/octet-stream",
+            liris::IDML_MAX_BYTES,
+            "Choose the original local INDD or INDT file of at most 16 MiB",
         ),
         Post::PublicationRelinkPreview(..) => (
             "application/octet-stream",
