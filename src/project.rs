@@ -1966,6 +1966,7 @@ pub enum ProjectEdit {
     PlaceSequence(SequencePlacement),
     PlaceMov(Box<MovPlacement>),
     PlaceWav(WavPlacement),
+    CorrectTakeTiming(Box<crate::take_timing::ApprovedCorrection>),
     GradientPreset(crate::GradientPresetEdit),
     ImportPluginBounce(Box<crate::plugin_bounce::PreparedPluginBounce>, bool),
     StripSilence(crate::strip_silence::StripSilenceOptions),
@@ -4554,6 +4555,15 @@ impl ProjectFile {
                     .reconcile_saved_tracks()
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
+            }
+            ProjectEdit::CorrectTakeTiming(edit) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Take timing correction requires the expected revision".into(),
+                    ));
+                }
+                let current = project.revision;
+                project.edit_document(revision, |edited| edit.apply(edited, current))?;
             }
             ProjectEdit::PlaceWav(placement) => {
                 let mut edited = project.document.clone();

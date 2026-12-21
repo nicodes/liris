@@ -111,7 +111,7 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
     ))
 }
 
-fn read_local(path: &str, limit: usize, too_large: &str) -> Result<Vec<u8>> {
+pub(super) fn read_local(path: &str, limit: usize, too_large: &str) -> Result<Vec<u8>> {
     let metadata =
         std::fs::symlink_metadata(path).map_err(|error| format!("Cannot read {path}: {error}"))?;
     if !metadata.is_file() {

@@ -1213,7 +1213,8 @@ pub(super) fn help() -> Value {
         "read_only":true,
         "prepare":"GET /return-test?sample_rate=48000&max_delay_ms=N returns exact settings; /return-test.wav streams the same reference waveform",
         "cli_describe":"liris audio describe measure-roundtrip",
-        "test_cli_describe":"liris audio describe prepare-return-test"
+        "test_cli_describe":"liris audio describe prepare-return-test",
+        "correct_take":"POST [PROJECT_PREFIX]/preview-take-timing or /correct-take-timing. Use application/octet-stream: big-endian u32 options length, UTF-8 JSON {revision, options, review?}, then the calibration return WAV. Options contain clip, settings, return_channel, same_origin and same_path."
     });
     help["audio_waveform_sync"] = json!({
         "preview":"GET [PROJECT_PREFIX]/preview-waveform-sync?revision=N&target=ID&reference=ID&from=SAMPLE&to=SAMPLE&length=SAMPLES[&anchor=SAMPLE]",
@@ -5460,6 +5461,7 @@ enum Post {
     PlaceMidi(Option<String>, MidiPlacement),
     SetBeatSample(Option<String>, BeatSampleRequest),
     RecordAudio(Option<String>, audio_recording::RecordingRequest),
+    CorrectTakeTiming(Option<String>, bool),
     ImportMov,
     ImportMp4,
     ImportOtio,
@@ -5532,6 +5534,17 @@ enum SketchWindowAction {
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         let (project, endpoint) = project_route(path);
+        if matches!(endpoint, "preview-take-timing" | "correct-take-timing") {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Take timing options belong in the request body",
+                ));
+            }
+            return Ok(Self::CorrectTakeTiming(
+                project.map(str::to_owned),
+                endpoint == "correct-take-timing",
+            ));
+        }
         if path == "/measure-roundtrip" {
             if query.is_some() {
                 return Err(ApiError::invalid(
@@ -9809,6 +9822,11 @@ where
             midi_import::MIME,
             liris::MIDI_IMPORT_MAX_BYTES,
             "Choose a Standard MIDI file of at most 8 MiB",
+        ),
+        Post::CorrectTakeTiming(..) => (
+            SMART_UPLOAD,
+            roundtrip::MAX_CORRECTION_BODY_BYTES,
+            "Expected bounded take timing settings and calibration WAV",
         ),
         Post::MeasureRoundtrip => (
             SMART_UPLOAD,

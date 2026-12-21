@@ -12,6 +12,9 @@ impl Studio {
     ) -> ApiResult<Reply> {
         match action {
             Post::MeasureRoundtrip => roundtrip::post(&body, cancelled),
+            Post::CorrectTakeTiming(project, apply) => {
+                roundtrip::correct_take(self, project.as_deref(), apply, &body, cancelled)
+            }
             Post::AudioWindowLink(project, preview) => {
                 let input = decode(&body, "Invalid recorder window link")?;
                 let (_, path) = self.map_project(project.as_deref())?;

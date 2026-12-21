@@ -1577,7 +1577,14 @@ function mount() {
   setupAudioHeal()
   setupAudioClipGain()
   setupAudioWaveformSync()
-  AudioRoundtrip.mount({request,download:saveDownload})
+  AudioRoundtrip.mount({
+    request,download:saveDownload,reload:reloadState,
+    scope:()=>mode==='audio' && !doc?.timeline && doc?.audio ? {
+      prefix:projectPrefix, revision:doc.revision, rate:doc.audio.sample_rate,
+      selected:currentAudioClip()?.id, clips:audioClips(),
+      draft:id=>audioClips().some(clip=>clip.id===id && clipHasDraft(clip)),
+    } : null,
+  })
   setupBeats()
   setupMidiImport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
@@ -37544,6 +37551,7 @@ function acceptState(snapshot) {
   audioRecorder?.syncMonitor()
   AudioPunch.sync()
   openPluginBounce?.checkSource()
+  AudioRoundtrip.checkSource()
 }
 
 async function reloadState() {
@@ -37933,6 +37941,7 @@ function update(next) {
   DrawSelectionSets.sync()
   DrawSymbolDetach.sync()
   openPluginBounce?.checkSource()
+  AudioRoundtrip.checkSource()
   slideMediaPanel?.syncPreview()
   slidePlayer?.sync()
   applyGridPreference()

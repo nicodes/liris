@@ -66,6 +66,7 @@ pub use range_audition::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
 pub(crate) mod heal;
 pub(crate) mod repeat;
 pub mod roundtrip;
+pub mod take_timing;
 mod wav;
 pub mod waveform_sync;
 pub use recording::{
@@ -166,6 +167,8 @@ struct Clip {
     bwf: Option<Bwf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     external_bounce: Option<plugin_bounce::ExternalBounceOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recorded_take: Option<take_timing::RecordedTake>,
     #[serde(
         default,
         deserialize_with = "super::present",
@@ -210,6 +213,9 @@ impl Audio {
 
 impl Clip {
     fn validate(&self) -> Result<(), String> {
+        if let Some(take) = &self.recorded_take {
+            take.validate()?;
+        }
         if let Some(origin) = &self.external_bounce {
             origin.validate()?;
         }
@@ -531,6 +537,7 @@ impl WavPlacement {
             window_link: None,
             bwf,
             external_bounce: None,
+            recorded_take: None,
             fade_in: None,
             fade_out: None,
         };
@@ -891,6 +898,7 @@ impl Document {
                 window_link: None,
                 bwf: None,
                 external_bounce: None,
+                recorded_take: None,
                 fade_in: None,
                 fade_out: None,
             },

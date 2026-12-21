@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1871ea3c153c84f6fd3a6f4af5af34c289f0244a687d5c2b8014902a77777bce -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 99d847fa39c543d74af19b012941e8622472c3981030df2f3cd4d46fa5695aa1 -->
 
 # Liris
 
@@ -4080,6 +4080,18 @@ liris audio measure-roundtrip reference.wav return.wav --test-settings settings.
 Record or render the return in your own setup while preserving the shared sample clock and sample-frame zero. Keep the original reference file and follow the minimum return length in the settings. For a stereo return, choose the relevant zero-based channel. An independent playback start and recording start do not give the two files a shared origin. The result measures the relative signal path recorded in those files. Any capture offsets contribute to that delay.
 
 Review all three windows. Differing delays leave the overall estimate empty and show the spread and change between the first and last window. The tool also reports polarity and gain. The workflow uses prepared files and a separate recorded return. Liris does not play the signal, open audio devices or apply compensation.
+
+### Correct a recorded take with a return test
+
+In **Audio → Measure delay**, prepare and use a generated reference at the project sample rate. Choose the corresponding calibration return WAV and confirm the reference and return share sample zero. Under **Correct a recorded take**, select an intact PCM take and confirm it used the same signal path. Review the measured delay and proposed start and end. Apply once to move that take earlier, and use Undo to restore its former placement.
+
+```sh
+liris audio preview-take-timing session.json take return-settings.json calibration.wav --if-revision 2 --same-origin true --same-path true > review.json
+review=$(python3 -c 'import json; print(json.load(open("review.json"))["review"])')
+liris audio correct-take-timing session.json take return-settings.json calibration.wav --if-revision 2 --same-origin true --same-path true --review "$review"
+```
+
+The only timing change is to the take's position in exact project samples. Capture and project rates must match. Three unambiguous, separated windows must agree exactly. The move cannot cross sample zero or another clip on the same track. Imported WAVs, older takes lacking capture provenance, altered or linked takes, and duplicate corrections are refused. This is an operator-confirmed relative signal measurement. It does not measure device latency on its own or configure monitoring.
 
 ### Measure relative delay between WAVs
 

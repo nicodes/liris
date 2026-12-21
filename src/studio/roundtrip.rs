@@ -109,3 +109,71 @@ pub(super) fn post(body: &[u8], cancelled: &AtomicBool) -> ApiResult<Reply> {
     .map_err(ApiError::invalid)?;
     Ok(json_reply(StatusCode::OK, report))
 }
+
+const MAX_CORRECTION_OPTIONS: usize = 8192;
+pub(super) const MAX_CORRECTION_BODY_BYTES: usize = 4 + MAX_CORRECTION_OPTIONS + MAX_WAV_BYTES;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TakeRequest {
+    revision: u64,
+    options: liris::take_timing::CorrectionOptions,
+    review: Option<String>,
+}
+
+pub(super) fn correct_take(
+    studio: &super::Studio,
+    project: Option<&str>,
+    apply: bool,
+    body: &[u8],
+    cancelled: &AtomicBool,
+) -> ApiResult<Reply> {
+    use liris::{ProjectEdit, ProjectError, ProjectFile};
+    let Some((size, data)) = body.split_at_checked(4) else {
+        return Err(ApiError::invalid(
+            "Expected take timing settings followed by a calibration WAV",
+        ));
+    };
+    let size = u32::from_be_bytes(size.try_into().expect("4-byte field")) as usize;
+    let (options, returned) = data
+        .split_at_checked(size)
+        .filter(|(options, wav)| {
+            !options.is_empty()
+                && options.len() <= MAX_CORRECTION_OPTIONS
+                && !wav.is_empty()
+                && wav.len() <= MAX_WAV_BYTES
+        })
+        .ok_or_else(|| {
+            ApiError::invalid("Expected bounded timing settings and a WAV of up to 4 MiB")
+        })?;
+    let request: TakeRequest = decode(options, "Invalid take timing options")?;
+    if apply != request.review.is_some() {
+        return Err(ApiError::invalid("Supply the review digest for apply only"));
+    }
+    let (_, path) = studio.map_project(project)?;
+    let project = ProjectFile::new(path);
+    let snapshot = project.read().map_err(ApiError::edit)?;
+    if snapshot.revision != request.revision {
+        return Err(ApiError::edit(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }));
+    }
+    let cancelled = || cancelled.load(Ordering::Relaxed);
+    let plan = snapshot
+        .document
+        .prepare_take_correction(request.revision, &request.options, returned, cancelled)
+        .map_err(ApiError::invalid)?;
+    let mut report = plan.report().clone();
+    if let Some(review) = request.review {
+        let approved = plan.approve(&review).map_err(ApiError::invalid)?;
+        let saved = project
+            .update_cancellable(
+                request.revision,
+                ProjectEdit::CorrectTakeTiming(Box::new(approved)),
+                cancelled,
+            )
+            .map_err(ApiError::edit)?;
+        report["saved_revision"] = serde_json::json!(saved.revision);
+    }
+    Ok(json_reply(StatusCode::OK, report))
+}

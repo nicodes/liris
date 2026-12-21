@@ -122,7 +122,13 @@ impl PcmCapture {
             samples,
             true,
         )?;
-        WavPlacement::from_wave(wave, None, id, start)
+        let mut placement = WavPlacement::from_wave(wave, None, id, start)?;
+        placement.clip.recorded_take = Some(super::take_timing::RecordedTake::new(
+            id,
+            &placement.clip.asset,
+            self.rate,
+        ));
+        Ok(placement)
     }
 
     fn resample(self, input: &[u8], frames: u32, rate: u32) -> Result<Vec<u8>, String> {
