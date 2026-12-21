@@ -25,6 +25,7 @@ pub use grid::{GRID_MAX_PIVOTS, MergeFormat, MergeRecipientQuery, XLSX_IMPORT_MA
 pub use grid::{
     GRID_MAX_TABLE_HEADER_BYTES, GRID_MAX_TABLE_NAME_BYTES, GRID_MAX_TABLES, GRID_TABLE_STYLES,
 };
+pub(crate) mod format_painter;
 mod inline;
 pub(crate) mod pdf;
 mod photo_contact_sheet;

@@ -1214,6 +1214,12 @@ pub(super) fn help() -> Value {
         "apply":"POST the same make_pattern_unique change in a guarded edit batch",
         "cli_describe":"liris audio describe preview-make-pattern-unique"
     });
+    help["docs_format_painter"] = json!({
+        "read":"POST [PROJECT_PREFIX]/preview-edit with revision and a paint_text_format change without targets",
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and a paint_text_format change",
+        "apply":"POST [PROJECT_PREFIX]/apply with the reviewed revision and change",
+        "example":{"op":"paint_text_format","source":{"id":"p-1","start":0},"targets":[{"id":"p-2","start":0,"end":4}]}
+    });
     help["audio_roundtrip"] = json!({
         "measure":"POST /measure-roundtrip with application/octet-stream. Big-endian u32 lengths for options and reference, then UTF-8 JSON options, reference WAV, return WAV.",
         "read_only":true,
@@ -9208,6 +9214,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/docs-compare.js" => (
             include_bytes!("../studio/docs-compare.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/docs-format-painter.js" => (
+            include_bytes!("../studio/docs-format-painter.js"),
             "text/javascript; charset=utf-8",
         ),
         "/docs-report-structure.js" => (

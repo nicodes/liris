@@ -3659,6 +3659,15 @@ impl ProjectFile {
                 if expected_revision.is_none()
                     && changes
                         .iter()
+                        .any(|change| matches!(change, Change::PaintTextFormat(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Painting text formatting requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
                         .any(|change| matches!(change, Change::EditReportStructure { .. }))
                 {
                     return Err(ProjectError::InvalidEdit(

@@ -209,6 +209,7 @@ impl Document {
             Change::RepeatAudioClip(edit) => return self.preview_repeat_audio_clip(edit),
             Change::PunchAudioRange(edit) => return self.preview_punch_audio_range(edit),
             Change::PrintAudioTrack(edit) => return self.preview_audio_track_print(edit),
+            Change::PaintTextFormat(edit) => return self.preview_text_format(edit),
             Change::WriteMixRange(edit) => return self.preview_mix_range(edit),
             Change::ThinMixAutomation(edit) => return self.preview_mix_thinning(edit),
             Change::TransferMixAutomation(edit) => return self.preview_mix_transfer(edit),

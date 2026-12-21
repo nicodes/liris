@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 524a54f165ca4a2417fd927a44a6e97ebe59f89f3b2ee48e8b1a45acbb59d7a6 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 86e4997bb040f7eabd645948c1153d4f81473019d6e9bdd6496fda4c0e8dad1c -->
 
 # Liris
 
@@ -6963,6 +6963,19 @@ liris docs undo survey.json --if-revision 5
 `--offset` counts Unicode scalar values before the marker. Here the first marker follows the period after “marsh”. Moving the text moves the marker. If you replace text across a marker, move or remove the note first. To revise a note, reuse its ID. Omit the number in the note body. Liris numbers footnotes with decimal digits at the foot of the page and endnotes with lowercase Roman numerals after the report body.
 
 DOCX supports plain note paragraphs with standard markers. Custom marks, styled note bodies, alternate numbering and ODT export with notes are unsupported. A footnote and its reference line must fit on the same page for print. If the preview reports that they are too tall, shorten the note, enlarge the page or make it an endnote.
+
+### Paint character formatting across paragraphs
+
+In **Docs**, place the caret or select text in a saved paragraph, then choose **Pick formatting**. Select target text in the same or another saved paragraph and choose **Add paint range**. You can queue up to 32 disjoint ranges. Choose **Review formatting** to see the old and new marks, then **Apply formatting**. One Undo restores all selected ranges.
+
+```sh
+liris docs pick-text-format report.json '{"id":"p-1","start":0,"end":5}' --if-revision 4
+edit='{"source":{"id":"p-1","start":0},"targets":[{"id":"p-2","start":1,"end":4}]}'
+liris docs preview-format-painter report.json "$edit" --if-revision 4
+liris docs paint-text-format report.json "$edit" --if-revision 4
+```
+
+The painter takes direct bold, italic, underline and strikethrough from the first selected Unicode scalar. A plain source clears the corresponding direct marks in the targets. Explicit off values are preserved. Paragraph styles, text, fonts, colors, review anchors and note markers stay in place. Offsets count Unicode scalars, with an exclusive end. Save drafts and resolve pending paragraph reviews before copying or painting them.
 
 ### Organize report heading subtrees
 

@@ -1625,6 +1625,7 @@ enum Change {
         #[serde(default, deserialize_with = "present")]
         runs: Option<Vec<Run>>,
     },
+    PaintTextFormat(docs::format_painter::PaintTextFormat),
     FormatText {
         id: String,
         start: usize,
@@ -2418,6 +2419,7 @@ impl Change {
             | Self::ClearListValidation { .. }
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
+            | Self::PaintTextFormat(_)
             | Self::FormatText { .. }
             | Self::ProposeParagraph(_)
             | Self::DecideReview(_)
@@ -3808,6 +3810,7 @@ impl Document {
                 style,
                 runs,
             } => self.set_paragraph(&id, text, style, runs)?,
+            Change::PaintTextFormat(edit) => self.paint_text_format(&edit)?,
             Change::FormatText {
                 id,
                 start,

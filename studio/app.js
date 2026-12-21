@@ -1439,6 +1439,31 @@ function mount() {
   $('#docs-stage').addEventListener('compositionstart', () => { docsComposing = true })
   $('#docs-stage').addEventListener('compositionend', () => { docsComposing = false; syncDocsFormat() })
   document.addEventListener('selectionchange', () => { if (mode === 'docs') syncDocsFormat() })
+  DocsFormatPainter.mount({
+    revision:()=>doc?.revision,
+    scope:()=>projectPrefix,
+    ready:()=>mode==='docs' && !docsWorking && !docsComposing && !busy,
+    selection:()=>{
+      const editor=$('#docs-text')
+      if (!editor || editor.hidden) return null
+      const {value,selectionStart,selectionEnd}=editor
+      const splitsScalar=at=>{
+        const high=value.charCodeAt(at-1), low=value.charCodeAt(at)
+        return high>=0xd800 && high<=0xdbff && low>=0xdc00 && low<=0xdfff
+      }
+      if (splitsScalar(selectionStart) || splitsScalar(selectionEnd)) return null
+      let start=[...value.slice(0,selectionStart)].length
+      const end=[...value.slice(0,selectionEnd)].length
+      if (start===end && selectionStart===value.length) start--
+      return {id:paragraphId,start,end,collapsed:selectionStart===selectionEnd}
+    },
+    editable:id=>Boolean(paragraphs().some(paragraph=>paragraph.id===id) &&
+      !docsDrafts.has(id) && !pendingParagraph(id)),
+    preview:(change,revision)=>request(projectPrefix+'/preview-edit',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,change}),
+    }),
+    apply,
+  })
   $('#docs-format').addEventListener('mousedown', event => {
     if (event.target.closest('[data-action^="docs-format:"]')) event.preventDefault()
   })
@@ -25466,6 +25491,7 @@ function syncDocsFormat() {
   const runs = draft?.runs ?? paragraphRuns(item), style = draft?.style ?? item?.style ?? 'normal'
   const tools = $('#docs-format')
   tools.hidden = !editor
+  DocsFormatPainter.sync()
   $('#docs-format-hint').textContent = docsPreview ? 'Styled preview' : !range ? 'Select text to format' : ''
   $('#docs-preview').textContent = docsPreview ? 'Edit text' : 'Preview'
   $('#docs-preview').setAttribute('aria-pressed', String(docsPreview))
@@ -32077,10 +32103,12 @@ function docsStage() {
       ${docsMarks.map((mark, index) => `<button type="button" data-action="docs-format:${mark}" aria-label="${docsMarkLabels[mark]}"
         title="${docsMarkLabels[mark]} · ${['Ctrl/⌘+B', 'Ctrl/⌘+I', 'Ctrl/⌘+U', 'Alt+Shift+5'][index]}" aria-pressed="false"><span class="doc-${mark}">${['B', 'I', 'U', 'S'][index]}</span></button>`).join('')}
       <button type="button" data-action="docs-format:clear" aria-label="Clear inline formatting" title="Clear inline formatting">Clear</button>
+      ${DocsFormatPainter.controls()}
       <span class="spacer"></span>
       <small id="docs-format-hint" class="muted"></small>
       <button type="button" id="docs-preview" data-action="docs-preview" aria-pressed="false">Preview</button>
     </div>
+    ${DocsFormatPainter.dialog()}
     <p id="docs-message" role="alert" hidden></p>
     <aside id="docs-conflict" hidden aria-label="Revision conflict">
       <strong>Project changed since this draft began</strong>

@@ -5,11 +5,15 @@ use crate::present;
 pub(super) const MAX_PARAGRAPH_RUNS: usize = 2048;
 pub(super) const MAX_DOCS_RUNS: usize = 16384;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct Marks {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) underline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) strike: Option<bool>,
 }
 

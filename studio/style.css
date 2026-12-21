@@ -6267,3 +6267,8 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #video-paste-attributes-frames img {
   width: 100%;
 }
+#docs-painter-status{flex:1 0 100%;min-width:0;overflow-wrap:anywhere;font-size:12px}
+#docs-painter-dialog{width:min(34rem,calc(100vw - 1.25rem));max-height:calc(100dvh - 1.25rem);overflow:auto}
+#docs-painter-dialog :is(p,li){overflow-wrap:anywhere}
+#docs-painter-targets{padding-inline-start:1.3rem}
+#docs-painter-targets li{margin-block:.45rem}

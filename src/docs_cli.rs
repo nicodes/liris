@@ -18,6 +18,7 @@ pub(crate) mod distinct;
 pub(crate) mod fill;
 pub(crate) mod filter;
 pub(crate) mod find;
+pub(crate) mod format_painter;
 pub(crate) mod freeze;
 pub(crate) mod merge_recipients;
 pub(crate) mod pivot;
@@ -83,6 +84,9 @@ pub(super) const VERBS: &[&str] = &[
     "import-index-docx",
     "export-index-docx",
     "read-report-structure",
+    "pick-text-format",
+    "preview-format-painter",
+    "paint-text-format",
     "preview-report-structure",
     "apply-report-structure",
     "preview-report-sources",
