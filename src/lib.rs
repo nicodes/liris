@@ -37,7 +37,7 @@ pub use artwork_guides::{
 mod audio;
 pub use audio::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
 pub use audio::{
-    audition_sample, consolidate, plugin_bounce, roundtrip, strip_silence, waveform_sync,
+    audition_sample, consolidate, plugin_bounce, punch, roundtrip, strip_silence, waveform_sync,
 };
 mod boolean;
 mod bounded_output;
@@ -1493,6 +1493,7 @@ enum Change {
     ApplyWaveformSync(audio::waveform_sync::SyncEdit),
     HealAudioClip(audio::heal::HealAudioClip),
     RepeatAudioClip(audio::repeat::RepeatAudioClip),
+    PunchAudioRange(audio::punch::PunchAudioRange),
     PrintAudioTrack(audio::mixer::print::PrintAudioTrack),
     WriteMixRange(audio::mixer::write::WriteMixRange),
     ThinMixAutomation(audio::mixer::thin::ThinMixAutomation),
@@ -2338,6 +2339,7 @@ impl Change {
             | Self::ApplyWaveformSync(_)
             | Self::HealAudioClip(_)
             | Self::RepeatAudioClip(_)
+            | Self::PunchAudioRange(_)
             | Self::PrintAudioTrack(_)
             | Self::WriteMixRange(_)
             | Self::ThinMixAutomation(_)
@@ -2794,6 +2796,7 @@ impl Document {
                         | Change::ApplyWaveformSync(_)
                         | Change::HealAudioClip(_)
                         | Change::RepeatAudioClip(_)
+                        | Change::PunchAudioRange(_)
                         | Change::RemoveClip { .. }
                         | Change::SetTimeline { .. }
                         | Change::AddTitle(_)
@@ -3681,6 +3684,7 @@ impl Document {
             Change::ApplyWaveformSync(edit) => self.apply_waveform_sync(&edit)?,
             Change::HealAudioClip(edit) => self.heal_audio_clip(edit)?,
             Change::RepeatAudioClip(edit) => self.repeat_audio_clip(edit)?,
+            Change::PunchAudioRange(edit) => self.punch_audio_range(&edit)?,
             Change::PrintAudioTrack(edit) => self.print_audio_track(edit)?,
             Change::WriteMixRange(edit) => self.write_mix_range(edit)?,
             Change::ThinMixAutomation(edit) => self.thin_mix_automation(edit)?,

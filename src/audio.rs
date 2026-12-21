@@ -27,6 +27,7 @@ pub(crate) mod episode_bed;
 pub(crate) mod fade;
 mod fir;
 mod flac;
+pub mod punch;
 pub use flac::FLAC_IMPORT_MAX_BYTES;
 mod lanes;
 pub(crate) mod mixer;

@@ -1527,6 +1527,16 @@ function mount() {
   setupAudioMixer()
   setupAudioConsolidate()
   setupAudioRepeat()
+  AudioPunch.mount({
+    scope:()=>mode==='audio' && audioView==='clips' && !doc?.timeline
+      ? {prefix:projectPrefix,revision:doc.revision,target:currentAudioClip()?.id} : null,
+    clips:audioClips,label:clip=>`${audioName(clip)} [${clip.id}]`,
+    draft:id=>Boolean(audioClips().find(clip=>clip.id===id && clipHasDraft(clip))),
+    reload:reloadState,apply,
+    preview:(change,revision,signal)=>request(projectPrefix+'/preview-edit',{
+      method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,change}),
+    }),
+  })
   setupAudioHeal()
   setupAudioClipGain()
   setupAudioWaveformSync()
@@ -19032,7 +19042,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioHealDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${AudioRoundtrip.markup()}${beatNoteToolDialog()}${beatUniquePatternDialog()}${beatSplitPatternDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${AudioPunch.markup()}${audioHealDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${AudioRoundtrip.markup()}${beatNoteToolDialog()}${beatUniquePatternDialog()}${beatSplitPatternDialog()}`
 }
 
 function audioConsolidateDialog() {
@@ -19780,6 +19790,8 @@ function audioInspector() {
         .replace('<button ',clip.track_locked?'<button disabled ':'<button ')}</div>
     <p class="muted">${audioRate().toLocaleString()} Hz · ${clip.channels === 1 ? 'Mono' : 'Stereo'} · ${wavDepthLabels[clip.bit_depth ?? '16']}</p>
     <div class="audio-clip-actions">
+      ${!doc.timeline ? `<button type="button" data-action="audio-punch" aria-haspopup="dialog"
+        ${itemLocked(clip) || clip.linked_layer || audioClips().length<2 ? 'disabled' : ''}>Punch in…</button>` : ''}
       <button type="button" data-action="audio-waveform-sync" aria-haspopup="dialog"
         ${itemLocked(clip) || clip.linked_layer || audioClips().length < 2 ? 'disabled' : ''}>Synchronize waveform…</button>
       <button type="button" data-action="audio-mute" ${itemLocked(clip) ? 'disabled' : ''}>${clip.muted ? 'Unmute' : 'Mute'}</button>
@@ -20571,6 +20583,7 @@ async function audioAction(action, value, control) {
   else if (action === 'audio-consolidate') { if (!busy) openAudioConsolidate() }
   else if (action === 'audio-roundtrip') AudioRoundtrip.open(control)
   else if (action === 'audio-waveform-sync') { if (!busy) openAudioWaveformSync() }
+  else if (action === 'audio-punch') { if (!busy) AudioPunch.open(control) }
   else if (action === 'audio-repeat') { if (!busy) openAudioRepeat() }
   else if (action === 'audio-heal') { if (!busy) openAudioHeal() }
   else if (action === 'audio-print-gain') openAudioClipGain(clip)
@@ -37379,6 +37392,7 @@ function acceptState(snapshot) {
   update(snapshot.next)
   stateTag = snapshot.tag
   audioRecorder?.syncMonitor()
+  AudioPunch.sync()
   openPluginBounce?.checkSource()
 }
 

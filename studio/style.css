@@ -6065,3 +6065,9 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #video-paste-keys-fields :is(select,input[type=number]){width:100%;min-width:0}
 #video-paste-keys-options,#video-paste-keys-result{max-height:30vh;overflow:auto}
 #video-paste-keys-options label,.paste-allow-replace{display:flex;gap:.45rem;align-items:center;padding:.25rem}
+
+#audio-punch-dialog{width:min(36rem,calc(100vw - 1.25rem));max-height:calc(100dvh - 1.25rem);overflow:auto;overflow-wrap:anywhere}
+#audio-punch-dialog :is(form,fieldset,label){min-width:0}
+#audio-punch-fields{display:grid;gap:.45rem;margin:.6rem 0}
+#audio-punch-fields label{display:grid;gap:.2rem}
+#audio-punch-dialog :is(select,input,audio){max-width:100%;min-width:0}

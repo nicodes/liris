@@ -16,6 +16,7 @@ pub(crate) use offline_clap::linux::{
     VST3_WORKER_ARGUMENT, WORKER_ARGUMENT as CLAP_WORKER_ARGUMENT, worker as run_plugin_worker,
 };
 pub(crate) mod heal;
+pub(crate) mod punch;
 pub(crate) mod range_audition;
 pub(crate) mod recording;
 pub(crate) mod repeat;
@@ -92,6 +93,8 @@ pub(super) const VERBS: &[&str] = &[
     "split-clip",
     "preview-heal-clip",
     "heal-clip",
+    "preview-punch-range",
+    "punch-range",
     "preview-repeat-clip",
     "repeat-clip",
     "fade-clip",

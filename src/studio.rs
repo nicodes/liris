@@ -8,6 +8,7 @@ mod draw_animation;
 mod episode_download;
 mod extensions;
 mod project_handoff;
+mod punch;
 mod revisions;
 mod roundtrip;
 mod vector_pdf;
@@ -1172,6 +1173,12 @@ pub(super) fn help() -> Value {
         "preview":"GET [PROJECT_PREFIX]/preview-waveform-sync?revision=N&target=ID&reference=ID&from=SAMPLE&to=SAMPLE&length=SAMPLES[&anchor=SAMPLE]",
         "apply":"POST the guarded edit batch with op apply_waveform_sync, request object and reviewed start as at",
         "cli_describe":"liris audio describe preview-waveform-sync"
+    });
+    help["audio_punch"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and punch_audio_range change",
+        "audition":"GET [PROJECT_PREFIX]/punch-audition.wav?revision=N&target=ID&take=ID&start=SAMPLE&end=SAMPLE&take_from=SAMPLE&output=after-beginning",
+        "apply":"POST the guarded, standalone punch_audio_range edit",
+        "cli_describe":"liris audio describe preview-punch-range"
     });
     help["audio_consolidation"] = json!({
         "preview":"GET [PROJECT_PREFIX]/preview-consolidate-clips?revision=N&track=ID&id=NEW_ID&start=FIRST&end=EXCLUSIVE_END[&allow_float32_rounding=true]",
@@ -8539,6 +8546,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sample-browser.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/audio-punch.js" => (
+            include_bytes!("../studio/audio-punch.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/audio-roundtrip.js" => (
             include_bytes!("../studio/audio-roundtrip.js"),
             "text/javascript; charset=utf-8",
@@ -10729,6 +10740,23 @@ where
                 let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
                 return blocking(move || {
                     studio.export_beat(project.as_deref(), format, query, slot, &cancelled)
+                })
+                .await;
+            }
+            if endpoint == "punch-audition.wav" {
+                let audition = punch::Request::parse(parts.uri.query())?;
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.wav_bounces)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable(
+                            "Studio is rendering another audio export. Try again.",
+                        )
+                    })?;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || {
+                    audition.run(&studio, project.as_deref(), slot, &cancelled)
                 })
                 .await;
             }

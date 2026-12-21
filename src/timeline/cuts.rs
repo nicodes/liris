@@ -189,6 +189,7 @@ impl Document {
             }
             Change::HealAudioClip(edit) => return self.preview_heal_audio_clip(edit),
             Change::RepeatAudioClip(edit) => return self.preview_repeat_audio_clip(edit),
+            Change::PunchAudioRange(edit) => return self.preview_punch_audio_range(edit),
             Change::PrintAudioTrack(edit) => return self.preview_audio_track_print(edit),
             Change::WriteMixRange(edit) => return self.preview_mix_range(edit),
             Change::ThinMixAutomation(edit) => return self.preview_mix_thinning(edit),

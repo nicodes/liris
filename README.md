@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ad09dadcce3987eb6f159b850448bef9e0e702bb3314273c351cfbd2d6063fa0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 408505b1d5e8308d679046d032a49ec36caa4f43a20e143ba283f2c530f3a7a4 -->
 
 # Liris
 
@@ -4057,6 +4057,20 @@ liris audio heal-clip edit.json lead tail --if-revision 4
 ```
 
 Both halves need to touch in timeline samples and in the same embedded source, with matching gain, mute and editorial properties. Compatible fades at the outer ends and the shared saved track's mixer processing stay intact. An unmixed standalone session with only the two clips can use its automatic layout. Locks, picture links, inner fades, retained fade fragments and unsupported source provenance require keeping the cut.
+
+### Replace a recorded passage with another take
+
+In **Audio → Clips**, select the recording you want to edit and choose **Punch in…**. Choose a second clip as the alternate take. Set the inclusive first timeline sample, exclusive end and the starting sample measured from the alternate clip’s trimmed start. Review the pieces and choose either boundary to prepare the original or proposed audio for playback. Apply the reviewed punch as one Undo step.
+
+```text
+liris audio preview-punch-range session.json voice alternate --from 2400 --to 6800 --take-from 120 --if-revision 7
+liris audio preview-punch-range session.json voice alternate --from 2400 --to 6800 --take-from 120 --if-revision 7 --output after-beginning > proposed.wav
+liris audio punch-range session.json voice alternate --from 2400 --to 6800 --take-from 120 --if-revision 7
+```
+
+The edit uses existing WAV samples and preserves the alternate clip. The replacement inherits the destination clip’s constant gain and track. At least one part of the original clip must remain. The result has hard edit boundaries. Each audition is capped at eight seconds. Use the ending audition to review the far seam of a longer replacement.
+
+Choose ordinary standalone WAV clips with matching sample rates and channel counts. The command refuses locked, linked or provenance-bearing clips, fades, audible overlaps on the destination track, an audible alternate crossing the replacement area, and mixers with automation or effects. Move the alternate out of the passage or mute it if needed. Source length, timeline duration and supported mixer settings retain their values.
 
 ### Consolidate a range of clips on one track
 

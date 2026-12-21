@@ -350,6 +350,36 @@ impl Mixer {
         }
     }
 
+    pub(super) fn require_punch_mix(&self) -> Result<(), String> {
+        if self
+            .audio
+            .values()
+            .chain(self.beats.values())
+            .chain(self.buses.values().map(|bus| &bus.mix))
+            .chain([&self.master])
+            .any(|channel| {
+                !channel.gain_keys.is_empty()
+                    || !channel.pan_keys.is_empty()
+                    || !channel.gain_holds.is_empty()
+                    || !channel.pan_holds.is_empty()
+                    || channel.low_pass_hz != 0
+                    || channel.echo.is_some()
+                    || channel.output.is_some()
+                    || !channel.sends.is_empty()
+                    || !channel.inserts.is_empty()
+                    || channel.sidechain.is_some()
+            })
+        {
+            return Err("Punch range requires a static mixer without automation, inserts, sends, buses in use or sidechains".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn punch_route_audible(&self, id: &str) -> bool {
+        let channel = self.channel(Address::Audio(id));
+        !channel.mute && (!self.any_solo() || channel.solo)
+    }
+
     fn any_solo(&self) -> bool {
         self.audio
             .values()
