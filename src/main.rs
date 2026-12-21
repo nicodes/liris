@@ -603,6 +603,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| video::paste_keys::describe(verb))
             .or_else(|| video::paste_attributes::describe(verb))
             .or_else(|| video::clip_grade::describe(verb))
+            .or_else(|| video::scopes::describe(verb))
             .or_else(|| video::caption_gestures::describe(verb))
             .or_else(|| video::source_frames::describe(verb))
             .or_else(|| video::through_edits::describe(verb))
@@ -6345,6 +6346,9 @@ fn run() -> Result<Option<Value>> {
             return Err("Provide a project path".into());
         };
         return video::gaps::run(&ProjectFile::new(path), verb, args);
+    }
+    if workspace == Workspace::Video && input[0] == "read-scopes" {
+        return video::scopes::run(&input[1..]);
     }
     if workspace == Workspace::Video && video::clip_grade::VERBS.contains(&input[0].as_str()) {
         return video::clip_grade::run(&input[0], &input[1..]);

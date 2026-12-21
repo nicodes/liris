@@ -986,6 +986,10 @@ pub(super) fn help() -> Value {
         "reuse":"POST [PROJECT_PREFIX]/preview-paste-attributes with revision and spec containing preset, targets and groups:[grade]",
         "cli_describe":"liris video describe export-clip-grade"
     });
+    help["video_scopes"] = json!({
+        "read":"GET [PROJECT_PREFIX]/video-scopes?revision=N&frame=N[&board=ID&columns=64&alpha=visible]",
+        "cli_describe":"liris video describe read-scopes"
+    });
     help["video_clip_grade"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-clip-grade",
         "apply":"POST [PROJECT_PREFIX]/apply",
@@ -9226,6 +9230,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-gaps.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-scopes.js" => (
+            include_bytes!("../studio/video-scopes.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-clip-grade.js" => (
             include_bytes!("../studio/video-clip-grade.js"),
             "text/javascript; charset=utf-8",
@@ -11287,6 +11295,56 @@ where
                 let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
                 return blocking(move || {
                     studio.bounce_audio(project.as_deref(), bounce, slot, &cancelled)
+                })
+                .await;
+            }
+            if endpoint == "video-scopes" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Video scopes")?;
+                let frame = fields
+                    .remove("frame")
+                    .ok_or_else(|| ApiError::invalid("Supply a video scopes frame"))?;
+                let frame = crate::video::frame_number(&frame).map_err(ApiError::invalid)?;
+                let board = fields.remove("board");
+                let columns = fields
+                    .remove("columns")
+                    .as_deref()
+                    .unwrap_or("64")
+                    .parse::<usize>()
+                    .map_err(|_| ApiError::invalid("Invalid waveform columns"))?;
+                let coverage = crate::video::scopes::alpha(
+                    fields.remove("alpha").as_deref().unwrap_or("visible"),
+                )
+                .map_err(ApiError::invalid)?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected video scopes option"));
+                }
+                let project = project.map(str::to_owned);
+                let slot = timeout(IO_TIMEOUT, Arc::clone(&studio.png_exports).acquire_owned())
+                    .await
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another frame. Try again.")
+                    })?
+                    .map_err(ApiError::unavailable)?;
+                return blocking(move || {
+                    let _slot = slot;
+                    let (_, path) = studio.map_project(project.as_deref())?;
+                    let saved = ProjectFile::new(path)
+                        .read()
+                        .map_err(ApiError::unavailable)?;
+                    if saved.revision != revision {
+                        return Err(ApiError::edit(ProjectError::Conflict {
+                            current_revision: saved.revision,
+                        }));
+                    }
+                    let scopes = saved
+                        .document
+                        .read_video_scopes(frame, board.as_deref(), columns, coverage)
+                        .map_err(render_error)?;
+                    Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":revision,"scopes":scopes}),
+                    ))
                 })
                 .await;
             }

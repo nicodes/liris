@@ -34,6 +34,7 @@ pub(crate) mod recording_slate;
 pub(crate) mod recordings;
 pub(crate) mod replace_picture;
 pub(crate) mod reverse_keys;
+pub(crate) mod scopes;
 pub(crate) mod sequence;
 pub(crate) mod source_frames;
 pub(crate) mod speech;
@@ -240,6 +241,7 @@ pub(super) const VERBS: &[&str] = &[
     "preview-paste-attributes",
     "paste-attributes",
     "read-clip-grade",
+    "read-scopes",
     "preview-clip-grade",
     "set-clip-grade",
     "export-clip-grade",

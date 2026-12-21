@@ -1538,6 +1538,7 @@ function mount() {
   setupVideoSpeed()
   VideoPasteAttributes.mount()
   VideoClipGrade.mount()
+  VideoScopesStudio.mount()
   VideoReplacePictureStudio.mount({
     scope:()=> mode==='video' && doc.timeline ? {prefix:projectPrefix,revision:doc.revision} : null,
     request,reload:reloadState,apply,
@@ -11409,7 +11410,7 @@ function videoTransport() {
     ${VideoThroughEdits.markup()}
     ${videoSpeedDialog()}
     ${VideoFrameHoldStudio.markup()}
-    ${VideoReplacePictureStudio.markup()}${VideoPasteAttributes.markup()}${VideoClipGrade.markup()}
+    ${VideoReplacePictureStudio.markup()}${VideoPasteAttributes.markup()}${VideoClipGrade.markup()}${VideoScopesStudio.markup()}
     <div id="video-span-row" hidden>
       <button type="button" id="video-span-shortcut" data-action="video-span-controls" aria-label="Edit selected layer timing">
         ${icon('clock-3')}Layer timing <strong id="video-span-details"></strong>
@@ -11420,6 +11421,7 @@ function videoTransport() {
     <div class="video-composition-tools">
       <button type="button" id="composition-open" aria-haspopup="dialog" hidden>Compositions</button>
       <button type="button" id="multicam-open" aria-haspopup="dialog" hidden>Multicam</button>
+      <button type="button" id="video-scopes-open" aria-haspopup="dialog" hidden>Video scopes…</button>
       <button type="button" id="video-clip-grade-open" aria-haspopup="dialog" hidden>Clip grade…</button>
       <button type="button" id="motion-scene-open" aria-haspopup="dialog" hidden>Motion effects</button>
       <button type="button" id="expression-open" aria-haspopup="dialog" hidden>Expressions and renders</button>
@@ -35973,6 +35975,7 @@ function panels() {
   EpisodeStudio.sync()
   MotionStudio.sync()
   VideoClipGrade.sync()
+  VideoScopesStudio.sync()
   DrawSceneCamera.sync()
   MotionMaskStack.sync()
   ExpressionStudio.sync()

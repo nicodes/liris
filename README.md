@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 174d4de41be4d59b0565b127d163c87d14bd59a0066ae3e9762e319bbb64bb29 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5b62075834659857bbbb7feb70dd8e9e4061ff67fba3b5d45bc275a23c42525c -->
 
 # Liris
 
@@ -7285,6 +7285,16 @@ liris docs read-aloud-script notes.json --if-revision 4 --include-citations
 ```
 
 The CLI returns JSON without playing audio. Paragraph range endpoints are inclusive stable IDs. Generated citations and the bibliography are optional. Literal body text remains readable. The script omits review drafts, PDF text, report tables, notes and generated page features. Studio does not select remote voices or start speech automatically.
+
+### Check Video color scopes
+
+Open **Video → Video scopes** to review the saved composited frame. Analyze a frame number or move one frame at a time. RGB histograms show exact code counts. The luma waveform maps Rec.709 luma from left to right across the picture. Download JSON for individual bins, alpha counts, means, percentile and endpoint measurements.
+
+```text
+liris video read-scopes edit.json --frame 12 --columns 64 --alpha visible --if-revision 7
+```
+
+Measurements describe full-range SDR code values from the native RGBA8 renderer. Visible counts straight RGB once for each nonzero-alpha pixel. Opaque examines only pixels with alpha 255. The reported alpha totals always cover the whole sample. The native sample is at most 1920 × 1080, with its actual dimensions and scale included. Zero and 255 measure output endpoints. The scopes analyze the saved composite without adding a matte or caption burn-in.
 
 ### Grade one timed picture clip
 

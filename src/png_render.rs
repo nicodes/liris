@@ -1,4 +1,5 @@
 mod blend;
+pub(crate) mod scopes;
 mod thin_rect;
 
 use std::cell::RefCell;

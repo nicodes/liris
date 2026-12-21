@@ -6325,3 +6325,33 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   box-sizing: border-box;
   max-width: 100%;
 }
+
+#video-scopes-dialog {
+  box-sizing: border-box;
+  width: min(52rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+}
+#video-scopes-form label {
+  display: inline-grid;
+  margin-inline-end: .6rem;
+  margin-block-end: .45rem;
+}
+#video-scopes-form input {
+  width: 8rem;
+}
+#video-scopes-plots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,17rem),1fr));
+  gap: .75rem;
+}
+#video-scopes-plots figure {
+  min-width: 0;
+  margin: 0;
+}
+#video-scopes-plots canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: .3rem;
+}
