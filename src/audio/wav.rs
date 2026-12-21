@@ -272,7 +272,7 @@ fn parse_format(chunk: &[u8], input: WavInput) -> Result<Format, String> {
     Ok(format)
 }
 
-fn parse(bytes: &[u8]) -> Result<(Format, &[u8], Option<Bwf>), String> {
+pub(super) fn parse(bytes: &[u8]) -> Result<(Format, &[u8], Option<Bwf>), String> {
     parse_input(bytes, WavInput::Project)
 }
 

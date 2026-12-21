@@ -109,6 +109,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Audio],
+        &["measure-roundtrip"],
+        "audio-roundtrip",
+        "Measure round-trip delay",
+    ),
+    StudioLink::new(
+        &[Audio],
         &["preview-waveform-sync", "apply-waveform-sync"],
         "audio-waveform-sync",
         "Synchronize waveform",

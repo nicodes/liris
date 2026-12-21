@@ -64,6 +64,7 @@ mod recording;
 pub use range_audition::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
 pub(crate) mod heal;
 pub(crate) mod repeat;
+pub mod roundtrip;
 mod wav;
 pub mod waveform_sync;
 pub use recording::{

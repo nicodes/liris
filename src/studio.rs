@@ -9,6 +9,7 @@ mod episode_download;
 mod extensions;
 mod project_handoff;
 mod revisions;
+mod roundtrip;
 mod vector_pdf;
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
 use crate::photo::{LayeredFormat, PHOTOSHOP_MEDIA, RasterInput};
@@ -1151,6 +1152,11 @@ pub(super) fn help() -> Value {
         "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and make_pattern_unique change",
         "apply":"POST the same make_pattern_unique change in a guarded edit batch",
         "cli_describe":"liris audio describe preview-make-pattern-unique"
+    });
+    help["audio_roundtrip"] = json!({
+        "measure":"POST /measure-roundtrip with application/octet-stream. Big-endian u32 lengths for options and reference, then UTF-8 JSON options, reference WAV, return WAV.",
+        "read_only":true,
+        "cli_describe":"liris audio describe measure-roundtrip"
     });
     help["audio_waveform_sync"] = json!({
         "preview":"GET [PROJECT_PREFIX]/preview-waveform-sync?revision=N&target=ID&reference=ID&from=SAMPLE&to=SAMPLE&length=SAMPLES[&anchor=SAMPLE]",
@@ -5065,6 +5071,7 @@ enum Post {
     RevisionJump(Option<String>),
     FlattenMulticam(Option<String>),
     AudioWindowLink(Option<String>, bool),
+    MeasureRoundtrip,
     NamedVersion(Option<String>),
     SelectionTransfer(Option<String>, SelectionTransfer),
     SimplifyPath(Option<String>, bool),
@@ -5254,6 +5261,14 @@ enum SketchWindowAction {
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         let (project, endpoint) = project_route(path);
+        if path == "/measure-roundtrip" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Round-trip options belong in the request body",
+                ));
+            }
+            return Ok(Self::MeasureRoundtrip);
+        }
         if matches!(endpoint, "preview-pdf-bates" | "export-pdf-bates") {
             if project.is_some() || query.is_some() {
                 return Err(ApiError::invalid("Bates sets take a global JSON request"));
@@ -8473,6 +8488,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/sample-browser.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/audio-roundtrip.js" => (
+            include_bytes!("../studio/audio-roundtrip.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/audio-mixer.js" => (
             include_bytes!("../studio/audio-mixer.js"),
             "text/javascript; charset=utf-8",
@@ -9426,6 +9445,11 @@ where
             midi_import::MIME,
             liris::MIDI_IMPORT_MAX_BYTES,
             "Choose a Standard MIDI file of at most 8 MiB",
+        ),
+        Post::MeasureRoundtrip => (
+            SMART_UPLOAD,
+            roundtrip::MAX_BODY_BYTES,
+            "Expected bounded round-trip WAV input",
         ),
         Post::RecordAudio(_, recording) => recording.media(),
         Post::ImportAudio(format) | Post::PlaceAudio(format, ..) => (

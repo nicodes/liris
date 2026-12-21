@@ -36,7 +36,9 @@ pub use artwork_guides::{
 };
 mod audio;
 pub use audio::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
-pub use audio::{audition_sample, consolidate, plugin_bounce, strip_silence, waveform_sync};
+pub use audio::{
+    audition_sample, consolidate, plugin_bounce, roundtrip, strip_silence, waveform_sync,
+};
 mod boolean;
 mod bounded_output;
 mod bounds;

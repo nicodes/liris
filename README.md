@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 67d816a142dc0e2b787f72241e763b219fb4cd3e8122ffcbe33707f94f0ab4bb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4484afc0cb9bf94d73b606a9ab87f1a73ac1087072426a18d9bbb0b15f91dde2 -->
 
 # Liris
 
@@ -3910,6 +3910,19 @@ liris audio stream-approved-effect --clap ./Gain.clap --effect org.example.gain 
 ```
 
 The worker keeps the effect active across two 1,024-frame blocks and a 256-frame final block in this example. Use the optional versioned automation document to supply native CLAP parameter values at absolute stream sample offsets. Keep the PCM only after a successful exit and the `complete` acknowledgment. This local agent protocol opens no audio device and makes no real-time or hardware latency guarantee.
+
+### Measure relative delay between WAVs
+
+Use two recordings made on the same clock. Their sample frame zero must represent the same instant. In **Audio → Measure delay**, select the reference and return WAVs, confirm that origin, and choose the channel in each file. The editor analyzes the selected sample data without playing or recording audio or editing the project.
+
+```text
+liris audio measure-roundtrip send.wav captured.wav --same-origin true --max-delay-ms 80
+liris audio measure-roundtrip send.wav captured.wav --same-origin true --return-channel 1 --max-delay-ms 40 --window-ms 64 --starts '[0,12000,24000]'
+```
+
+Use local mono or stereo PCM16, PCM24 or float32 WAVs at the same 44.1 or 48 kHz rate, up to 4 MiB each. Channel numbers start at zero. By default the tool compares three separated 125 ms windows with a nonnegative 100 ms delay search. Specify up to eight increasing sample-frame starts to compare other regions. Windows cannot overlap and each needs enough return samples to test the entire delay range.
+
+Each reliable window reports the delay, signed correlation and gain, polarity, and competing peak. Weak, silent and repeated signals leave the overall estimate unset. If reliable window delays differ, review their spread and first-to-last change. A single window does not measure drift. The result describes relative delay in this file pair. Any captured path, source timing or recording offsets contribute to it.
 
 ### Work with Broadcast Wave recordings
 

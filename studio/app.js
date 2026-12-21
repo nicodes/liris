@@ -1514,6 +1514,7 @@ function mount() {
   setupAudioHeal()
   setupAudioClipGain()
   setupAudioWaveformSync()
+  AudioRoundtrip.mount({request})
   setupBeats()
   setupMidiImport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))
@@ -5493,6 +5494,7 @@ const finderButtons = {
   'named-versions': ['#project-versions-open','#project-version-dialog'],
   'audio-samples': ['[data-action="audio-sample-browser"]','#sample-browser'],
   'audio-consolidate': ['[data-action="audio-consolidate"]','#audio-consolidate-dialog'],
+  'audio-roundtrip': ['[data-action="audio-roundtrip"]','#audio-roundtrip-dialog'],
   'audio-waveform-sync': ['[data-action="audio-waveform-sync"]','#audio-waveform-sync-dialog'],
   'audio-unique-pattern': ['[data-beats="placement-unique"]','#beats-unique-pattern'],
   'audio-pattern-split': ['[data-beats="placement-split-authored"]','#beats-split-pattern'],
@@ -18993,6 +18995,7 @@ function audioStage() {
       <button type="button" data-action="audio-consolidate" aria-haspopup="dialog">Consolidate clips…</button>
       <button type="button" data-action="audio-mixer" aria-haspopup="dialog">Mixer</button>
       <button type="button" data-action="audio-sample-browser" aria-haspopup="dialog">Samples…</button>
+      <button type="button" data-action="audio-roundtrip" aria-haspopup="dialog">Measure delay…</button>
     </div>
     <div id="beats-stage" hidden></div>
     <div id="audio-empty" class="audio-empty" hidden>
@@ -19010,7 +19013,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioHealDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${beatNoteToolDialog()}${beatUniquePatternDialog()}${beatSplitPatternDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioHealDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${AudioRoundtrip.markup()}${beatNoteToolDialog()}${beatUniquePatternDialog()}${beatSplitPatternDialog()}`
 }
 
 function audioConsolidateDialog() {
@@ -20547,6 +20550,7 @@ async function audioAction(action, value, control) {
   else if (action === 'audio-play') toggleAudio()
   else if (action === 'audio-record') { if (!busy) audioRecorder.show() }
   else if (action === 'audio-consolidate') { if (!busy) openAudioConsolidate() }
+  else if (action === 'audio-roundtrip') AudioRoundtrip.open(control)
   else if (action === 'audio-waveform-sync') { if (!busy) openAudioWaveformSync() }
   else if (action === 'audio-repeat') { if (!busy) openAudioRepeat() }
   else if (action === 'audio-heal') { if (!busy) openAudioHeal() }

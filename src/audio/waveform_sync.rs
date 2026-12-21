@@ -5,10 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{AUDIO_MAX_END, Document, Wave};
 
-const MIN_MATCH: f64 = 0.8;
-const MIN_MARGIN: f64 = 0.06;
+pub(super) const MIN_MATCH: f64 = 0.8;
+pub(super) const MIN_MARGIN: f64 = 0.06;
 const MIN_RMS: f64 = 0.0001;
-const SAMPLE_TIE: f64 = 0.000_000_01;
+pub(super) const SAMPLE_TIE: f64 = 0.000_000_01;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -217,7 +217,7 @@ fn mono(source: &Wave, offset: u32, frames: u32) -> Vec<f64> {
         .collect()
 }
 
-fn strongest(iter: impl Iterator<Item = (usize, f64)>) -> Option<(usize, f64)> {
+pub(super) fn strongest(iter: impl Iterator<Item = (usize, f64)>) -> Option<(usize, f64)> {
     // A scan with strict greater-than keeps the earliest exact tie.
     iter.filter(|(_, score)| score.is_finite())
         .fold(None, |best, entry| {
@@ -229,14 +229,17 @@ fn strongest(iter: impl Iterator<Item = (usize, f64)>) -> Option<(usize, f64)> {
         })
 }
 
-fn center(samples: &mut [f64]) {
+pub(super) fn center(samples: &mut [f64]) {
     let mean = samples.iter().sum::<f64>() / samples.len() as f64;
     for sample in samples {
         *sample -= mean;
     }
 }
 
-fn normalized_scores(mut needle: Vec<f64>, mut haystack: Vec<f64>) -> Result<Vec<f64>, String> {
+pub(super) fn normalized_scores(
+    mut needle: Vec<f64>,
+    mut haystack: Vec<f64>,
+) -> Result<Vec<f64>, String> {
     center(&mut needle);
     center(&mut haystack);
     let n = needle.len();
