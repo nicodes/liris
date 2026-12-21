@@ -1,5 +1,6 @@
 pub(super) mod adjustment;
 pub(crate) mod animation_exchange;
+pub(crate) mod caption_gestures;
 pub(crate) mod captions;
 pub(crate) mod clip_labels;
 pub(crate) mod compositions;
@@ -243,6 +244,8 @@ pub(super) const VERBS: &[&str] = &[
     "set-caption-track",
     "remove-caption-track",
     "add-caption",
+    "preview-caption-gesture",
+    "apply-caption-gesture",
     "set-caption",
     "split-caption",
     "merge-caption-with-next",

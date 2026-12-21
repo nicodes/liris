@@ -76,6 +76,7 @@ function videoCaptionControls() {
           </details>
           <p id="video-caption-unsaved-note" class="caption-operation-note" hidden>Save the cue changes before merging or duplicating.</p>
         </div>
+        ${VideoCaptionGestures.markup()}
         <form id="video-caption-cue-form">
           <div class="caption-fields">
             <label>Start frame<input name="start" type="number" min="0" step="1" required></label>
@@ -267,6 +268,7 @@ function createVideoCaptions(hooks) {
       : gap>0 ? `The merged cue also covers ${gap} empty frames.` : ''
     node('copy-note').hidden = available || !current
     node('copy-note').textContent = 'There is no free interval long enough for this cue.'
+    gestures.sync()
   }
 
   function paintCue() {
@@ -306,10 +308,14 @@ function createVideoCaptions(hooks) {
     markFields(trackForm,{name:creatingTrack?'':track?.name||'',language:creatingTrack?'und':track?.language||'und',
       enabled:creatingTrack||Boolean(track?.enabled),locked:creatingTrack?false:Boolean(track?.locked),
       ...style,font:style.font||'',size:style.size*100,margin:style.margin*100})
-    cueSelect.replaceChildren(new Option('New cue at playhead',''),...(track?.cues||[]).map(cue=>new Option(`${cue.start}–${cue.end}  ${cue.text.split('\n')[0]}`,cue.id)))
-    paintCue()
+    paintCueChoices()
     panelKey=''
     sync()
+  }
+
+  function paintCueChoices() {
+    cueSelect.replaceChildren(new Option('New cue at playhead',''),...(chosen()?.cues||[]).map(cue=>new Option(`${cue.start}–${cue.end}  ${cue.text.split('\n')[0]}`,cue.id)))
+    paintCue()
   }
 
   function open(track, id='') {
@@ -319,18 +325,20 @@ function createVideoCaptions(hooks) {
     creatingTrack=!tracks().length
     importForm.hidden=true
     node('copy-details').open=false
+    document.getElementById('caption-gesture-panel').open=false
+    gestures.reset()
     dialog.showModal()
     report('')
     paint()
   }
 
-  async function commit(changes, before, onSaved, saveStatus=report) {
+  async function mutate(run, before, onSaved, saveStatus=report) {
     if (busy || before!==hooks.state().revision) {syncForms();return}
     busy=true
     syncForms()
     try {
       let error
-      const saved=await hooks.apply(changes,before,message=>{error=message})
+      const saved=await run(before,message=>{error=message})
       if (saved) {
         onSaved()
         saveStatus('Saved.')
@@ -342,6 +350,29 @@ function createVideoCaptions(hooks) {
       sync()
     }
   }
+
+  const commit=(changes,before,onSaved,saveStatus=report)=>mutate(
+    (revision,error)=>hooks.apply(changes,revision,error),before,onSaved,saveStatus)
+  const timingSaved=onSaved=>{
+    revision=hooks.state().revision
+    paintCueChoices()
+    onSaved(revision)
+  }
+  const gestures=VideoCaptionGestures.mount({
+    context:()=>{
+      const current=cue()
+      return {open:dialog.open, project:hooks.project(), revision, latest:hooks.state()?.revision,
+        track:chosen(), cue:cueId, busy,
+        dirty:current ? cueForm.elements.start.valueAsNumber!==current.start ||
+          cueForm.elements.end.valueAsNumber!==current.end || cueForm.elements.text.value!==current.text :
+          Boolean(cueForm.elements.text.value)}
+    },
+    preview:hooks.previewTiming,
+    refresh:hooks.refreshTiming,
+    apply:(change,revision,onSaved,error)=>commit([change],revision,()=>timingSaved(onSaved),error),
+    undo:(revision,onSaved,error)=>mutate(hooks.undoTiming,revision,()=>timingSaved(onSaved),error),
+  })
+  dialog.addEventListener('close',()=>gestures.reset())
 
   node('open').addEventListener('click',()=>open())
   node('close').addEventListener('click',()=>dialog.close())

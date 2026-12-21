@@ -47126,3 +47126,164 @@ fn video_source_frames_use_saved_ordinals_with_trim_reverse_and_distinct_manifes
     assert_eq!(read[0]["ranges"], json!([[2, 4], [5, 6]]));
     assert_eq!(read[1]["ranges"], json!([[10, 13]]));
 }
+
+#[test]
+fn video_caption_gestures_clamp_shared_delta_without_writing_no_op() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("video", args);
+    let revision = || video(&["inspect", PROJECT])["revision"].to_string();
+    let payload = |verb: &str, cues: &str, action: &str, frames: &str| {
+        video(&[
+            verb,
+            PROJECT,
+            "en",
+            "--cues",
+            cues,
+            "--action",
+            action,
+            "--frames",
+            frames,
+            "--if-revision",
+            &revision(),
+        ])
+    };
+    let raw = || fs::read(workspace.0.join(PROJECT)).unwrap();
+    video(&["new", PROJECT, "--width", "96", "--height", "64"]);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "100"]);
+    video(&["add-caption-track", PROJECT, "en", "--name", "Dialogue"]);
+    video(&["add-caption-track", PROJECT, "fr", "--name", "Translation"]);
+    for (id, start, end, text) in [
+        ("a", "3", "13", "Above the salt line."),
+        ("b", "20", "37", "Wind at the pier.\nNotes from the watch."),
+        ("c", "48", "69", "Tie the final knot."),
+    ] {
+        video(&[
+            "add-caption",
+            PROJECT,
+            "en",
+            id,
+            "--start",
+            start,
+            "--end",
+            end,
+            "--text",
+            text,
+        ]);
+    }
+    video(&[
+        "add-caption",
+        PROJECT,
+        "fr",
+        "b",
+        "--start",
+        "1",
+        "--end",
+        "25",
+        "--text",
+        "Au port.",
+    ]);
+    let saved = raw();
+    let old = revision();
+    let original = video(&["read-captions", PROJECT])["tracks"].clone();
+    for verb in ["preview-caption-gesture", "apply-caption-gesture"] {
+        assert_eq!(video(&["describe", verb])["requires_revision"], true);
+        reject(&[
+            verb, PROJECT, "en", "--cues", "a", "--action", "move", "--frames", "1",
+        ]);
+    }
+    let preview = payload("preview-caption-gesture", "b,a", "move", "20");
+    assert_eq!(preview["plan"]["requested_frames"], 20);
+    assert_eq!(preview["plan"]["applied_frames"], 11);
+    assert_eq!(preview["plan"]["minimum_frames"], -3);
+    assert_eq!(preview["plan"]["maximum_frames"], 11);
+    assert_eq!(
+        preview["plan"]["cues"],
+        json!([
+            {"id":"a","before":[3,13],"after":[14,24]},
+            {"id":"b","before":[20,37],"after":[31,48]}
+        ])
+    );
+    assert_eq!(raw(), saved);
+    let applied = payload("apply-caption-gesture", "b,a", "move", "20");
+    assert_eq!(applied["plan"], preview["plan"]);
+    assert_eq!(applied["changed"], true);
+    assert_eq!(video(&["read-captions", PROJECT])["tracks"][1], original[1]);
+    let changed = raw();
+    let version = revision();
+    for verb in ["preview-caption-gesture", "apply-caption-gesture"] {
+        reject(&[
+            verb,
+            PROJECT,
+            "en",
+            "--cues",
+            "a",
+            "--action",
+            "move",
+            "--frames",
+            "1",
+            "--if-revision",
+            &old,
+        ]);
+        reject(&[
+            verb,
+            PROJECT,
+            "en",
+            "--cues",
+            "a,a",
+            "--action",
+            "move",
+            "--frames",
+            "1",
+            "--if-revision",
+            &version,
+        ]);
+        reject(&[
+            verb,
+            PROJECT,
+            "en",
+            "--cues",
+            "z",
+            "--action",
+            "move",
+            "--frames",
+            "1",
+            "--if-revision",
+            &version,
+        ]);
+    }
+    let no_op = payload("apply-caption-gesture", "b,a", "move", "2147483647");
+    assert_eq!(no_op["revision"].to_string(), version);
+    assert_eq!(no_op["changed"], false);
+    assert_eq!(no_op["plan"]["applied_frames"], 0);
+    assert_eq!(raw(), changed);
+    video(&["undo", PROJECT]);
+    assert_eq!(video(&["read-captions", PROJECT])["tracks"], original);
+    reject(&["set-caption", PROJECT, "en", "b", "--start", "12"]);
+    let left = payload("preview-caption-gesture", "b", "trim-start", "-2147483648");
+    assert_eq!(left["plan"]["cues"][0]["after"], json!([13, 37]));
+    let right = payload("preview-caption-gesture", "c", "trim-end", "2147483647");
+    assert_eq!(right["plan"]["cues"][0]["after"], json!([48, 100]));
+    let minimum = payload("preview-caption-gesture", "a,b", "trim-end", "-2147483648");
+    assert_eq!(minimum["plan"]["applied_frames"], -9);
+    assert_eq!(minimum["plan"]["cues"][0]["after"], json!([3, 4]));
+    assert_eq!(minimum["plan"]["cues"][1]["after"], json!([20, 28]));
+    video(&["set-caption-track", PROJECT, "en", "--locked", "true"]);
+    let locked = raw();
+    for verb in ["preview-caption-gesture", "apply-caption-gesture"] {
+        reject(&[
+            verb,
+            PROJECT,
+            "en",
+            "--cues",
+            "b",
+            "--action",
+            "trim-start",
+            "--frames",
+            "0",
+            "--if-revision",
+            &revision(),
+        ]);
+    }
+    assert_eq!(raw(), locked);
+}

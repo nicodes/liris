@@ -3296,6 +3296,29 @@ impl ProjectFile {
                 current_revision: project.revision,
             });
         }
+        if let ProjectEdit::Batch(EditBatch(changes)) = &edit
+            && changes
+                .iter()
+                .any(|change| matches!(change, Change::EditCaptionGesture(_)))
+        {
+            let [Change::EditCaptionGesture(gesture)] = changes.as_slice() else {
+                return Err(ProjectError::InvalidEdit(
+                    "Relative caption timing must be its own edit".into(),
+                ));
+            };
+            if expected_revision.is_none() {
+                return Err(ProjectError::InvalidEdit(
+                    "Relative caption timing requires the expected revision".into(),
+                ));
+            }
+            let plan = project
+                .document
+                .preview_caption_gesture(gesture)
+                .map_err(ProjectError::InvalidEdit)?;
+            if plan.applied_frames == 0 {
+                return Ok(project.into_snapshot());
+            }
+        }
         let revision = project
             .revision
             .checked_add(1)

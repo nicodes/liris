@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3df6443c1baec54db37436c4b74a94819a717086e5d4bb5e0babfd792b931be0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 104b70406c7cb68c74adee08775376bee3aa8b6e0e0f9d4d6ff8af9fa040b66c -->
 
 # Liris
 
@@ -3521,6 +3521,20 @@ liris video render pier.json pier.mov --format mov --audio none --burn-captions 
 ```
 
 The frame at 12 contains both lines. The title disappears at frame 24 and the cue disappears at frame 36. Caption ranges include the start frame and exclude the end frame. Tracks store Unicode text and language. Keep the sidecar file to let viewers turn captions off, or pass `--burn-captions` to include a specific enabled track in the pixels. A timed title is part of the picture either way.
+
+### Move and trim caption cues by frames
+
+In **Video → Captions → Relative timing**, select one or more cues on a track. Choose **Move cues**, **Trim starts**, or **Trim ends**, and enter a signed frame change. Preview to see the requested change, the applied change and each resulting range. Apply when the preview matches your intent. **Undo timing edit** restores the preceding cue ranges.
+
+Moves keep cue durations and spacing. Trims change the chosen edge and keep each cue at least one frame long. All selected cues share the same applied change. It stops at the tightest limit from another cue, frame zero or the timeline end. A request that cannot move leaves history unchanged.
+
+```text
+liris video preview-caption-gesture edit.json en --cues intro,reply --action move --frames -12 --if-revision 5
+liris video apply-caption-gesture edit.json en --cues intro,reply --action move --frames -12 --if-revision 5
+liris video preview-caption-gesture edit.json en --cues reply --action trim-end --frames 8 --if-revision 6
+```
+
+Use the current revision and stable cue IDs. Starts are inclusive and ends exclusive. Locked tracks reject relative edits. Use the cue form or the set-caption command for exact timing edits, where invalid intervals raise an error.
 
 ### Merge or repeat a caption
 

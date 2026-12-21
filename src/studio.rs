@@ -943,6 +943,7 @@ pub(super) fn help() -> Value {
         "apply":"POST [PROJECT_PREFIX]/apply using the reviewed revision",
         "change":{"op":"close_video_gap","track":"video-1","start":8,"end":13,"scope":"sync"}
     });
+    help["caption_gestures"] = crate::video::caption_gestures::help();
     help["video_tracks"] = json!({
         "output_preview":"POST [PROJECT_PREFIX]/preview-edit",
         "example":{"revision":4,"change":{"op":"set_track","id":"video-1","enabled":false}},
@@ -8644,6 +8645,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/video-source-frames.js" => (
             include_bytes!("../studio/video-source-frames.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/video-caption-gestures.js" => (
+            include_bytes!("../studio/video-caption-gestures.js"),
             "text/javascript; charset=utf-8",
         ),
         "/video-captions.js" => (

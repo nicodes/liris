@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 
 use crate::{Document, present, valid_layer_id};
 
+mod gestures;
 mod sidecar;
+pub use gestures::{CaptionGesture, CaptionGestureKind, CaptionGesturePlan};
 pub use sidecar::CaptionFormat;
 pub(crate) use sidecar::write_times;
 mod render;

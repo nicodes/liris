@@ -14471,6 +14471,12 @@ function setupVideoCaptions() {
     seek: seekVideo,
     redraw: draw,
     apply,
+    project:()=>projectPrefix,
+    previewTiming:(change,revision,signal)=>request(projectPrefix+'/preview-edit',{
+      method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({change,revision}),
+    }),
+    undoTiming:(revision,report)=>edit('undo',undefined,revision,report),
+    refreshTiming:reloadState,
     overlay: (fields,board,signal) => request(projectPrefix+'/caption-overlay?'+new URLSearchParams({
       ...fields, ...(doc.artboards ? {board:board.id} : {})
     }),{signal}),

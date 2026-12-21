@@ -365,7 +365,8 @@ pub use sculpt::{
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 use timeline::captions::CaptionTracks;
 pub use timeline::captions::{
-    CaptionFormat, MAX_CAPTION_BYTES, MAX_CAPTION_CUES, MAX_CAPTION_TEXT, MAX_CAPTION_TRACKS,
+    CaptionFormat, CaptionGesture, CaptionGestureKind, CaptionGesturePlan, MAX_CAPTION_BYTES,
+    MAX_CAPTION_CUES, MAX_CAPTION_TEXT, MAX_CAPTION_TRACKS,
 };
 pub use timeline::controller::{
     MAX_CONTROLLER_COORDINATE, MAX_CONTROLLER_KEYS, MAX_CONTROLLER_LINKS, MAX_MOTION_CONTROLLERS,
@@ -1274,6 +1275,7 @@ enum Change {
     },
     AddCaption(timeline::captions::AddCaption),
     SetCaption(timeline::captions::SetCaption),
+    EditCaptionGesture(CaptionGesture),
     SplitCaption {
         track: String,
         id: String,
@@ -2276,6 +2278,7 @@ impl Change {
             | Self::RemoveCaptionTrack { .. }
             | Self::AddCaption(_)
             | Self::SetCaption(_)
+            | Self::EditCaptionGesture(_)
             | Self::SplitCaption { .. }
             | Self::MergeCaptionWithNext { .. }
             | Self::DuplicateCaption { .. }
@@ -3353,6 +3356,7 @@ impl Document {
             Change::RemoveCaptionTrack { id } => self.remove_caption_track(&id)?,
             Change::AddCaption(input) => self.add_caption(input)?,
             Change::SetCaption(input) => self.set_caption(input)?,
+            Change::EditCaptionGesture(input) => self.edit_caption_gesture(&input)?,
             Change::SplitCaption {
                 track,
                 id,

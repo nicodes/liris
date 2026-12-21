@@ -149,6 +149,10 @@ impl Document {
             Change::EditMaterial {
                 edit: crate::sculpt::procedural::MaterialEdit::Layout { layout },
             } => return self.preview_material_layout(layout),
+            Change::EditCaptionGesture(input) => {
+                return serde_json::to_value(self.preview_caption_gesture(input)?)
+                    .map_err(|error| error.to_string());
+            }
             Change::RenderClipGain { id } => return self.preview_render_clip_gain(id),
             Change::JoinThroughEdit(edit) => {
                 return self.preview_join_through_edit(&edit.left, &edit.right);
