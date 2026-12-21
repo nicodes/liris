@@ -987,6 +987,10 @@ pub(super) fn help() -> Value {
         "reuse":"POST [PROJECT_PREFIX]/preview-paste-attributes with revision and spec containing preset, targets and groups:[grade]",
         "cli_describe":"liris video describe export-clip-grade"
     });
+    help["video_monitor"] = json!({
+        "read":"GET [PROJECT_PREFIX]/video-frame-monitor?revision=N&frame=N[&board=ID&view=rgb-straight&exposure=0&colorized=false&point=X,Y]",
+        "cli_describe":"liris video describe render-frame-monitor"
+    });
     help["video_scopes"] = json!({
         "read":"GET [PROJECT_PREFIX]/video-scopes?revision=N&frame=N[&board=ID&columns=64&alpha=visible]",
         "cli_describe":"liris video describe read-scopes"
@@ -9276,6 +9280,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-gaps.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-frame-monitor.js" => (
+            include_bytes!("../studio/video-frame-monitor.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-scopes.js" => (
             include_bytes!("../studio/video-scopes.js"),
             "text/javascript; charset=utf-8",
@@ -11355,6 +11363,76 @@ where
                 let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
                 return blocking(move || {
                     studio.bounce_audio(project.as_deref(), bounce, slot, &cancelled)
+                })
+                .await;
+            }
+            if endpoint == "video-frame-monitor" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Video frame monitor")?;
+                let frame = fields
+                    .remove("frame")
+                    .ok_or_else(|| ApiError::invalid("Supply a monitor frame"))?;
+                let frame = crate::video::frame_number(&frame).map_err(ApiError::invalid)?;
+                let board = fields.remove("board");
+                let view = crate::video::monitor::channel(
+                    fields.remove("view").as_deref().unwrap_or("rgb"),
+                )
+                .map_err(ApiError::invalid)?;
+                let exposure = fields
+                    .remove("exposure")
+                    .as_deref()
+                    .unwrap_or("0")
+                    .parse()
+                    .map_err(|_| ApiError::invalid("Invalid monitor exposure"))?;
+                let colorized = fields
+                    .remove("colorized")
+                    .as_deref()
+                    .unwrap_or("false")
+                    .parse()
+                    .map_err(|_| ApiError::invalid("Invalid monitor colorized flag"))?;
+                let point = fields
+                    .remove("point")
+                    .as_deref()
+                    .map(crate::video::monitor::point)
+                    .transpose()
+                    .map_err(ApiError::invalid)?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected video monitor option"));
+                }
+                let project = project.map(str::to_owned);
+                let slot = timeout(IO_TIMEOUT, Arc::clone(&studio.png_exports).acquire_owned())
+                    .await
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another frame. Try again.")
+                    })?
+                    .map_err(ApiError::unavailable)?;
+                return blocking(move || {
+                    let _slot = slot;
+                    let (_, path) = studio.map_project(project.as_deref())?;
+                    let saved = ProjectFile::new(path)
+                        .read()
+                        .map_err(ApiError::unavailable)?;
+                    if saved.revision != revision {
+                        return Err(ApiError::edit(ProjectError::Conflict {
+                            current_revision: saved.revision,
+                        }));
+                    }
+                    let options = liris::VideoMonitorOptions {
+                        view,
+                        exposure,
+                        colorized,
+                    };
+                    let (report, png) = saved
+                        .document
+                        .video_monitor(frame, board.as_deref(), options, point, true)
+                        .map_err(render_error)?;
+                    let png =
+                        png.ok_or_else(|| ApiError::unavailable("Monitor PNG is unavailable"))?;
+                    use base64::{Engine, engine::general_purpose::STANDARD};
+                    Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":revision,"monitor":report,"png":STANDARD.encode(png)}),
+                    ))
                 })
                 .await;
             }

@@ -1,4 +1,6 @@
 mod blend;
+mod frame_sample;
+pub(crate) mod monitor;
 pub(crate) mod scopes;
 mod thin_rect;
 

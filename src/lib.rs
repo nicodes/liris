@@ -296,6 +296,7 @@ pub use path::{
     PathAnchorInsertion, PathAnchorPlan, PathEndpointEdit, PathSimplification, SimplifyPathOptions,
     StrokeOutline,
 };
+pub use png_render::monitor::{MonitorChannel, VideoMonitorOptions, VideoMonitorReport};
 pub use png_render::scopes::{ScopeAlpha, VIDEO_SCOPE_MAX_COLUMNS, VideoScopes};
 pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
 use presentation::Blend;

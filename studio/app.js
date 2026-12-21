@@ -1544,6 +1544,7 @@ function mount() {
   VideoPasteAttributes.mount()
   VideoClipGrade.mount()
   VideoScopesStudio.mount()
+  VideoMonitorStudio.mount()
   VideoReplacePictureStudio.mount({
     scope:()=> mode==='video' && doc.timeline ? {prefix:projectPrefix,revision:doc.revision} : null,
     request,reload:reloadState,apply,
@@ -11429,7 +11430,7 @@ function videoTransport() {
     ${VideoThroughEdits.markup()}
     ${videoSpeedDialog()}
     ${VideoFrameHoldStudio.markup()}
-    ${VideoReplacePictureStudio.markup()}${VideoPasteAttributes.markup()}${VideoClipGrade.markup()}${VideoScopesStudio.markup()}
+    ${VideoReplacePictureStudio.markup()}${VideoPasteAttributes.markup()}${VideoClipGrade.markup()}${VideoScopesStudio.markup()}${VideoMonitorStudio.markup()}
     <div id="video-span-row" hidden>
       <button type="button" id="video-span-shortcut" data-action="video-span-controls" aria-label="Edit selected layer timing">
         ${icon('clock-3')}Layer timing <strong id="video-span-details"></strong>
@@ -36000,6 +36001,7 @@ function panels() {
   MotionStudio.sync()
   VideoClipGrade.sync()
   VideoScopesStudio.sync()
+  VideoMonitorStudio.sync()
   DrawSceneCamera.sync()
   MotionMaskStack.sync()
   ExpressionStudio.sync()

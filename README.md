@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5a4f451e2d8ce20c98af2fd188ccd6afbc5607745bf33c7bac09ade2366fb695 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ccb0a52f3cc30665b372996b81cc85006230712fce984fd3e99176a836f5fa4d -->
 
 # Liris
 
@@ -7296,6 +7296,17 @@ liris docs read-aloud-script notes.json --if-revision 4 --include-citations
 ```
 
 The CLI returns JSON without playing audio. Paragraph range endpoints are inclusive stable IDs. Generated citations and the bibliography are optional. Literal body text remains readable. The script omits review drafts, PDF text, report tables, notes and generated page features. Studio does not select remote voices or start speech automatically.
+
+### Inspect frame channels and monitor exposure
+
+In **Video → Video scopes → Frame monitor**, choose a frame and channel view. Sample a point by entering its zero-based X and Y coordinates or clicking the proof. Source RGBA describes the rendered sample before monitor processing. Display RGBA describes the diagnostic PNG. Download the diagnostic from the saved revision.
+
+```text
+liris video read-frame-monitor shot.json --frame 4 --view rgb-straight --point 12,9 --if-revision 6
+liris video render-frame-monitor shot.json proof.png --frame 4 --view red --colorized true --exposure 1 --if-revision 6
+```
+
+RGB with alpha retains the rendered transparency. Straight RGB and isolated channels are shown as opaque images. Fully transparent pixels show black because no hidden RGB survives the compositor. Alpha coverage maps to opaque gray. RGB exposure scales linear light through the sRGB transfer function, from −6 to +6 stops. It applies only to the monitor diagnostic. The native sample reports its dimensions and scale and fits within 1920 × 1080.
 
 ### Check Video color scopes
 

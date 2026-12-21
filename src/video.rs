@@ -19,6 +19,7 @@ pub(crate) mod gaps;
 pub(crate) mod label_presets;
 pub(crate) mod lottie;
 pub(crate) mod mask_stack;
+pub(crate) mod monitor;
 pub(crate) mod motion_scene;
 pub(crate) mod movie_import;
 pub(crate) mod multicam;
@@ -242,6 +243,8 @@ pub(super) const VERBS: &[&str] = &[
     "paste-attributes",
     "read-clip-grade",
     "read-scopes",
+    "read-frame-monitor",
+    "render-frame-monitor",
     "preview-clip-grade",
     "set-clip-grade",
     "export-clip-grade",

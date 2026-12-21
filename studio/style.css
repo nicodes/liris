@@ -6371,3 +6371,32 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #audio-stereo-results table{width:100%;text-align:left;font-variant-numeric:tabular-nums}
 #audio-stereo-results :is(th,td){padding:.16rem .28rem}
 #audio-stereo-warnings{padding-inline-start:1.25rem}
+
+#video-frame-monitor-dialog {
+  box-sizing: border-box;
+  width: min(48rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+}
+#video-frame-monitor-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,10rem),1fr));
+  gap: .5rem;
+  margin-block: .5rem;
+}
+#video-frame-monitor-options input:not([type=checkbox]), #video-frame-monitor-options select {
+  box-sizing: border-box;
+  max-width: 100%;
+  width: 100%;
+}
+#video-frame-monitor-image {
+  display: block;
+  width: 100%;
+  height: auto;
+  background-color: #d0d4d7;
+  background-image: conic-gradient(#979fa6 25%,transparent 0 50%,#979fa6 0 75%,transparent 0);
+  background-size: 18px 18px;
+}
+#video-frame-monitor-image[hidden] {
+  display: none;
+}

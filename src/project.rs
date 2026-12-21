@@ -79,6 +79,20 @@ pub fn write_photo_action_preview(path: &Path, png: &[u8]) -> Result<(), Project
 }
 
 impl Snapshot {
+    /// Writes a rendered monitor diagnostic once, without changing project state.
+    pub fn write_monitor_png(&self, path: &Path, png: &[u8]) -> Result<(), ProjectError> {
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            return Err(ProjectError::InvalidEdit(
+                "Monitor output requires a new .png file or stdout".into(),
+            ));
+        }
+        store(path, png, false)
+    }
+
     /// Writes a reviewed publication package atomically without replacing an existing file.
     pub fn write_publication_package(
         &self,

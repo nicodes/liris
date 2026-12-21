@@ -1,11 +1,8 @@
 //! Color statistics over the same straight RGBA8 pixels used by frame export.
 use serde::{Deserialize, Serialize};
 
-use super::PngPlan;
 use crate::Document;
 
-const MAX_WIDTH: f64 = 1920.0;
-const MAX_HEIGHT: f64 = 1080.0;
 const LEVELS: usize = 256;
 pub const VIDEO_SCOPE_MAX_COLUMNS: usize = 128;
 
@@ -193,28 +190,15 @@ impl Document {
                 "Waveform needs 1 to {VIDEO_SCOPE_MAX_COLUMNS} columns"
             ));
         }
-        let evaluated = self.at_frame(frame)?;
-        let boards = evaluated.artboards();
-        let viewport = match board {
-            Some(id) => boards
-                .iter()
-                .find(|board| board.id == id)
-                .ok_or("Unknown scope artboard")?,
-            None => &boards[0],
-        };
-        let scale = 1.0_f64
-            .min(MAX_WIDTH / viewport.width)
-            .min(MAX_HEIGHT / viewport.height);
-        let plan = PngPlan::with_scale(&evaluated, Some(&viewport.id), scale, None)?;
-        let pixels = plan.render_pixels(&evaluated, None)?;
+        let sample = self.diagnostic_video_sample(frame, board)?;
         Ok(VideoScopes::analyze(
             frame,
-            viewport,
-            [plan.width, plan.height],
-            scale,
+            &sample.board,
+            sample.size,
+            sample.scale,
             columns,
             alpha,
-            &pixels,
+            &sample.pixels,
         ))
     }
 }
