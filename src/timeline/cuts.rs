@@ -6,6 +6,7 @@ use crate::{Change, Document, audio::LinkedAudioEdit, groups::Hierarchy};
 
 pub(crate) mod gaps;
 mod gestures;
+pub(crate) mod range;
 mod retime;
 mod ripple;
 mod through;
@@ -186,6 +187,7 @@ impl Document {
             } => {
                 return self.preview_pdf_field(field);
             }
+            Change::VideoRangeEdit(edit) => return self.preview_video_range_edit(edit),
             Change::JoinThroughEdit(edit) => {
                 return self.preview_join_through_edit(&edit.left, &edit.right);
             }

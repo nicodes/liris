@@ -82,41 +82,7 @@ impl Document {
             );
         }
         for layer in [first, second] {
-            if layer.adjustment.is_some()
-                || layer.instance.is_some()
-                || layer.envelope.is_some()
-                || layer.typography.is_some()
-                || layer.guide
-                || !layer.effects.is_empty()
-                || self.expressions.contains_key(&layer.id)
-                || self.motion_controlled_layer(&layer.id)
-                || self.has_motion_through_dependency(&layer.id)
-                || self.has_draw_attachment(&layer.id)
-                || self
-                    .multicam
-                    .as_ref()
-                    .is_some_and(|rig| rig.owns_layer(&layer.id))
-            {
-                return Err(
-                    "This clip has an external motion, effect, symbol or multicamera dependency"
-                        .into(),
-                );
-            }
-            if self.publication.is_some()
-                || self.draw_scenes.is_some()
-                || self.components.clipboard_member(&layer.id)
-                || self.component_incompatible_compound_node(&layer.id)
-                || self.layer_comps.mentions_layer(&layer.id)
-                || self.draw_selection_sets.mentions_layer(&layer.id)
-                || self
-                    .interactions
-                    .iter()
-                    .any(|interaction| interaction.id == layer.id)
-            {
-                return Err(
-                    "This clip is referenced by other document artwork or saved state".into(),
-                );
-            }
+            self.require_plain_cut_layer(layer)?;
         }
 
         let track = if let Some(tracks) = &self.tracks {
@@ -174,6 +140,42 @@ impl Document {
                 "kept":left,"removed":right,"linked_audio":sound,
             }),
         })
+    }
+
+    pub(super) fn require_plain_cut_layer(&self, layer: &Layer) -> Result<(), String> {
+        if layer.adjustment.is_some()
+            || layer.instance.is_some()
+            || layer.envelope.is_some()
+            || layer.typography.is_some()
+            || layer.guide
+            || !layer.effects.is_empty()
+            || self.expressions.contains_key(&layer.id)
+            || self.motion_controlled_layer(&layer.id)
+            || self.has_motion_through_dependency(&layer.id)
+            || self.has_draw_attachment(&layer.id)
+            || self
+                .multicam
+                .as_ref()
+                .is_some_and(|rig| rig.owns_layer(&layer.id))
+        {
+            return Err(
+                "This clip has an external motion, effect, symbol or multicamera dependency".into(),
+            );
+        }
+        if self.publication.is_some()
+            || self.draw_scenes.is_some()
+            || self.components.clipboard_member(&layer.id)
+            || self.component_incompatible_compound_node(&layer.id)
+            || self.layer_comps.mentions_layer(&layer.id)
+            || self.draw_selection_sets.mentions_layer(&layer.id)
+            || self
+                .interactions
+                .iter()
+                .any(|interaction| interaction.id == layer.id)
+        {
+            return Err("This clip is referenced by other document artwork or saved state".into());
+        }
+        Ok(())
     }
 
     pub(crate) fn join_through_edit(&mut self, edit: JoinThroughEdit) -> Result<(), String> {

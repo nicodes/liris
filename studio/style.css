@@ -6428,3 +6428,29 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #audio-editor-report dt {
   font-weight: 600;
 }
+
+#video-range-dialog {
+  box-sizing: border-box;
+  width: min(40rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+#video-range-dialog label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .25rem;
+  margin-block: .4rem;
+}
+
+#video-range-dialog :is(input, select) {
+  min-width: 0;
+  width: 100%;
+}
+
+.video-range-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+}

@@ -486,6 +486,30 @@ impl Document {
         Ok(())
     }
 
+    pub(crate) fn check_linked_range_boundary(
+        &self,
+        layer_index: usize,
+        boundary: u32,
+    ) -> Result<(), String> {
+        let layer = &self.layers[layer_index];
+        let Some(audio) = &self.audio else {
+            return Ok(());
+        };
+        let Some(index) = audio.linked_index(&layer.id) else {
+            return Ok(());
+        };
+        let clip = &audio.clips[index];
+        clip.require_unlocked()?;
+        if clip.fade_in.is_some() || clip.fade_out.is_some() {
+            return Err(format!(
+                "Range cut would reshape a linked audio fade on {:?}",
+                clip.id
+            ));
+        }
+        self.linked_split_timing(clip, layer, boundary, audio.sample_rate)?;
+        Ok(())
+    }
+
     pub(crate) fn split_linked_audio(
         &mut self,
         layer_index: usize,

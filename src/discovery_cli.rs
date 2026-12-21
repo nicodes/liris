@@ -108,6 +108,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
         "Make pattern unique",
     ),
     StudioLink::new(
+        &[Video],
+        crate::video::range_edit::VERBS,
+        "video-range-edit",
+        "Lift / extract",
+    ),
+    StudioLink::new(
         &[Audio],
         &[crate::audio::editor_report::VERB],
         "audio-editor-report",

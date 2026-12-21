@@ -974,6 +974,12 @@ pub(super) fn help() -> Value {
         "media_type":crate::video::INTERCHANGE_MEDIA_TYPE,
         "scope":crate::video::sprite_sheet::help()
     });
+    help["video_range_edit"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with change and revision",
+        "edit":"POST [PROJECT_PREFIX]/apply with one reviewed change and revision",
+        "report":"Reports removed and retained source/timeline sample ranges, fixed timing dependencies and possible rendered mix changes.",
+        "example":{"op":"video_range_edit","track":"video-1","mode":"extract","start":3,"end":10,"scope":"track"}
+    });
     help["video_gaps"] = json!({
         "list":"GET [PROJECT_PREFIX]/video-gaps?revision=N[&track=ID][&frame=N]",
         "preview":"GET [PROJECT_PREFIX]/video-gaps?revision=N&track=ID&start=N&end=N[&scope=sync|track]",
@@ -9294,6 +9300,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/slide-arrange.js" => (
             include_bytes!("../studio/slide-arrange.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/video-range-edit.js" => (
+            include_bytes!("../studio/video-range-edit.js"),
             "text/javascript; charset=utf-8",
         ),
         "/video-gaps.js" => (

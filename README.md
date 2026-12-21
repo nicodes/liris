@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c3a49ea2b3f51a61fd63cd7171fac490071ba3ba078e347cfa80e217cdb53c22 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 420781ac98b065823ecb072f08aefab1003d0d8d067b3a22b79873747a4ce662 -->
 
 # Liris
 
@@ -650,6 +650,22 @@ liris video set-frame-hold edit.json shot --at off --if-revision 8
 ```
 
 Add `--preview-png true` to write the original picture to standard output. A hold covers the clip’s existing half-open range. Your source frames, trim, linked audio and timed effects stay editable and retain their values. Retimed and multicam clips, inserting a hold segment, and editable OTIO, FCPXML or AAF export with a hold are outside this workflow. Render the timeline when you need the visible result.
+
+### Lift or extract a range of Video frames
+
+Open **Video → Timeline lanes → Lift / extract…** after saving the track layout. Choose a picture track, enter the first frame and the exclusive end frame, then choose **Review range**. Apply the reviewed edit in one step and reverse it with Undo.
+
+Review the extract first. Then choose one edit. Each example starts from revision 7. To review the lift instead, use `--mode lift` in the first command.
+
+```sh
+liris video preview-range-edit cut.json --track video-1 --start 3 --end 10 --mode extract --scope track --if-revision 7
+liris video extract-range cut.json --track video-1 --start 3 --end 10 --scope track --if-revision 7
+liris video lift-range cut.json --track video-1 --start 3 --end 10 --scope track --if-revision 7
+```
+
+Lift leaves later positions fixed. Extract moves later participating material left. Both keep the project duration and report the selected track's trailing blank interval. Retained frames reference their original source. Linked sound stays with its picture, including the saved recorder source offsets.
+
+Synchronized scope follows the saved track sync locks. Projects with saved Beats or MIDI patterns need the selected-track scope. The edit keeps those patterns, markers and captions at their original times. Gain automation and effects use timeline time, so moving a recording can still change the mix. It refuses cuts through independently timed sound or protected markers and captions during extract. Choose **Selected picture track and its linked audio** to keep other tracks and absolute times fixed. This workflow covers ordinary timed image sequences, including supported imported footage. It refuses locked edits, retiming, holds, cuts that would reshape saved audio fades and edits that would change exact linked PCM bounds.
 
 ### Find and close Video timeline gaps
 

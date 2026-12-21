@@ -30,6 +30,7 @@ pub(crate) mod paste_keys;
 pub(crate) mod product_insert;
 pub(crate) mod proxy;
 pub(crate) mod quicktime;
+pub(crate) mod range_edit;
 pub(crate) mod recording_preview;
 pub(crate) mod recording_slate;
 pub(crate) mod recordings;
@@ -76,6 +77,9 @@ pub(super) const VERBS: &[&str] = &[
     "find-video-gaps",
     "preview-close-gap",
     "close-gap",
+    "preview-range-edit",
+    "lift-range",
+    "extract-range",
     "read-frame-hold",
     "preview-frame-hold",
     "set-frame-hold",

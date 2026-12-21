@@ -876,7 +876,7 @@ function mount() {
       <button type="button" data-action="board-navigation:next"><span>Next artboard</span><kbd>PgDn</kbd></button>
       <button type="button" data-action="board-navigation:last"><span>Last artboard</span><kbd>End</kbd></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationNativeBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${DrawColorEdits.markup()}${VideoLabelPresets.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${VideoGapsStudio.markup()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationNativeBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${DrawColorEdits.markup()}${VideoLabelPresets.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${VideoGapsStudio.markup()}${VideoRangeStudio.markup()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   ${pathAnchorsDialog()}
   ${DrawSplitGrid.markup()}
@@ -5643,6 +5643,7 @@ const finderButtons = {
   'named-versions': ['#project-versions-open','#project-version-dialog'],
   'audio-samples': ['[data-action="audio-sample-browser"]','#sample-browser'],
   'audio-consolidate': ['[data-action="audio-consolidate"]','#audio-consolidate-dialog'],
+  'video-range-edit': ['#video-range-open','#video-range-dialog'],
   'audio-editor-report': ['[data-action="audio-editor-report"]','#audio-editor-report'],
   'audio-roundtrip': ['[data-action="audio-roundtrip"]','#audio-roundtrip-dialog'],
   'audio-waveform-sync': ['[data-action="audio-waveform-sync"]','#audio-waveform-sync-dialog'],
@@ -12512,6 +12513,12 @@ async function saveVideoTrack(action) {
 
 function setupVideoTracks() {
   const dialog=$('#video-tracks-dialog'), form=$('#video-track-form')
+  VideoRangeStudio.mount({
+    scope: () => mode === 'video' && doc?.timeline ? {
+      prefix: projectPrefix, revision: doc.revision, frame: videoPosition(), frames: doc.timeline.frames,
+    } : null,
+    request, reload: reloadState, apply, undo: (revision, report) => edit('undo', undefined, revision, report),
+  })
   VideoGapsStudio.mount({
     scope: () => mode === 'video' && doc.timeline ? {
       prefix:projectPrefix, revision:doc.revision, frame:videoPosition()
@@ -12803,6 +12810,7 @@ function videoLanesPanel() {
     <div class="video-lane-utilities">
       <button type="button" id="video-tracks-open" aria-haspopup="dialog">Tracks</button>
       <button type="button" id="video-gaps-open" aria-haspopup="dialog">Gaps…</button>
+      <button type="button" id="video-range-open" aria-haspopup="dialog">Lift / extract…</button>
       <button type="button" id="video-source-frames-open" aria-haspopup="dialog">Source frames</button>
       <button type="button" id="video-paste-attributes-open" aria-haspopup="dialog">Paste attributes…</button>
       <button type="button" id="video-clip-labels-open" aria-haspopup="dialog">Clip labels…</button>
@@ -14759,6 +14767,7 @@ function setupVideoCaptions() {
 function updateVideoTransport() {
   updateTimelineMarkerNavigation()
   MulticamStudio.sync()
+  VideoRangeStudio.sync()
   const timeline = doc.timeline
   const end = timeline?.frames ?? 0, position = videoPosition()
   for (const id of ['video-frame', 'video-scrub']) {

@@ -387,6 +387,7 @@ pub use timeline::controller::{
 pub use timeline::cuts::gaps::{
     CloseVideoGap, VideoGap, VideoGapMove, VideoGapPlan, VideoGapScope, VideoGaps,
 };
+pub use timeline::cuts::range::{VideoRangeEdit, VideoRangeMode};
 pub use timeline::frame_hold::{VideoFrameHold, VideoFrameHoldAudio, VideoFrameHoldReview};
 pub use timeline::grade_library::{ClipGradePreset, GRADE_PRESET_MAX_BYTES};
 pub use timeline::markers::{
@@ -1998,6 +1999,7 @@ enum Change {
         frames: i32,
     },
     CloseVideoGap(CloseVideoGap),
+    VideoRangeEdit(VideoRangeEdit),
     Ripple {
         id: String,
         edge: timeline::RippleEdge,
@@ -2494,6 +2496,7 @@ impl Change {
             | Self::RemoveMeshMap { .. }
             | Self::JoinThroughEdit(..)
             | Self::CloseVideoGap(..)
+            | Self::VideoRangeEdit(..)
             | Self::Roll { .. }
             | Self::SaveTracks
             | Self::SaveAudioTracks
@@ -2870,6 +2873,7 @@ impl Document {
                         | Change::Slide { .. }
                         | Change::Ripple { .. }
                         | Change::CloseVideoGap(_)
+                        | Change::VideoRangeEdit(_)
                 );
                 candidate.reconcile_draw_selection_sets();
                 let affects_frames = change.affects_frames();
@@ -4159,6 +4163,9 @@ impl Document {
             | Change::Slide { .. }
             | Change::Ripple { .. } => self.apply_cut(&change)?,
             Change::CloseVideoGap(edit) => self.close_video_gap(&edit)?,
+            Change::VideoRangeEdit(edit) => {
+                self.edit_video_range(&edit)?;
+            }
             Change::AddBoard {
                 id,
                 name,

@@ -297,6 +297,14 @@ fn validate_text(text: &str) -> Result<(), String> {
 }
 
 impl CaptionTracks {
+    pub(super) fn cues_count_after(&self, frame: u32) -> usize {
+        self.tracks
+            .iter()
+            .flat_map(|track| &track.cues)
+            .filter(|cue| cue.end > frame)
+            .count()
+    }
+
     pub(super) fn has_cues_after(&self, frame: u32) -> bool {
         self.tracks
             .iter()
