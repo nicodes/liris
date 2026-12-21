@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 76180f49ab31c90d2a98f6d907f376ee6edf35583027e04577324f0a42412bf2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7380df3b8ac8f562a7f1e8306e29d9c964bef877857b31742fa613fe45058d00 -->
 
 # Liris
 
@@ -484,6 +484,17 @@ liris draw detach-symbol drawing.json second --if-revision 5
 ```
 
 Use a visible, unlocked stage instance of a static one-frame graphic with flat vector layers. Placement, affine transforms and opacity carry over. The definition and other instances stay linked. Animated or nested symbols, nested groups, protected or effected artwork, compositions and layer-only dependencies must remain linked. PNG review compares the two saved stage renders at frame 0 on stages up to 4,194,304 pixels. The editable group plan is available at larger sizes.
+
+### Blend fill colors across selected Draw objects
+
+Select at least three solid-filled shapes in **Draw → Layers → Select multiple**, then choose **Edit colors → Blend fills**. Choose front to back, left to right or top to bottom. The two endpoint colors stay in place. Intermediate objects receive colors based on the order shown in the preview. Apply saves the new fills together and Undo restores the earlier colors.
+
+```text
+liris draw preview-color-edit poster.json --spec '{"ids":["left","middle","right"],"fill":true,"stroke":false,"operation":{"kind":"blend","direction":"horizontal"}}' --if-revision 4
+liris draw edit-colors poster.json --spec '{"ids":["left","middle","right"],"fill":true,"stroke":false,"operation":{"kind":"blend","direction":"horizontal"}}' --if-revision 4
+```
+
+Left-to-right and top-to-bottom use the centers of the transformed shapes. Ties follow the back-to-front paint stack. Uneven spacing gives the same colors as even spacing in the same order. Stroke, opacity and geometry remain unchanged. Select ordinary shapes individually inside a group. The review lists skipped hidden or locked objects, non-solid fills and protected structures.
 
 ### Adjust colors on selected Draw objects
 

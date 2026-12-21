@@ -6143,3 +6143,7 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #video-label-presets-dialog [hidden]{display:none}
 #video-label-presets-dialog :is(input,select){max-width:100%;min-width:0}
 #video-label-presets-dialog .editorial-swatch{display:inline-block;width:.8rem;height:.8rem;border:1px solid currentColor}
+
+#draw-colors-blend-options select { display: block; width: 100%; min-width: 0; }
+#draw-colors-blend-options p { margin-block: .4rem 0; }
+#draw-colors-paints[hidden], #draw-colors-blend-options[hidden] { display: none; }

@@ -8,6 +8,8 @@ use crate::{
     valid_hex_paint,
 };
 
+mod blend;
+
 const MAX_TARGETS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -17,6 +19,7 @@ enum ColorOperation {
     Saturate { intensity: f64 },
     Invert,
     Grayscale,
+    Blend { direction: blend::Direction },
 }
 
 impl ColorOperation {
@@ -36,6 +39,7 @@ impl ColorOperation {
     fn convert(self, rgb: [u8; 3]) -> [u8; 3] {
         let byte = |value: f64| value.clamp(0.0, 255.0).round() as u8;
         match self {
+            Self::Blend { .. } => rgb,
             Self::Balance { red, green, blue } => std::array::from_fn(|i| {
                 byte(f64::from(rgb[i]) + [red, green, blue][i] * 255.0 / 100.0)
             }),
@@ -78,6 +82,8 @@ enum Paint {
 pub struct DrawColorReview {
     rows: Vec<ColorRow>,
     changed_paints: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blend: Option<blend::Order>,
 }
 
 #[derive(Serialize)]
@@ -102,6 +108,10 @@ fn parse_rgb(paint: &str) -> [u8; 3] {
             u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("validated paint")
         })
     }
+}
+
+fn format_rgb([red, green, blue]: [u8; 3]) -> String {
+    format!("#{red:02x}{green:02x}{blue:02x}")
 }
 
 impl Paint {
@@ -179,6 +189,17 @@ impl Document {
                 "Choose between 1 and {MAX_TARGETS} distinct Draw objects"
             ));
         }
+        let blend_direction = match edit.operation {
+            ColorOperation::Blend { direction } => {
+                if !edit.fill || edit.stroke {
+                    return Err(
+                        "Color blending uses fills only. Choose fill true and stroke false".into(),
+                    );
+                }
+                Some(direction)
+            }
+            _ => None,
+        };
         edit.operation.validate()?;
         let tree = Hierarchy::new(self)?;
         let components = self
@@ -188,7 +209,6 @@ impl Document {
             .collect();
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
-        let mut changed_paints = 0;
         for id in &edit.ids {
             let id = self.resolve_selection(id)?;
             if !seen.insert(id) {
@@ -225,14 +245,13 @@ impl Document {
                 match layer.and_then(|layer| paint.solid(layer)) {
                     Ok(value) => {
                         let before = parse_rgb(value);
-                        let [red, green, blue] = edit.operation.convert(before);
+                        let after = edit.operation.convert(before);
                         row.before = Some(value.to_owned());
-                        if before == [red, green, blue] {
+                        if before == after {
                             row.after = row.before.clone();
                         } else {
                             row.status = "changed";
-                            row.after = Some(format!("#{red:02x}{green:02x}{blue:02x}"));
-                            changed_paints += 1;
+                            row.after = Some(format_rgb(after));
                         }
                     }
                     Err(reason) => row.status = reason,
@@ -240,14 +259,22 @@ impl Document {
                 rows.push(row);
             }
         }
+        let blend = blend_direction
+            .map(|direction| blend::review(self, &tree, direction, &mut rows))
+            .transpose()?;
+        let changed_paints = rows.iter().filter(|row| row.status == "changed").count();
         Ok(DrawColorReview {
             rows,
             changed_paints,
+            blend,
         })
     }
 
     pub(super) fn edit_draw_colors(&mut self, edit: &DrawColorEdit) -> Result<(), String> {
         let reviewed = self.preview_draw_color_edit(edit)?;
+        if let Some(reason) = reviewed.blend.as_ref().and_then(blend::Order::reason) {
+            return Err(reason.into());
+        }
         if reviewed.changed_paints == 0 {
             return Err("No eligible paints would change".into());
         }

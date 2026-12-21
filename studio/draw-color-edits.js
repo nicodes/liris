@@ -11,6 +11,7 @@ const DrawColorEdits=(()=>{
           <option value="grayscale">Grayscale</option>
           <option value="saturate">Change saturation</option>
           <option value="balance">Adjust RGB balance</option>
+          <option value="blend">Blend fills</option>
         </select></label>
         <fieldset id="draw-colors-balance" hidden>
           <legend>Channel adjustment (%)</legend>
@@ -21,7 +22,15 @@ const DrawColorEdits=(()=>{
         <label id="draw-colors-intensity-label" hidden>Saturation adjustment (%)
           <input id="draw-colors-intensity" type="number" min="-100" max="100" step="any" value="0" required>
         </label>
-        <div class="cluster">
+        <div id="draw-colors-blend-options" hidden>
+          <label>Blend direction<select id="draw-colors-direction">
+            <option value="front-to-back">Front to back</option>
+            <option value="horizontal">Left to right</option>
+            <option value="vertical">Top to bottom</option>
+          </select></label>
+          <p>Choose at least three solid-filled objects. The endpoint fills stay in place and intermediate colors follow the order, regardless of spacing.</p>
+        </div>
+        <div id="draw-colors-paints" class="cluster">
           <label><input id="draw-colors-fill" type="checkbox" checked> Fill</label>
           <label><input id="draw-colors-stroke" type="checkbox" checked> Stroke</label>
         </div>
@@ -57,6 +66,8 @@ const DrawColorEdits=(()=>{
     function fields() {
       const mode=q('operation').value
       q('balance').hidden=q('balance').disabled=mode!=='balance'
+      q('blend-options').hidden=q('direction').disabled=mode!=='blend'
+      q('paints').hidden=mode==='blend'
       q('intensity-label').hidden=q('intensity').disabled=mode!=='saturate'
     }
     function swatch(value) {
@@ -70,12 +81,16 @@ const DrawColorEdits=(()=>{
       chip.append(value)
       return chip
     }
-    function present(rows) {
+    function present(rows, blend) {
       const list=q('review')
-      list.replaceChildren(...rows.map(row=>{
+      const positions=new Map((blend?.ordered ?? []).map((row,index)=>[row.id,index+1]))
+      const ordered=blend ? [...rows].sort((a,b)=>(positions.get(a.id)??Number.MAX_SAFE_INTEGER)-(positions.get(b.id)??Number.MAX_SAFE_INTEGER)) : rows
+      list.replaceChildren(...ordered.map(row=>{
         const item=document.createElement('li')
         const name=document.createElement('strong')
-        name.textContent=`${row.id} · ${row.paint}`
+        const rank=positions.get(row.id)
+        const endpoint=rank===1 || rank===positions.size
+        name.textContent=rank ? `${rank}. ${row.id} · ${endpoint?'endpoint fill':row.paint}` : `${row.id} · ${row.paint}`
         item.append(name)
         if (row.before && row.after) {
           const colors=document.createElement('div')
@@ -132,7 +147,10 @@ const DrawColorEdits=(()=>{
       const operation={kind:q('operation').value}
       if (operation.kind==='balance') for (const key of adjust) operation[key]=q(key).valueAsNumber
       if (operation.kind==='saturate') operation.intensity=q('intensity').valueAsNumber
-      const change={op:'edit_draw_colors',edit:{ids:active.ids,fill:q('fill').checked,stroke:q('stroke').checked,operation}}
+      const blend=operation.kind==='blend'
+      if (blend) operation.direction=q('direction').value
+      const change={op:'edit_draw_colors',edit:{ids:active.ids,fill:blend||q('fill').checked,
+        stroke:!blend&&q('stroke').checked,operation}}
       const ticket=generation
       status('Reviewing saved colors…')
       try {
@@ -142,8 +160,9 @@ const DrawColorEdits=(()=>{
         })
         if (!live(active) || ticket!==generation) return
         if (!fresh(active) || result.revision!==active.revision) {status('The project changed. Reload the saved revision.');return}
-        present(result.rows)
-        status(result.changed_paints ? `${result.changed_paints} paint changes ready to apply.` : 'No eligible paints would change.')
+        present(result.rows,result.blend)
+        status(result.changed_paints ? `${result.changed_paints} paint changes ready to apply.` :
+          result.blend?.reason || 'No eligible paints would change.')
         if (result.changed_paints) {
           review=change
           save.disabled=false

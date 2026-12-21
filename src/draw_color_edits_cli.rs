@@ -8,14 +8,19 @@ pub(crate) const VERBS: &[&str] = &["preview-color-edit", "edit-colors"];
 pub(crate) fn describe(verb: &str) -> Value {
     let edit = json!({"ids":["badge","caption-outline"],"fill":true,"stroke":false,
         "operation":{"kind":"balance","red":21,"green":-13,"blue":4}});
+    let blend_example = format!(
+        r#"liris draw {verb} poster.json --spec '{{"ids":["left","middle","right"],"fill":true,"stroke":false,"operation":{{"kind":"blend","direction":"horizontal"}}}}' --if-revision 4"#
+    );
     json!({
         "verb":verb,"syntax":format!("liris draw {verb} PROJECT --spec JSON --if-revision N"),
         "arguments":[argument("project","project-file",true)],
         "options":[option("spec","literal-solid-color-edit-json",true),option("if-revision","nonnegative-integer",true)],
         "requires_revision":true,"read_only":verb==VERBS[0],
-        "examples":[format!("liris draw {verb} poster.json --spec '{edit}' --if-revision 4")],
+        "examples":[format!("liris draw {verb} poster.json --spec '{edit}' --if-revision 4"),blend_example],
         "operation_examples":[{"kind":"balance","red":21,"green":-13,"blue":4},
-            {"kind":"saturate","intensity":-30},{"kind":"invert"},{"kind":"grayscale"}],
+            {"kind":"saturate","intensity":-30},{"kind":"invert"},{"kind":"grayscale"},
+            {"kind":"blend","direction":"front-to-back"},{"kind":"blend","direction":"horizontal"},{"kind":"blend","direction":"vertical"}],
+        "blend":"To blend, set fill true and stroke false. Select at least three ordinary solid-filled shapes. Preserve the two endpoint fills. Interpolate the rest by their rank in front-to-back paint order, left-to-right world-space geometry centers, or top-to-bottom centers. Equal centers use back-to-front paint order. Spacing, selection order and strokes are independent.",
         "behavior":"Preview exact before and after sRGB literals for up to 128 named objects. Fill and stroke are independent. RGB balance adds the signed percentage of the 8-bit range to each channel. Saturation keeps HSV value; grayscale uses weighted RGB luma. Apply eligible changes together in one Undo step.",
         "scope":"Literal solid paints on ordinary rectangles, ellipses and paths. Locked, hidden, linked, empty and special paints or objects are reported and preserved. Named groups are not expanded. Opacity, geometry, stroke width and other artwork stay unchanged.",
     })
