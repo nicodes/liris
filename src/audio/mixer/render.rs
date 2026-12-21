@@ -596,7 +596,7 @@ impl<'a> Automation<'a> {
         if let Some(hold) = self.holds.get(self.next_hold)
             && hold.start <= frame
         {
-            return hold.value;
+            return hold.at(frame);
         }
         while self
             .keys
@@ -613,9 +613,12 @@ impl<'a> Automation<'a> {
             |i| self.keys[i],
         );
         self.keys.get(self.next).map_or(previous.value, |next| {
-            let position =
-                f64::from(frame - previous.frame) / f64::from(next.frame - previous.frame);
-            (next.value - previous.value).mul_add(position, previous.value)
+            super::write::interpolate(
+                previous.value,
+                next.value,
+                frame - previous.frame,
+                next.frame - previous.frame,
+            )
         })
     }
 }

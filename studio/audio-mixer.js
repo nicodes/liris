@@ -110,6 +110,32 @@ function audioMixerDialog() {
         <p id="audio-mixer-thin-status" role="status"></p>
       </div>
     </details>
+    <details id="audio-mixer-transfer">
+      <summary>Transfer automation</summary>
+      <fieldset id="audio-mixer-transfer-controls" class="mix-section">
+        <legend>Saved gain and pan ranges</legend>
+        <p class="muted">Use the selected mixer track as the source. Move and clear reset the source range to the static slider value. Samples outside each edited lane range retain their automation.</p>
+        <div class="mix-fields">
+          <label>Transfer action<select id="audio-mixer-transfer-action">
+            <option value="copy">Copy range</option><option value="move">Move range</option><option value="clear">Clear range</option>
+          </select></label>
+          <label>Transfer lane<select id="audio-mixer-transfer-lane">
+            <option value="gain">Gain (dB)</option><option value="pan">Pan balance</option>
+          </select></label>
+          <label>Source first sample<input id="audio-mixer-transfer-start" type="number" min="0" max="8388596" step="1" required></label>
+          <label>Source end sample (exclusive)<input id="audio-mixer-transfer-end" type="number" min="1" max="8388597" step="1" required></label>
+          <label>Destination track<select id="audio-mixer-transfer-destination"></select></label>
+          <label>Destination first sample<input id="audio-mixer-transfer-at" type="number" min="0" max="8388596" step="1" required></label>
+          <label class="mix-check"><input id="audio-mixer-transfer-replace" type="checkbox">Replace destination automation</label>
+        </div>
+        <div class="mix-actions">
+          <button type="button" id="audio-mixer-transfer-preview">Preview transfer</button>
+          <button type="button" id="audio-mixer-transfer-apply" class="cta">Apply transfer</button>
+        </div>
+        <p id="audio-mixer-transfer-status" role="status"></p>
+        <ul id="audio-mixer-transfer-plan" aria-label="Automation transfer preview" hidden></ul>
+      </fieldset>
+    </details>
     <details id="audio-mixer-strip">
       <summary>Mixer strip preset</summary>
       <div class="mix-section">
@@ -187,6 +213,7 @@ function createAudioMixer(hooks) {
   const dialog = node('dialog'), form = node('form'), drafts = new Map()
   let state, busy = false, epoch = 0, editedFrame, stripPreview, printPreview, printInput = 0
   let writePreview, writeInput = 0, thinPreview, thinInput = 0
+  let transferPreview, transferInput = 0
   const select = node('track'), lane = node('automation')
   const chosen = () => state?.tracks.find(track => track.id === select.value)
   const pending = () => drafts.get(select.value)
@@ -256,6 +283,18 @@ function createAudioMixer(hooks) {
     node('thin-bounds').disabled = !canWrite
     node('thin-preview').disabled = !canWrite
     node('thin-apply').disabled = !canWrite || !thinPreview?.report.changed
+    const transferAction = node('transfer-action').value
+    const destination = state?.tracks.find(track=>track.id===node('transfer-destination').value)
+    const blockedDestination = transferAction !== 'clear' &&
+      (!destination || destination.locked || drafts.has(destination.id))
+    if (transferPreview && (stale || draft || blockedDestination || transferPreview.change.source !== channel?.id)) {
+      clearTransfer('Preview again after reviewing the saved mixer.')
+    }
+    node('transfer-controls').disabled = !channel || busy || Boolean(stale)
+    node('transfer-preview').disabled = busy || !channel || Boolean(stale || draft || blockedDestination) ||
+      channel?.locked && transferAction !== 'copy'
+    node('transfer-apply').disabled = node('transfer-preview').disabled ||
+      !transferPreview?.report.changed || Boolean(transferPreview?.report.blocked)
     const auditionActive = hooks.rangeActive()
     const auditionStart = node('audition-start'), auditionEnd = node('audition-end')
     auditionStart.max = String(Math.max(0,hooks.extent()-1))
@@ -283,6 +322,34 @@ function createAudioMixer(hooks) {
     node('thin-apply').disabled = true
   }
 
+  function clearTransfer(message = '') {
+    transferInput++
+    transferPreview = undefined
+    node('transfer-status').textContent = message
+    node('transfer-plan').replaceChildren()
+    node('transfer-plan').hidden = true
+    node('transfer-apply').disabled = true
+  }
+
+  function paintTransfer() {
+    const destination = node('transfer-destination')
+    const previous = destination.value || select.value
+    destination.replaceChildren(...(state?.tracks ?? []).map(track=>{
+      const option = new Option(track.name,track.id)
+      option.disabled = track.locked || drafts.has(track.id)
+      return option
+    }))
+    if ([...destination.options].some(option=>option.value===previous && !option.disabled)) {
+      destination.value = previous
+    }
+    if (!node('transfer-end').value) {
+      const first = Math.min(hooks.frame(),8388596)
+      node('transfer-start').value = first
+      node('transfer-end').value = Math.max(first+1,Math.min(hooks.extent(),8388597))
+      node('transfer-at').value = hooks.frame()
+    }
+  }
+
   function fillThinBounds() {
     const keys = saved()?.[node('thin-lane').value + '_keys'] ?? []
     node('thin-start').value = keys[0]?.frame ?? 0
@@ -302,7 +369,8 @@ function createAudioMixer(hooks) {
     const unit = gain ? ' dB' : ''
     list.replaceChildren(...holds.map(hold => {
       const item = document.createElement('li')
-      item.textContent = `Samples ${hold.start.toLocaleString()}–${hold.end.toLocaleString()} exclusive · ${hold.value}${unit}`
+      const value = hold.ramp ? 'Transferred ramp' : `${hold.value}${unit}`
+      item.textContent = `Samples ${hold.start.toLocaleString()}–${hold.end.toLocaleString()} exclusive · ${value}`
       return item
     }))
     node('write-saved').hidden = !holds.length
@@ -539,6 +607,7 @@ function createAudioMixer(hooks) {
     node('key-value').value = lane.value === 'gain_keys' ? mix.gain_db ?? 0 : mix.pan ?? 0
     paintKeys()
     if (node('write').open) fillWriteStart(false)
+    if (node('transfer').open) paintTransfer()
     paintSignal()
     paintRack()
     paintDucking()
@@ -738,6 +807,7 @@ function createAudioMixer(hooks) {
   })
   node('write').addEventListener('toggle',()=>{
     if (node('write').open) fillWriteStart(false)
+    if (node('transfer').open) paintTransfer()
     else clearWrite()
     sync()
   })
@@ -840,7 +910,63 @@ function createAudioMixer(hooks) {
     clearThin()
     await commit([next.change])
   })
+  node('transfer').addEventListener('toggle',()=>{
+    if (node('transfer').open) paintTransfer()
+    else clearTransfer()
+    sync()
+  })
+  node('transfer').addEventListener('input',()=>{
+    const clear = node('transfer-action').value === 'clear'
+    for (const name of ['destination','at','replace']) node('transfer-' + name).closest('label').hidden = clear
+    clearTransfer()
+    sync()
+  })
+  node('transfer-preview').addEventListener('click',async()=>{
+    clearTransfer()
+    const token = transferInput
+    const action = node('transfer-action').value
+    const names = action === 'clear' ? ['start','end'] : ['start','end','at']
+    const fields = names.map(name=>node('transfer-' + name))
+    if (!fields.every(field=>field.reportValidity())) return
+    const [start,end,at] = fields.map(field=>field.valueAsNumber)
+    const change = {op:'transfer_mix_automation',action,source:select.value,
+      lane:node('transfer-lane').value,start,end}
+    if (action !== 'clear') {
+      change.destination = node('transfer-destination').value
+      change.at = at
+      change.replace = node('transfer-replace').checked
+    }
+    const result = await readSavedChannel(async(_,revision)=>({
+      change,report:await hooks.previewEdit(change,revision),revision,
+    }),clearTransfer)
+    if (!result || token !== transferInput) return
+    transferPreview = result
+    const preview = result.report
+    const plan = node('transfer-plan')
+    const unit = change.lane === 'gain' ? ' dB' : ''
+    const value = x=>x.toLocaleString(undefined,{maximumFractionDigits:6}) + unit
+    const describe = ({track,start,end,before,after})=>{
+      const label = state.tracks.find(item=>item.id===track)?.name ?? track
+      return `${label} · samples ${start}–${end-1}. First ${value(before.first)} → ${value(after.first)}. Last ${value(before.last)} → ${value(after.last)}.`
+    }
+    plan.replaceChildren(...[preview.source,preview.destination].filter(Boolean).map(range=>{
+      const item = document.createElement('li')
+      item.textContent = describe(range)
+      return item
+    }))
+    plan.hidden = false
+    node('transfer-status').textContent = preview.blocked ??
+      (preview.changed ? `Reviewed ${preview.frames} samples.` : 'The saved lane already has these values.')
+    sync()
+  })
+  node('transfer-apply').addEventListener('click',async()=>{
+    const next = transferPreview
+    if (node('transfer-apply').disabled || !next || next.revision !== hooks.revision()) return
+    clearTransfer()
+    await commit([next.change])
+  })
   select.addEventListener('change',()=>{
+    clearTransfer()
     if (node('thin').open) fillThinBounds()
     else {node('thin-end').value='';clearThin()}
     clearStrip()
@@ -925,7 +1051,7 @@ function createAudioMixer(hooks) {
   dialog.addEventListener('close',()=>{
     hooks.stopRange()
     node('audition-status').textContent=''
-    epoch++;busy=false;clearStrip();clearPrint();clearWrite();clearThin();node('strip-file').value=''
+    epoch++;busy=false;clearStrip();clearPrint();clearWrite();clearThin();clearTransfer();node('strip-file').value=''
   })
   return {
     open(){dialog.showModal();load()},

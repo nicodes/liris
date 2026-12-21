@@ -208,6 +208,7 @@ impl Document {
             Change::PrintAudioTrack(edit) => return self.preview_audio_track_print(edit),
             Change::WriteMixRange(edit) => return self.preview_mix_range(edit),
             Change::ThinMixAutomation(edit) => return self.preview_mix_thinning(edit),
+            Change::TransferMixAutomation(edit) => return self.preview_mix_transfer(edit),
             Change::ApplyMixStrip { track, preset } => {
                 return self.preview_mix_strip(track, preset.clone());
             }

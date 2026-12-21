@@ -14,6 +14,46 @@ pub(super) struct Hold {
     pub(super) start: u32,
     pub(super) end: u32,
     pub(super) value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ramp: Option<Ramp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Ramp {
+    pub(super) end_value: f64,
+    pub(super) span: u32,
+    pub(super) phase: u32,
+}
+
+impl Hold {
+    pub(super) fn at(self, frame: u32) -> f64 {
+        self.ramp.map_or(self.value, |ramp| {
+            interpolate(
+                self.value,
+                ramp.end_value,
+                ramp.phase + (frame - self.start),
+                ramp.span,
+            )
+        })
+    }
+
+    pub(super) fn slice(self, start: u32, end: u32) -> Self {
+        Self {
+            start,
+            end,
+            ramp: self.ramp.map(|ramp| Ramp {
+                phase: ramp.phase + (start - self.start),
+                ..ramp
+            }),
+            ..self
+        }
+    }
+}
+
+pub(super) fn interpolate(left: f64, right: f64, phase: u32, span: u32) -> f64 {
+    let position = f64::from(phase) / f64::from(span);
+    (right - left).mul_add(position, left)
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -41,7 +81,17 @@ pub(super) fn validate_holds(holds: &[Hold], values: RangeInclusive<f64>) -> Res
     }
     if holds.windows(2).any(|pair| pair[0].end > pair[1].start)
         || holds.iter().any(|hold| {
-            hold.start >= hold.end || hold.end > AUDIO_MAX_END || !values.contains(&hold.value)
+            hold.start >= hold.end
+                || hold.end > AUDIO_MAX_END
+                || !values.contains(&hold.value)
+                || hold.ramp.is_some_and(|ramp| {
+                    !values.contains(&ramp.end_value)
+                        || ramp.span > AUDIO_MAX_END
+                        || ramp
+                            .phase
+                            .checked_add(hold.end - hold.start)
+                            .is_none_or(|end| end > ramp.span)
+                })
         })
     {
         return Err(
@@ -51,33 +101,29 @@ pub(super) fn validate_holds(holds: &[Hold], values: RangeInclusive<f64>) -> Res
     Ok(())
 }
 
-fn replace(holds: &[Hold], hold: Hold) -> Vec<Hold> {
-    let mut replacement = Vec::with_capacity(holds.len() + 2);
+pub(super) fn replace(holds: &[Hold], start: u32, end: u32, ranges: &[Hold]) -> Vec<Hold> {
+    let mut replacement = Vec::with_capacity(holds.len() + ranges.len() + 1);
     for &saved in holds {
-        if saved.end <= hold.start || saved.start >= hold.end {
+        if saved.end <= start || saved.start >= end {
             replacement.push(saved);
             continue;
         }
-        if saved.start < hold.start {
-            replacement.push(Hold {
-                end: hold.start,
-                ..saved
-            });
+        if saved.start < start {
+            replacement.push(saved.slice(saved.start, start));
         }
-        if saved.end > hold.end {
-            replacement.push(Hold {
-                start: hold.end,
-                ..saved
-            });
+        if saved.end > end {
+            replacement.push(saved.slice(end, saved.end));
         }
     }
-    replacement.push(hold);
+    replacement.extend_from_slice(ranges);
     replacement.sort_by_key(|range| range.start);
     let mut merged: Vec<Hold> = Vec::with_capacity(replacement.len());
     for range in replacement {
         if let Some(previous) = merged.last_mut()
             && previous.end == range.start
             && previous.value.to_bits() == range.value.to_bits()
+            && previous.ramp.is_none()
+            && range.ramp.is_none()
         {
             previous.end = range.end;
         } else {
@@ -96,6 +142,7 @@ impl Document {
             start: edit.start,
             end: edit.end,
             value: edit.value,
+            ramp: None,
         };
         let values = match edit.lane {
             Lane::Gain => AUDIO_MIN_GAIN_DB..=AUDIO_MAX_GAIN_DB,
@@ -116,7 +163,7 @@ impl Document {
             Lane::Gain => (channel.gain_db, &channel.gain_keys, &channel.gain_holds),
             Lane::Pan => (channel.pan, &channel.pan_keys, &channel.pan_holds),
         };
-        let result = replace(holds, range);
+        let result = replace(holds, range.start, range.end, &[range]);
         validate_holds(&result, values)?;
         let sample = |frame| {
             let value = Automation::new(base, keys, holds, frame).at(frame);

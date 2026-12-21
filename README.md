@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7380df3b8ac8f562a7f1e8306e29d9c964bef877857b31742fa613fe45058d00 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 89014f626600a9aa876d4e969fa6dd9568b15ec391c5fecdac05f047660d6435 -->
 
 # Liris
 
@@ -4238,6 +4238,18 @@ liris audio undo session.json --if-revision 5
 ```
 
 Gain accepts −144 to 36 dB and pan accepts −1 to +1. The endpoints are absolute sample numbers, with a single-sample hold specified as `--from N --to N+1`. Mixer effects with memory can carry an audible effect beyond the written interval. A pan edit that would regroup mixed mono and stereo clips outside the range is refused.
+
+### Transfer a mixer automation range
+
+Open **Audio → Mixer → Transfer automation**. Choose a source track, gain or pan lane and a half-open sample range. Copy or move to an explicit destination track and first sample. Clear or move resets the source range to the static slider value at review while preserving its underlying keys and exact lane values outside the range. Review the endpoints and any destination collision before applying. One Undo restores the previous ranges.
+
+```sh
+edit='{"action":"copy","source":"audio:audio-1","lane":"gain","start":1000,"end":2200,"destination":"master","at":48000}'
+liris audio preview-mix-transfer session.json "$edit" --if-revision 4
+liris audio transfer-mix-automation session.json "$edit" --if-revision 4
+```
+
+Use `replace:true` to replace existing destination automation after reviewing the preview. Select `move` to reset the source in the same edit, or `clear` with no destination. Track IDs include `audio:ID`, `beats:N`, `bus:ID` and `master`. Gain copies to gain in dB, and pan copies to pan in balance units. The operation preserves the original interpolation phase even when the range starts or ends inside a ramp. A same-lane move cannot overlap its source. Edits that change mono routing are refused. Mixer effects with memory can carry a change beyond the automation range. Offline plug-in requests have their own automation editor.
 
 ### Thin mixer automation
 

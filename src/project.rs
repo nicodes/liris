@@ -4184,12 +4184,14 @@ impl ProjectFile {
                     && changes.iter().any(|change| {
                         matches!(
                             change,
-                            Change::WriteMixRange(_) | Change::ThinMixAutomation(_)
+                            Change::WriteMixRange(_)
+                                | Change::ThinMixAutomation(_)
+                                | Change::TransferMixAutomation(_)
                         )
                     })
                 {
                     return Err(ProjectError::InvalidEdit(
-                        "Writing or thinning mixer automation requires an expected revision".into(),
+                        "Writing, thinning or transferring mixer automation requires an expected revision".into(),
                     ));
                 }
                 if expected_revision.is_none()

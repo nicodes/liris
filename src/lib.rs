@@ -1521,6 +1521,7 @@ enum Change {
     PrintAudioTrack(audio::mixer::print::PrintAudioTrack),
     WriteMixRange(audio::mixer::write::WriteMixRange),
     ThinMixAutomation(audio::mixer::thin::ThinMixAutomation),
+    TransferMixAutomation(audio::mixer::transfer::TransferMixAutomation),
     RemoveClip {
         id: String,
     },
@@ -2376,6 +2377,7 @@ impl Change {
             | Self::PrintAudioTrack(_)
             | Self::WriteMixRange(_)
             | Self::ThinMixAutomation(_)
+            | Self::TransferMixAutomation(_)
             | Self::RemoveClip { .. }
             | Self::Sequence(_)
             | Self::RemoveWorkbookMacros
@@ -3729,6 +3731,7 @@ impl Document {
             Change::PrintAudioTrack(edit) => self.print_audio_track(edit)?,
             Change::WriteMixRange(edit) => self.write_mix_range(edit)?,
             Change::ThinMixAutomation(edit) => self.thin_mix_automation(edit)?,
+            Change::TransferMixAutomation(edit) => self.transfer_mix_automation(edit)?,
             Change::RemoveClip { id } => self.remove_clip(&id)?,
             Change::Sequence(edit) => self.edit_sequence(edit)?,
             Change::RemoveWorkbookMacros => self.remove_workbook_macros()?,

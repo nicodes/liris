@@ -388,6 +388,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| audio::strip_preset::describe(verb))
             .or_else(|| audio::track_print::describe(verb))
             .or_else(|| audio::mix_range::describe(verb))
+            .or_else(|| audio::mix_transfer::describe(verb))
             .or_else(|| audio::clip_gain::describe(verb))
             .or_else(|| audio::repeat::describe(verb))
             .or_else(|| audio::punch::describe(verb))
@@ -6398,6 +6399,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && audio::clip_gain::VERBS.contains(&input[0].as_str()) {
         return audio::clip_gain::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Audio && audio::mix_transfer::VERBS.contains(&input[0].as_str()) {
+        return audio::mix_transfer::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Audio && audio::mix_range::VERBS.contains(&input[0].as_str()) {
         return audio::mix_range::run(&input[0], &input[1..]);

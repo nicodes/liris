@@ -1157,6 +1157,12 @@ pub(super) fn help() -> Value {
     });
     help["canvas_penpot"] = crate::canvas::penpot::help();
 
+    help["audio_mix_transfer"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and change",
+        "apply":"POST [PROJECT_PREFIX]/apply with expected revision and the reviewed edit",
+        "example":{"op":"transfer_mix_automation","action":"copy","source":"audio:audio-1","lane":"gain","start":1000,"end":2200,"destination":"master","at":48000},
+        "controls":"Audio mixer → Transfer automation",
+    });
     help["video_label_presets"] = json!({
         "read":"GET [PROJECT_PREFIX]/video-label-presets?revision=N",
         "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and edit_label_preset change",

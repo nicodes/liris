@@ -609,6 +609,7 @@ fn mixer_range_checks_invalid_bounds_limits_and_mixed_pan_routes() {
 
     let holds = (0..MIXER_MAX_KEYS as u32)
         .map(|index| write::Hold {
+            ramp: None,
             start: index * 2,
             end: index * 2 + 1,
             value: -6.0,
@@ -705,4 +706,95 @@ fn thinning_measures_actual_pan_errors_and_keeps_holds() {
     assert_eq!(original[8], actual[8]);
     assert_eq!(original[16..], actual[16..]);
     assert_ne!(original[7], actual[7]);
+}
+
+#[test]
+fn mixer_transfer_copies_exact_samples_and_preserves_phase_after_overwrite() {
+    let mut doc = Document::from_wav(&wave(48_000, 2, &[[0.25, 0.0]; 64]), "left").unwrap();
+    doc.apply_wav(WavPlacement::new(&wave(48_000, 2, &[[0.0, 0.25]; 64]), "right", 0).unwrap())
+        .unwrap();
+    doc.edit(&[
+        json!({"op":"save_audio_tracks"}),
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{
+            "gain_db":-1.125,"gain_keys":[{"frame":12,"value":-11.1},{"frame":25,"value":-2.9}]
+        }}),
+        json!({"op":"write_mix_range","track":"audio:audio-1","lane":"gain","start":8,"end":10,"value":-4}),
+    ]).unwrap();
+    assert_eq!(
+        doc.read_mixer().unwrap()["tracks"][1]["clips"],
+        json!(["right"])
+    );
+    let original = take(&doc, None, None);
+    let edit = json!({
+        "op":"transfer_mix_automation","action":"copy","source":"audio:audio-1",
+        "lane":"gain","start":5,"end":22,"destination":"audio:audio-2","at":31,
+    });
+    let preview = doc.preview_edit(edit.clone()).unwrap();
+    assert_eq!(preview["destination"]["segments"][0]["ramp"]["phase"], 5);
+    assert_eq!(take(&doc, None, None), original);
+
+    doc.edit(std::slice::from_ref(&edit)).unwrap();
+    let copied = take(&doc, None, None);
+    for frame in 0..64 {
+        assert_eq!(copied[frame][0], original[frame][0]);
+        let right = if (31..48).contains(&frame) {
+            original[frame - 31 + 5][0]
+        } else {
+            original[frame][1]
+        };
+        assert_eq!(copied[frame][1], right, "frame {frame}");
+    }
+    assert!(doc.preview_edit(edit.clone()).unwrap()["blocked"].is_string());
+    assert!(doc.edit(&[edit]).is_err());
+    assert_eq!(take(&doc, None, None), copied);
+
+    let write = json!({"op":"write_mix_range","track":"audio:audio-2","lane":"gain","start":43,"end":44,"value":-5});
+    doc.edit(&[write]).unwrap();
+    let updated = take(&doc, None, None);
+    assert_eq!(updated[..43], copied[..43]);
+    assert_ne!(updated[43], copied[43]);
+    assert_eq!(updated[44..], copied[44..]);
+    for (start, end) in [(1, 49), (43, 49), (44, 48), (47, 48)] {
+        assert_eq!(
+            take(&doc, Some(start), Some(end)),
+            updated[start as usize..end as usize]
+        );
+    }
+
+    let clear = json!({"op":"transfer_mix_automation","action":"clear","source":"audio:audio-2","lane":"gain","start":31,"end":48});
+    doc.edit(&[clear]).unwrap();
+    assert_eq!(take(&doc, None, None), original);
+}
+
+#[test]
+fn mixer_transfer_moves_one_lane_atomically_and_rejects_ambiguous_or_locked_edits() {
+    let mut doc = Document::from_wav(&wave(44_100, 2, &[[0.25, -0.25]; 64]), "track").unwrap();
+    doc.edit(
+        &[json!({"op":"set_mix_track","track":"audio:audio-1","mix":{
+            "pan":0,"pan_keys":[{"frame":12,"value":-0.4},{"frame":16,"value":0.25}],"gain_db":-3,
+        }})],
+    )
+    .unwrap();
+    let original = take(&doc, None, None);
+    let move_pan = json!({
+        "op":"transfer_mix_automation","action":"move","source":"audio:audio-1",
+        "lane":"pan","start":10,"end":15,"destination":"audio:audio-1","at":30,"replace":true,
+    });
+    let mut overlap = move_pan.clone();
+    overlap["at"] = json!(11);
+    assert!(doc.edit(&[overlap]).unwrap_err().contains("overlapping"));
+    assert_eq!(take(&doc, None, None), original);
+
+    doc.edit(std::slice::from_ref(&move_pan)).unwrap();
+    let moved = take(&doc, None, None);
+    assert_eq!(moved[30..35], original[10..15]);
+    assert!(moved[10..15].iter().all(|row| row == &original[0]));
+    assert_eq!(moved[..10], original[..10]);
+    assert_eq!(moved[15..30], original[15..30]);
+    assert_eq!(moved[35..], original[35..]);
+
+    doc.edit(&[json!({"op":"set_track","id":"audio-1","locked":true})])
+        .unwrap();
+    assert!(doc.preview_edit(move_pan).unwrap_err().contains("locked"));
+    assert_eq!(take(&doc, None, None), moved);
 }

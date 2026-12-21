@@ -4,6 +4,7 @@ pub(crate) mod consolidate;
 pub(crate) mod instruments;
 pub(crate) mod midi_import;
 pub(crate) mod mix_range;
+pub(crate) mod mix_transfer;
 pub(crate) mod mixer;
 pub(crate) mod monitor;
 pub(crate) mod offline_clap;
@@ -74,6 +75,8 @@ pub(super) const VERBS: &[&str] = &[
     "write-mix-range",
     "preview-mix-thinning",
     "thin-mix-automation",
+    "preview-mix-transfer",
+    "transfer-mix-automation",
     "preview-track-print",
     "print-track",
     "set-mix-track",

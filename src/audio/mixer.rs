@@ -15,6 +15,7 @@ mod routing;
 pub(crate) mod sidechain;
 pub(crate) mod strip;
 pub(crate) mod thin;
+pub(crate) mod transfer;
 pub(crate) mod write;
 use inserts::Insert;
 pub use inserts::mixer_effect_catalog;
@@ -246,7 +247,9 @@ impl Channel {
     fn splits_mono(&self) -> bool {
         self.pan != 0.0
             || !self.pan_keys.is_empty()
-            || self.pan_holds.iter().any(|hold| hold.value != 0.0)
+            || self.pan_holds.iter().any(|hold| {
+                hold.value != 0.0 || hold.ramp.is_some_and(|ramp| ramp.end_value != 0.0)
+            })
     }
 
     fn validate(&self) -> Result<(), String> {
