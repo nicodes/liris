@@ -247,6 +247,10 @@ pub(super) struct Dab {
 }
 
 impl DabSettings {
+    pub(super) fn diameter(&self) -> f64 {
+        self.size
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if !(0.5..=5000.0).contains(&self.size) {
             return Err("brush size must be between 0.5 and 5000 pixels".into());

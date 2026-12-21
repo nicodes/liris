@@ -6175,3 +6175,6 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+.photo-stroke-area-graphic { position: relative; }
+#photo-stroke-corner-rays:not([hidden]) { position: absolute; inset: 1px; width: calc(100% - 2px); height: calc(100% - 2px); pointer-events: none; }

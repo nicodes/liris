@@ -20771,11 +20771,13 @@ const repairMethods = {
   texture: ['Create texture', 'Rebuild detail from nearby texture.'],
   'guided-arc': ['Guided arc', 'Pick three visible points on one circular edge, with points on both sides of the blemish. Click once on the damaged area to open a preview.'],
   'guided-corner': ['Guided corner', 'Set the brush size. Pick the intended corner vertex, then one clean point on each straight edge outside the brush. The third point opens a preview.'],
+  'suggest-corner': ['Suggest corner guides', 'Mark a small damaged corner with one click or keyboard dab. Review a suggestion only when both surrounding edges provide clean support.'],
 }
 const photoRepairUsesGuides = method => method === 'guided-arc' || method === 'guided-corner'
 
 let photoRepairMethod = 'content-aware'
 let photoArcGuides
+let photoCornerRequest
 let photoPreserveEdges = false
 let photoTargetedRepair = false
 let photoRepairContext = 32
@@ -20821,7 +20823,7 @@ function syncRetouchSource(layer) {
     if (maskPainting) setRetouchStatus(!layer ? 'Mask selected · Unlock and show the image to edit.'
       : layer.raster.mask.enabled ? 'Editing mask · White reveals, black hides.' : 'Editing mask · Mask disabled.')
     else if (repairing) setRetouchStatus(layer
-      ? `${photoRepairMethod === 'content-aware' ? 'Spot repair' : repairMethods[photoRepairMethod][0]}${photoPreserveEdges ? ' · Preserve edges' : ''} · ${photoRepairMethod === 'guided-corner' ? 'Choose a vertex and two clean edges.' : photoRepairUsesGuides(photoRepairMethod) ? 'Choose guides, then dab.' : previewNextRepair ? 'Next stroke opens a preview.' : 'Paint over a blemish.'}`
+      ? `${photoRepairMethod === 'content-aware' ? 'Spot repair' : repairMethods[photoRepairMethod][0]}${photoPreserveEdges ? ' · Preserve edges' : ''} · ${photoRepairMethod === 'guided-corner' ? 'Choose a vertex and two clean edges.' : photoRepairMethod==='suggest-corner' ? 'Mark one damaged corner.' : photoRepairUsesGuides(photoRepairMethod) ? 'Choose guides, then dab.' : previewNextRepair ? 'Next stroke opens a preview.' : 'Paint over a blemish.'}`
       : 'Select an unlocked, visible image layer.')
     return
   }
@@ -20923,10 +20925,10 @@ function retainRetouchAlignment(retouch) {
   }
 }
 
-async function commitPhotoStroke(payload, revision, retouch, layer) {
+async function commitPhotoStroke(payload, revision, retouch, layer, suggestion) {
   if (pendingPhotoStroke) return
   const candidate = {payload, revision, retouch, prefix:projectPrefix, target: photoStrokeSnapshot(layer),
-    source: retouch ? photoStrokeSnapshot(retouch.source) : null}
+    source: retouch ? photoStrokeSnapshot(retouch.source) : null, suggestion}
   if (payload.op === 'repair' && (previewNextRepair || payload.context_padding || photoRepairUsesGuides(payload.method))) {
     previewNextRepair = false
     Object.assign(candidate, {preview: true, reviewed: revision, board: activeBoard().id})
@@ -21049,8 +21051,12 @@ function photoStrokeReviewDialog() {
           <button type="button" id="photo-protection-update" disabled>Update preview</button>
         </div>
       </details>
+      <p id="photo-stroke-corner-evidence" hidden></p>
       <figure id="photo-stroke-review-areas" hidden>
-        <img id="photo-stroke-review-area-image" alt="Source crop with affected brush pixels shaded cyan and protected areas shaded magenta">
+        <div class="photo-stroke-area-graphic">
+          <img id="photo-stroke-review-area-image" alt="Source crop with affected brush pixels shaded cyan and protected areas shaded magenta">
+          <svg id="photo-stroke-corner-rays" role="img" aria-label="Suggested vertex and two edge guides" hidden></svg>
+        </div>
         <figcaption id="photo-stroke-review-area-caption">Cyan shows the affected brush. Amber marks the context used for inference.</figcaption>
       </figure>
       <figure id="photo-stroke-review-before" hidden>
@@ -21121,6 +21127,21 @@ function syncPhotoStrokeReview() {
   $('#photo-stroke-review-areas').hidden = !showAreas
   if (showAreas && areas.getAttribute('src') !== candidate.areasUrl) areas.src = candidate.areasUrl
   if (!showAreas) areas.removeAttribute('src')
+  const overlay=$('#photo-stroke-corner-rays')
+  const evidence=$('#photo-stroke-corner-evidence')
+  const proposal=candidate.suggestion
+  evidence.hidden=!(showAreas && proposal)
+  overlay.toggleAttribute('hidden',evidence.hidden)
+  overlay.replaceChildren()
+  if (showAreas && proposal) {
+    const [vertex,...edges]=proposal.evidence.points
+    overlay.setAttribute('viewBox',proposal.context_rect.join(' '))
+    for (const [x,y] of edges) overlay.append(svgEl('line',{
+      x1:vertex[0],y1:vertex[1],x2:x,y2:y,stroke:'#ffe19b','stroke-width':2,'vector-effect':'non-scaling-stroke',
+    }))
+    for (const [x,y] of proposal.evidence.points) overlay.append(svgEl('circle',{cx:x,cy:y,r:1.15,fill:'#ffe19b',stroke:'#15232a','stroke-width':.55}))
+    evidence.textContent=`Suggested vertex (${vertex.map(n=>n.toFixed(2)).join(', ')}) · Edge agreement ${proposal.evidence.max_residual_pixels.toFixed(2)} px on held-out checks. Compare the saved and proposed images before applying.`
+  }
   const area = candidate.areaDetails
   const stats = area?.protection
   $('#photo-stroke-review-area-caption').textContent = stats
@@ -21521,8 +21542,53 @@ function currentPhotoRepairGuides(layer) {
   return []
 }
 
+function photoCornerSuggestionPayload(layer,point) {
+  const payload=brushPayload(layer,[point],null)
+  delete payload.method
+  delete payload.stroke_smoothing
+  return {...payload,op:'suggest_photo_corner',context_padding:photoRepairContext}
+}
+
+async function reviewSuggestedPhotoCorner(layer,point) {
+  const prefix=projectPrefix, revision=doc.revision, asset=layer.raster.asset
+  const change=photoCornerSuggestionPayload(layer,point)
+  const draft=JSON.stringify(change)
+  photoCornerRequest?.abort()
+  const controller=photoCornerRequest=new AbortController()
+  const same=()=>photoCornerRequest===controller && !controller.signal.aborted && projectPrefix===prefix &&
+    mode==='photo' && tool==='repair' && photoRepairMethod==='suggest-corner'
+  say('Checking both edges around the marked spot…')
+  try {
+    const result=await request(prefix+'/preview-edit',{
+      method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+      body:JSON.stringify({revision,change}),
+    })
+    if (!same()) return
+    const current=brushTarget()
+    if (doc.revision!==revision || result.revision!==revision || current?.id!==layer.id ||
+        current.raster.asset!==asset || JSON.stringify(photoCornerSuggestionPayload(current,point))!==draft) {
+      say('The saved raster or brush settings changed. Mark the corner again.',true)
+      return
+    }
+    if (result.status==='declined') {
+      photoArcGuides=null
+      updatePhotoBrushUI()
+      $('#repair-guide-status').textContent=result.reason
+      say(result.reason,true)
+      return
+    }
+    photoArcGuides={project:prefix,revision,layer:layer.id,asset,points:result.evidence.points,center:point}
+    await commitPhotoStroke(result.change,revision,null,layer,result)
+  } catch(error) {
+    if (same()) say(error.message,true)
+  } finally {
+    if (photoCornerRequest===controller) photoCornerRequest=undefined
+  }
+}
+
 function choosePhotoRepairGuide(layer, point) {
   if (busy || pendingPhotoStroke) return
+  if (photoRepairMethod==='suggest-corner') return reviewSuggestedPhotoCorner(layer,point)
   const guides = currentPhotoRepairGuides(layer)
   const corner = photoRepairMethod === 'guided-corner'
   if (guides.length === 3) {
@@ -21556,14 +21622,15 @@ function showPhotoBrushCursor() {
   if (!matrix || !matrixValues(matrix).every(Number.isFinite)) return
   overlay.setAttribute('viewBox', `${board.x} ${board.y} ${board.width} ${board.height}`)
   showRetouchMarker(overlay, layer)
-  if (tool === 'repair' && photoRepairUsesGuides(photoRepairMethod)) {
+  if (tool === 'repair' && (photoRepairUsesGuides(photoRepairMethod) || photoRepairMethod==='suggest-corner')) {
     const guides = currentPhotoRepairGuides(layer)
-    const corner = photoRepairMethod === 'guided-corner'
+    const corner = photoRepairMethod === 'guided-corner' || photoRepairMethod==='suggest-corner'
     const group = svgEl('g', {transform: svgMatrix(matrixValues(matrix)),
       [corner?'data-photo-corner-guides':'data-photo-arc-guides']: ''})
     if (corner && guides.length) {
       const [x,y]=guides[0]
-      group.append(svgEl('circle',{cx:x,cy:y,r:photoBrush.size/2,fill:'none',
+      const [centerX,centerY]=photoArcGuides?.center ?? guides[0]
+      group.append(svgEl('circle',{cx:centerX,cy:centerY,r:photoBrush.size/2,fill:'none',
         stroke:'#f6c46d','stroke-width':1,'vector-effect':'non-scaling-stroke'}))
       for (const [a,b] of guides.slice(1)) group.append(svgEl('line',{
         x1:x,y1:y,x2:a,y2:b,stroke:'#36daf1','stroke-width':1.5,'vector-effect':'non-scaling-stroke',
@@ -21607,10 +21674,11 @@ function updatePhotoBrushUI() {
   $('#repair-method-label').hidden = $('#repair-method').hidden = !repairing
   $('#repair-method').value = photoRepairMethod
   const texture = repairing && photoRepairMethod === 'texture'
-  const guided = repairing && photoRepairUsesGuides(photoRepairMethod)
+  const suggested = repairing && photoRepairMethod==='suggest-corner'
+  const guided = repairing && (photoRepairUsesGuides(photoRepairMethod) || suggested)
   const guides = currentPhotoRepairGuides(layer)
   $('#repair-guide-status').hidden = $('#repair-clear-guides').hidden = !guided
-  $('#repair-guide-status').textContent = !guided ? '' : photoRepairMethod === 'guided-corner'
+  $('#repair-guide-status').textContent = suggested ? 'Mark one small damaged corner.' : !guided ? '' : photoRepairMethod === 'guided-corner'
     ? photoCornerGuideStatus(guides.length) : guides.length === 3 ? 'Three edge points set. Dab the damaged area.'
     : `${guides.length} of 3 edge points set.`
   $('#repair-clear-guides').disabled = !guides.length
@@ -21681,6 +21749,7 @@ function setupPhotoBrush() {
     const method = event.target.value
     if (Object.hasOwn(repairMethods, method) && photoRepairMethod !== method) {
       photoRepairMethod = method
+      photoCornerRequest?.abort()
       photoArcGuides = null
     }
     if (photoRepairMethod !== 'texture') {
@@ -21966,7 +22035,7 @@ function startPhotoStroke(event, stage) {
   if (!inverse) { say('This image transform is too small or large for painting.'); return }
   const point = brushSourcePoint(event, inverse)
   if (!pointInBrushImage(point, layer)) return
-  if (tool === 'repair' && photoRepairUsesGuides(photoRepairMethod)) {
+  if (tool === 'repair' && (photoRepairUsesGuides(photoRepairMethod) || photoRepairMethod==='suggest-corner')) {
     event.preventDefault()
     stage.focus({preventScroll: true})
     choosePhotoRepairGuide(layer, point)
@@ -22113,7 +22182,7 @@ function photoBrushKey(event, key) {
     showPhotoBrushCursor()
   } else if (!event.repeat && pointInBrushImage(point, layer)) {
     const retouch = state && retouchStrokeSource(state, layer, point)
-    if (tool === 'repair' && photoRepairUsesGuides(photoRepairMethod)) choosePhotoRepairGuide(layer, [point[0], point[1], 1])
+    if (tool === 'repair' && (photoRepairUsesGuides(photoRepairMethod) || photoRepairMethod==='suggest-corner')) choosePhotoRepairGuide(layer, [point[0], point[1], 1])
     else if (!state || retouch) commitPhotoStroke(brushPayload(layer, [[point[0], point[1], 1]], retouch), doc.revision, retouch, layer)
   }
   return true

@@ -769,6 +769,10 @@ pub(super) fn help() -> Value {
     });
     help["draw_color_edits"] = json!({"review":"POST [PROJECT_PREFIX]/preview-edit with op edit_draw_colors",
         "cli_describe":"liris draw describe preview-color-edit"});
+    help["photo_corner_suggestion"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and suggest_photo_corner change",
+        "cli_describe":"liris photo describe suggest-repair-corner",
+    });
     help["video_frame_hold"] = json!({"review":"GET [PROJECT_PREFIX]/video-frame-hold?revision=N&id=ID[&hold=JSON]","cli_describe":"liris video describe preview-frame-hold"});
     help["episode_publication"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-publication?revision=N","actions":["read","edit","caption_file","metadata_file","frame","caption_pass_read","caption_pass_preview","caption_pass_edit"],"cli_describe":"liris video describe read-episode-publication"});
     help["episode_delivery"] = json!({"verify":"POST [PROJECT_PREFIX]/episode-delivery","download":"GET [PROJECT_PREFIX]/episode-delivery/JOB_ID","preset":liris::render_queue::episode::delivery_preset()});

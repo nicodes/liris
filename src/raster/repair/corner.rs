@@ -1,5 +1,7 @@
 //! Continue two user-placed rays through a small damaged two-color corner.
 use super::{Color, Point, Region, Repair, Work, protect};
+mod suggestion;
+pub(super) use suggestion::Evidence;
 
 const UNRESOLVED: &str =
     "Guided corner repair needs a vertex in the dab and two clean, contrasting straight edges";

@@ -308,6 +308,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         return Ok(description);
     }
+    if workspace == Workspace::Photo && verb == photo::corner_suggestion::VERB {
+        return Ok(photo::corner_suggestion::describe());
+    }
     if workspace == Workspace::Photo && photo::export_presets::VERBS.contains(&verb) {
         return Ok(photo::export_presets::describe(verb));
     }
@@ -6127,6 +6130,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Photo && photo::mask_effects::VERBS.contains(&input[0].as_str()) {
         return photo::mask_effects::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && input[0] == photo::corner_suggestion::VERB {
+        return photo::corner_suggestion::run(&input[1..]);
     }
     if workspace == Workspace::Photo && photo::export_presets::VERBS.contains(&input[0].as_str()) {
         return photo::export_presets::run(&input[0], &input[1..]);

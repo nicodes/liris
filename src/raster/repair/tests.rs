@@ -812,3 +812,55 @@ fn guided_corner_refuses_weak_support_and_misplaced_guides_atomically() {
     assert!(document.edit(&[bad]).unwrap_err().contains("35–145"));
     assert_eq!(read(&document), original);
 }
+
+#[test]
+fn corner_suggestion_requires_surrounding_consensus_and_is_read_only() {
+    let (mut document, clean) = surface(
+        |x, y| {
+            if x >= 38 && y >= 32 {
+                [217, 169, 89, 255]
+            } else {
+                [53, 86, 138, 255]
+            }
+        },
+        |x, y| (36..40).contains(&x) && (30..35).contains(&y),
+        [230, 102, 140, 255],
+    );
+    let original = read(&document);
+    let change = json!({"op":"suggest_photo_corner","id":"image","points":[[38.2,32.3]],
+        "size":14,"protected_rects":[[37,31,1,1]]});
+    // The outer support ring would extend past the bottom of this image.
+    // Such a dab must decline without proposing any destructive edit.
+    let mut near_edge = change.clone();
+    near_edge["points"] = json!([[38.2, 36.3]]);
+    let refused = document.preview_edit(near_edge).unwrap();
+    assert_eq!(refused["status"], "declined");
+    assert!(refused.get("change").is_none());
+    assert_eq!(read(&document), original);
+    let report = document.preview_edit(change.clone()).unwrap();
+    assert_eq!(report["status"], "suggested");
+    let point = &report["evidence"]["points"][0];
+    assert!((point[0].as_f64().unwrap() - 38.0).abs() < 0.7);
+    assert!((point[1].as_f64().unwrap() - 32.0).abs() < 0.7);
+    assert_eq!(read(&document), original);
+    assert!(document.edit(std::slice::from_ref(&change)).is_err());
+    document.edit(&[report["change"].clone()]).unwrap();
+    let after = read(&document);
+    let protected = (31 * WIDTH + 37) * 4;
+    assert_eq!(
+        &after[protected..protected + 4],
+        &original[protected..protected + 4]
+    );
+    let errors = |image: &[u8]| {
+        image
+            .iter()
+            .zip(&clean)
+            .map(|(&a, &b)| usize::from(a.abs_diff(b)))
+            .sum::<usize>()
+    };
+    assert!(errors(&after) * 5 < errors(&original));
+    let (flat, _) = surface(|_, _| gray(95), |x, y| x == 38 && y == 32, gray(180));
+    let rejected = flat.preview_edit(change).unwrap();
+    assert_eq!(rejected["status"], "declined");
+    assert!(rejected.get("change").is_none());
+}

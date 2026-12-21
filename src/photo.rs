@@ -3,6 +3,7 @@ pub(crate) mod catalog_fields;
 pub(crate) mod catalog_sync;
 pub(crate) mod collection_export;
 pub(crate) mod contact_sheet;
+pub(crate) mod corner_suggestion;
 pub(crate) mod depth;
 pub(crate) mod develop_variants;
 pub(crate) mod development;
@@ -156,6 +157,7 @@ pub(super) const VERBS: &[&str] = &[
     "heal",
     "repair",
     "preview-repair",
+    "suggest-repair-corner",
     "inspect",
     "bounds",
     "select",

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a5a7b53ddf6477901f2d24846076c04bf3fa971b8ffae0111fba3ae793912d3b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2c0101c94b074ba89e0e2457a80d1d3fe447fe6792e36970d56c25acc23ca7ba -->
 
 # Liris
 
@@ -7505,3 +7505,15 @@ liris draw redo lake.json
 Pass `-` instead of a JSON array to read it from standard input. An entire batch commits as one revision. An invalid step rejects the batch. The target `@selection` uses the selection at the start of the batch. Pass `--if-revision N` with an edit to reject changes since the revision returned by inspection.
 
 Project files keep up to 50 undo steps. To stay within 32 MiB and the image limits, Liris drops the oldest undo steps first, then the farthest redo steps. If the current document alone exceeds the limit, the write fails and the saved file stays intact. A sibling `.liris-lock` file coordinates concurrent edits. New projects and SVG exports refuse to replace files. Use `liris draw export lake.json -` for SVG on standard output. Other Draw commands emit JSON. Errors return a nonzero exit status and JSON on standard error.
+
+### Suggest guides around a small Photo corner
+
+In **Photo → Spot repair**, choose **Suggest corner guides**. Mark one small damaged spot with a click or keyboard dab. The estimator looks for two straight, contrasting edges in the surrounding source pixels. A supported spot opens a before/after review with both suggested rays marked. Apply saves the reviewed repair. Discard leaves the project untouched.
+
+```text
+liris photo suggest-repair-corner corner.json image --spec '{"points":[[42.5,37.5]],"size":16,"context_padding":32}' --if-revision 2 > suggestion.json
+change=$(python3 -c 'import json; print(json.dumps([json.load(open("suggestion.json"))["change"]]))')
+liris photo apply corner.json "$change" --if-revision 2
+```
+
+Inspect the returned change and use its three points and original brush with **preview-repair** before applying. A declined suggestion provides a reason and no edit. The workflow needs two coherent opaque tones around one small spot. Complex or curved edges, weak contrast, partial support and visible detail near the brush may cause a refusal. Use manual Guided corner, protect nearby detail or try a sampled repair when needed.

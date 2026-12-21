@@ -145,6 +145,84 @@ impl Document {
         Ok(index)
     }
 
+    /// Propose guides from an explicit marked spot without changing the document.
+    pub fn suggest_photo_repair_corner(
+        &self,
+        mut change: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        use serde_json::{Value, json};
+        let fields = change
+            .as_object_mut()
+            .ok_or("Expected one marked repair spot")?;
+        if fields.remove("op") != Some(Value::String("suggest_photo_corner".into()))
+            || fields.contains_key("method")
+            || fields.contains_key("edge_points")
+        {
+            return Err("Supply one marked spot without a repair method or existing guides".into());
+        }
+        fields.insert("method".into(), json!("guided-corner"));
+        let stroke: RepairStroke =
+            serde_json::from_value(change.clone()).map_err(|err| err.to_string())?;
+        if stroke.points.len() != 1 || stroke.preserve_edges || stroke.stroke_smoothing != 0.0 {
+            return Err("Corner suggestion expects exactly one unsmoothed dab".into());
+        }
+        stroke.settings.validate()?;
+        let padding = stroke.context_padding.unwrap_or(PHOTO_REPAIR_CONTEXT_MIN);
+        if !(PHOTO_REPAIR_CONTEXT_MIN..=PHOTO_REPAIR_CONTEXT_MAX).contains(&padding) {
+            return Err("Corner suggestion context padding must be 32–64 source pixels".into());
+        }
+        let id = self.resolve_selection(&stroke.id)?;
+        let index = self.repair_raster_target(id)?;
+        let layer = &self.layers[index];
+        let tree = crate::groups::Hierarchy::new(self)?;
+        if crate::draw_similar::ineligible_layer(self, &tree, layer).is_some() {
+            return Err("Choose an unlocked and visible raster target".into());
+        }
+        let raster = layer.raster.as_ref().expect("validated raster");
+        let size = [raster.width as usize, raster.height as usize];
+        let declined = |reason: &str| json!({"status":"declined","reason":reason});
+        if stroke.settings.opacity == 0.0 {
+            return Ok(declined("Choose a nonzero brush opacity"));
+        }
+        if !(4.0..=32.0).contains(&stroke.settings.diameter()) {
+            return Ok(declined(
+                "Choose a small marked dab, 4–32 source pixels in diameter",
+            ));
+        }
+        let mut used = 0;
+        let Some(mask) = stroke.sample_mask(size, &mut used)? else {
+            return Ok(declined("The marked dab affects no source pixels"));
+        };
+        let area = area::RepairArea::new(size, &mask, padding)?;
+        if stroke.has_protection() {
+            protect::Footprint::measure(&stroke.protected_rects, size, &mask, true)?;
+        }
+        let original = self
+            .assets
+            .0
+            .get(&raster.asset)
+            .ok_or("Missing raster asset")?;
+        let (_, _, pixels) = decode_rgba(&original.png, true)?;
+        let repair = Repair::new(size, &pixels, &mask);
+        let [x, y, _] = stroke.points[0].coordinates();
+        let mut work = Work {
+            used: 0,
+            batch: &mut used,
+        };
+        let evidence: corner::Evidence =
+            match repair.propose_corner(area.context, [x, y], &stroke.protected_rects, &mut work) {
+                Ok(evidence) => evidence,
+                Err(reason) => return Ok(declined(&reason)),
+            };
+        change["op"] = json!("repair");
+        change["id"] = json!(id);
+        change["edge_points"] = json!(evidence.points);
+        Ok(
+            json!({"status":"suggested","change":change,"evidence":evidence,
+            "marked_center":[x,y],"affected_rect":area.affected.rect(),"context_rect":area.context.rect()}),
+        )
+    }
+
     /// Renders the affected and inference areas of an explicitly targeted stroke.
     pub fn preview_photo_repair_areas(
         &self,
