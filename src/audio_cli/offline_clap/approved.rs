@@ -90,6 +90,17 @@ impl ApprovedEffect {
         )
     }
 
+    pub(crate) fn verify_automation(&self, request: &ReviewedPluginBounce) -> Result<()> {
+        if request.automation().is_some_and(|doc| {
+            doc.format != self.format
+                || doc.effect != self.effect
+                || doc.plugin_sha256 != self.digest
+        }) {
+            return Err("Request automation does not match the approved effect".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn audition(
         &self,
         project: &ProjectFile,
@@ -106,14 +117,8 @@ impl ApprovedEffect {
         let reviewed = ReviewedPluginBounce::read(packet, &initial.document, revision)?;
         let (dry, rate, frames) = reviewed.audio();
         reviewed.check_audition_window(from, to)?;
+        self.verify_automation(&reviewed)?;
         let automation = reviewed.automation();
-        if automation.is_some_and(|doc| {
-            doc.format != self.format
-                || doc.effect != self.effect
-                || doc.plugin_sha256 != self.digest
-        }) {
-            return Err("Request automation does not match the approved effect".into());
-        }
         let wet = process_cancellable(
             self.format,
             &self.path,

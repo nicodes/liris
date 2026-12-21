@@ -14,6 +14,8 @@ use super::{
     wav::{Format, header},
 };
 use crate::interchange::PackageWriter;
+mod transfer;
+pub use transfer::PluginAutomationTransfer;
 
 pub const PLUGIN_BOUNCE_MAX_WAV: usize = 8 * 1024 * 1024;
 pub const PLUGIN_BOUNCE_MAX_PACKAGE: usize = PLUGIN_BOUNCE_MAX_WAV + 128 * 1024;

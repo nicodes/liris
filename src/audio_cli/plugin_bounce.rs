@@ -4,7 +4,8 @@ use liris::{
     ProjectEdit, ProjectError, ProjectFile,
     plugin_bounce::{
         PLUGIN_AUTOMATION_MAX_BYTES, PLUGIN_BOUNCE_MAX_PACKAGE, PLUGIN_BOUNCE_MAX_WAV,
-        PluginAutomation, PreparedPluginBounce, ReviewedPluginBounce, write_plugin_bounce_package,
+        PluginAutomation, PluginAutomationTransfer, PreparedPluginBounce, ReviewedPluginBounce,
+        write_plugin_bounce_package,
     },
 };
 use serde_json::{Value, json};
@@ -16,6 +17,8 @@ pub(crate) const VERBS: &[&str] = &[
     "export-plugin-bounce",
     "read-plugin-automation",
     "edit-plugin-automation",
+    "preview-plugin-automation-transfer",
+    "transfer-plugin-automation",
     "inspect-plugin-bounce",
     "audition-plugin-bounce",
     "render-plugin-audition",
@@ -29,6 +32,36 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         return Some(super::offline_clap::describe(
             verb == "discover-plugin-parameters",
         ));
+    }
+    if matches!(
+        verb,
+        "preview-plugin-automation-transfer" | "transfer-plugin-automation"
+    ) {
+        let write = verb == "transfer-plugin-automation";
+        let output = if write { " OUTPUT.zip|-" } else { "" };
+        let review = if write { " --review DIGEST" } else { "" };
+        let mut arguments = vec![
+            argument("project", "project-file", true),
+            argument("request", "bounce-request-zip", true),
+        ];
+        let mut options = vec![
+            option("approved-plugin", "local-approved-effect-json", true),
+            option("if-revision", "nonnegative-integer", true),
+        ];
+        if write {
+            arguments.push(argument("output", "new-request-zip-or-stdout", true));
+            options.push(option("review", "preview-review-digest", true));
+        }
+        arguments.push(argument("edit", "plugin-automation-transfer-json", true));
+        let edit = json!({"action":"copy","parameter":7,"from":12,"to":40,"at":100});
+        return Some(json!({
+            "verb":verb,"syntax":format!("liris audio {verb} PROJECT REQUEST.zip{output} EDIT_JSON --approved-plugin FILE.json --if-revision N{review}"),
+            "examples":[format!("liris audio {verb} session.json request.zip{} '{edit}' --approved-plugin approved.json --if-revision 2{}",
+                if write {" adjusted.zip"} else {""},if write {" --review \"$review\""} else {""})],
+            "arguments":arguments,"options":options,"edit":edit,
+            "behavior":"Moves or copies one pinned native parameter over disjoint half-open ranges in one request. Offset zero is the start of the request WAV. Preview lists displaced events and restoration points. Replace existing destination events only with replace:true.",
+            "limits":"Requires known saved values at or before each start. Move additionally needs a known value strictly before its source start. Apply writes a new ZIP with unchanged dry WAV and project. It never reads or executes the plug-in binary. A later render still requires its separate existing execution approval. Event restoration does not guarantee a processor's internal DSP state."
+        }));
     }
     let take = || {
         vec![
@@ -171,6 +204,7 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
     let file_count = match verb.as_str() {
         "plugin-bounce-tracks" => 0,
         "export-plugin-bounce" | "read-plugin-automation" | "render-plugin-audition" => 1,
+        "transfer-plugin-automation" => 3,
         _ => 2,
     };
     if args.len() < file_count {
@@ -227,6 +261,44 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
             no_leftover(flags)?;
             let bytes = reviewed.with_automation(automation)?;
             write_package(&files[1], revision, &bytes)
+        }
+        "preview-plugin-automation-transfer" | "transfer-plugin-automation" => {
+            let apply = verb == "transfer-plugin-automation";
+            let review = apply
+                .then(|| required(&mut flags, "--review"))
+                .transpose()?;
+            let approved = super::offline_clap::approved::ApprovedEffect::read(required(
+                &mut flags,
+                "--approved-plugin",
+            )?)?;
+            no_leftover(flags)?;
+            let input = files.last().expect("validated transfer arguments");
+            if input.len() > 1024 {
+                return Err("Plug-in transfer edit exceeds 1024 bytes".into());
+            }
+            let edit: PluginAutomationTransfer = serde_json::from_str(input)
+                .map_err(|error| format!("Invalid plug-in transfer edit: {error}"))?;
+            let reviewed = ReviewedPluginBounce::read(
+                &read(&files[0], PLUGIN_BOUNCE_MAX_PACKAGE)?,
+                &snapshot.document,
+                revision,
+            )?;
+            approved.verify_automation(&reviewed)?;
+            let plan = reviewed.preview_automation_transfer(&edit)?;
+            let updated = review
+                .map(|token| reviewed.transfer_automation(&edit, token))
+                .transpose()?;
+            let current = project.read().map_err(|error| error.to_string())?;
+            if current.revision != revision {
+                return Err(ProjectError::Conflict {
+                    current_revision: current.revision,
+                }
+                .to_string());
+            }
+            if let Some(bytes) = updated {
+                return write_package(&files[1], revision, &bytes);
+            }
+            Ok(Some(plan))
         }
         "process-plugin-bounce" => {
             super::offline_clap::run(project, snapshot, files, flags).map(Some)

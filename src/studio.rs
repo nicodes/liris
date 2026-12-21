@@ -1161,6 +1161,12 @@ pub(super) fn help() -> Value {
     });
     help["canvas_penpot"] = crate::canvas::penpot::help();
 
+    help["plugin_automation_transfer"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/plugin-automation-transfer-preview with revision, packet_base64 and edit",
+        "apply":"POST [PROJECT_PREFIX]/plugin-automation-transfer with the same input and the preview review digest",
+        "example":{"action":"copy","parameter":7,"from":12,"to":40,"at":100},
+        "scope":"The request must match the effect named by the Studio approval manifest. Apply only downloads a revised request."
+    });
     help["audio_mix_transfer"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and change",
         "apply":"POST [PROJECT_PREFIX]/apply with expected revision and the reviewed edit",
@@ -5582,7 +5588,10 @@ impl Post {
         }
         if matches!(
             endpoint,
-            "plugin-automation-read" | "plugin-automation-export"
+            "plugin-automation-read"
+                | "plugin-automation-export"
+                | "plugin-automation-transfer-preview"
+                | "plugin-automation-transfer"
         ) {
             return plugin_bounce::Automation::parse(project, endpoint, query)
                 .map(Self::PluginAutomation);

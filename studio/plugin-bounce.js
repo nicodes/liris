@@ -21,6 +21,29 @@ function pluginBounceMarkup() {
           <summary>Plug-in automation</summary>
           <label>Existing request ZIP <input id="plugin-bounce-automation-packet" type="file" accept=".zip,application/zip"></label>
           <button type="button" id="plugin-bounce-automation-load">Load automation</button>
+          <details id="plugin-bounce-transfer" hidden>
+            <summary>Transfer approved automation</summary>
+            <p>Use the request ZIP above. Offsets start at the first sample of its WAV. The preview and download leave the draft and project alone. They do not run the effect.</p>
+            <div class="plugin-bounce-actions">
+              <label>Transfer action <select id="plugin-bounce-transfer-action">
+                <option value="copy">Copy range</option><option value="move">Move range</option>
+              </select></label>
+              <label>Native parameter ID <input id="plugin-bounce-transfer-parameter" type="number" min="0" max="4294967294" step="1" required></label>
+              <label>Source offset <input id="plugin-bounce-transfer-from" type="number" min="0" max="999999" step="1" required></label>
+              <label>Source end offset, exclusive <input id="plugin-bounce-transfer-to" type="number" min="1" max="1000000" step="1" required></label>
+              <label>Destination offset <input id="plugin-bounce-transfer-at" type="number" min="0" max="999999" step="1" required></label>
+            </div>
+            <label><input id="plugin-bounce-transfer-replace" type="checkbox"> Replace destination events</label>
+            <div class="plugin-bounce-actions">
+              <button type="button" id="plugin-bounce-transfer-preview">Preview parameter transfer</button>
+              <button type="button" id="plugin-bounce-transfer-apply">Download transferred request</button>
+            </div>
+            <p id="plugin-bounce-transfer-status" role="status"></p>
+            <details id="plugin-bounce-transfer-review" hidden>
+              <summary>Reviewed parameter events</summary>
+              <ul id="plugin-bounce-transfer-events"></ul>
+            </details>
+          </details>
           <label>Parameter catalog JSON <input id="plugin-bounce-catalog" type="file" accept=".json,application/json"></label>
           <div id="plugin-bounce-parameters-approved" hidden>
             <p id="plugin-bounce-parameters-label"></p>
@@ -182,6 +205,9 @@ function setupPluginBounce(context) {
   const get = id => document.querySelector('#plugin-bounce-'+id)
   const dialog=get('dialog')
   let pin, sourceTag, working=false, stale=false, trackInfo, checked, catalog, editableParameters=new Map()
+  let transferPlan=null
+  const transferFields=['action','parameter','from','to','at','replace']
+  const transfer = id=>get('transfer-'+id)
   let audition=null, animationFrame=0, approvedEffect=null, offlineJob=null, inspectedCatalog=null
   const listen = suffix => get('audition-'+suffix)
   const packetLimit=8*1024*1024+128*1024, wavLimit=8*1024*1024
@@ -192,6 +218,10 @@ function setupPluginBounce(context) {
     get('export').disabled=blocked || !get('track').value || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
       || start<0 || end<=start || end-start>(trackInfo?.max_frames || 0)
     get('automation-load').disabled=blocked || !get('automation-packet').files.length
+    get('transfer').hidden=!approvedEffect
+    transfer('preview').disabled=blocked || !approvedEffect || !get('automation-packet').files.length
+    transfer('apply').disabled=transfer('preview').disabled || !transferPlan?.changed || Boolean(transferPlan?.blocked)
+    for (const id of transferFields) transfer(id).disabled=working || stale
     get('automation-template').disabled=working || !!get('automation').value.trim()
     get('preview').disabled=blocked || !get('packet').files.length || !get('wav').files.length
       || !get('id').value.trim() || !get('name').value.trim()
@@ -216,6 +246,14 @@ function setupPluginBounce(context) {
     for (const id of ['track','start','end','packet','wav','id','name','automation','automation-packet','catalog','parameter','point-sample','point-value','points']) get(id).disabled=working
     get('point-set').disabled=blocked || !get('parameter').value
     get('point-remove').disabled=blocked || !get('points').value
+  }
+
+  function clearTransfer(message='') {
+    transferPlan=null
+    transfer('status').textContent=message
+    transfer('review').hidden=true
+    transfer('events').replaceChildren()
+    sync()
   }
 
   function clearReview() {
@@ -264,6 +302,7 @@ function setupPluginBounce(context) {
   }
 
   function invalidateSource() {
+    clearTransfer('Review again after preparing a request for the current revision.')
     stale=true
     const loaded=!!audition || offlineJob?.kind==='audition'
     const reading=offlineJob?.kind==='parameters'
@@ -832,6 +871,48 @@ function setupPluginBounce(context) {
     },null,2)
     sync()
   })
+  for (const id of transferFields) transfer(id).addEventListener('input',()=>clearTransfer())
+  get('automation-packet').addEventListener('input',()=>clearTransfer())
+  transfer('preview').addEventListener('click',()=>perform(async()=>{
+    clearTransfer()
+    const fields=['parameter','from','to','at'].map(transfer)
+    if (!fields.every(field=>field.reportValidity())) return
+    const [parameter,from,to,at]=fields.map(field=>field.valueAsNumber)
+    const edit={action:transfer('action').value,parameter,from,to,at,replace:transfer('replace').checked}
+    const file=get('automation-packet').files[0]
+    if (!file?.size || file.size>packetLimit) throw Error('Choose a request ZIP within its size limit.')
+    const packet_base64=await encoded(file,packetLimit)
+    const revision=pin
+    const plan=await context.reply(await send('plugin-automation-transfer-preview',upload({revision,packet_base64,edit})))
+    if (!dialog.open || stale || !sourceStillCurrent()) return
+    transferPlan={...plan,edit,file}
+    transfer('status').textContent=plan.blocked ?? (plan.changed ?
+      `Reviewed parameter ${plan.parameter}. Source offsets ${from}–${to-1}, destination ${at}–${plan.destination.to-1}.` :
+      'The saved request would have the same parameter events.')
+    const entries=[...plan.destination.events.map(point=>['Write',point]),
+      ...plan.destination.replaced.map(point=>['Replace',point]),
+      ...plan.restoration.map(point=>['Restore',point])]
+    if (plan.source.reset!==null) entries.push(['Reset source',{sample:from,value:plan.source.reset}])
+    transfer('events').replaceChildren(...entries.map(([label,point])=>{
+      const item=document.createElement('li')
+      item.textContent=`${label} at offset ${point.sample} · ${point.value}`
+      return item
+    }))
+    transfer('review').hidden=!entries.length
+  }))
+  transfer('apply').addEventListener('click',()=>perform(async()=>{
+    const plan=transferPlan
+    if (!plan?.changed || plan.blocked || !sourceStillCurrent() || get('automation-packet').files[0]!==plan.file) return
+    const revision=pin
+    const packet_base64=await encoded(plan.file,packetLimit)
+    const response=await send('plugin-automation-transfer',upload({revision,packet_base64,edit:plan.edit,review:plan.review}))
+    if (!response.ok) await context.reply(response)
+    const packet=await response.blob()
+    if (await context.current(revision,()=>dialog.open && transferPlan===plan)) {
+      context.download(packet,'transferred-plugin-request.zip')
+      clearTransfer('Transferred request ZIP downloaded.')
+    }
+  }))
   get('automation-load').addEventListener('click',()=>perform(async()=>{
     const file=get('automation-packet').files[0]
     if (!file?.size || file.size>packetLimit) throw Error('Choose a request ZIP within its size limit.')
@@ -903,6 +984,7 @@ function setupPluginBounce(context) {
   })
   dialog.addEventListener('close',()=>{
     clearAudition()
+    clearTransfer()
     get('parameters-consent').checked=false
     context.focus()
   })
@@ -920,6 +1002,8 @@ function setupPluginBounce(context) {
     clearCatalog()
     refreshPoints()
     get('automation-details').open=false
+    get('transfer').open=false
+    clearTransfer()
     get('advanced').open=false
     get('vst3').open=false
     get('audition').open=false

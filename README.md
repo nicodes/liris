@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fc914c6d4aa1f6446f7792d3e90c49757fac8717a94983546a914590e621c1a8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f7e86a2fd0cfa8472bf82c0e7b547d29ec90ecd9a01f7aaee1b59648c9e48741 -->
 
 # Liris
 
@@ -4507,6 +4507,19 @@ liris audio render-plugin-audition original.json processing.zip --approved-plugi
 ```
 
 In **External plug-in bounce → Compare dry and processed audio**, select the request ZIP, review the effect, and check the one-use consent before choosing **Render and load audition**. Cancel can stop an outstanding render. Choose **Play** after it finishes to compare the result. A changed or replaced project invalidates the workflow. With no startup approval, Studio offers only audition of existing returns. This bounded offline job uses one effect and leaves the saved project unchanged.
+
+### Transfer approved plug-in automation
+
+In **Audio → External plug-in bounce → Plug-in automation**, select an existing request ZIP and open **Transfer approved automation**. This control is available when the local Studio session was started with an approved effect manifest matching the request. Choose a native parameter ID, a half-open source range and a destination sample within the same request. Preview any displaced and restored events, then download a new request ZIP. The saved project, source request, dry WAV and Studio automation draft stay intact.
+
+```sh
+edit='{"action":"copy","parameter":7,"from":12,"to":40,"at":100}'
+liris audio preview-plugin-automation-transfer session.json request.zip "$edit" --approved-plugin approved.json --if-revision 2 > review.json
+review=$(python3 -c 'import json; print(json.load(open("review.json"))["review"])')
+liris audio transfer-plugin-automation session.json request.zip adjusted.zip "$edit" --approved-plugin approved.json --if-revision 2 --review "$review"
+```
+
+Offsets start at zero in the request. Source and destination ranges must be disjoint. Both need a saved parameter value at or before their beginning. Moving events also needs a saved value strictly before the source so it can reset the vacated range. Set `replace:true` only after reviewing a destination collision. The edited request restores the prior event value outside the transfer. Individual processors can interpolate or carry signal history, so this does not guarantee identical rendered PCM for arbitrary effects. Preparing a request does not read or run its module. Rendering remains a separate approval.
 
 ### Read a VST3 bundle without loading the plug-in
 

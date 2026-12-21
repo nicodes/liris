@@ -2,7 +2,7 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::plugin_bounce::{
     PLUGIN_AUTOMATION_MAX_BYTES, PLUGIN_BOUNCE_MAX_PACKAGE, PLUGIN_BOUNCE_MAX_WAV,
-    PluginAutomation, PreparedPluginBounce, ReviewedPluginBounce,
+    PluginAutomation, PluginAutomationTransfer, PreparedPluginBounce, ReviewedPluginBounce,
 };
 
 pub(super) const MAX_BODY: usize =
@@ -214,7 +214,23 @@ pub(super) const MAX_AUTOMATION_UPLOAD: usize = PLUGIN_BOUNCE_MAX_PACKAGE.div_ce
 
 pub(super) struct Automation {
     project: Option<String>,
-    read: bool,
+    action: AutomationAction,
+}
+
+enum AutomationAction {
+    Read,
+    Export,
+    PreviewTransfer,
+    Transfer,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TransferUpload {
+    revision: u64,
+    packet_base64: String,
+    edit: PluginAutomationTransfer,
+    review: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -247,15 +263,20 @@ impl Automation {
         }
         Ok(Self {
             project: project.map(str::to_owned),
-            read: endpoint == "plugin-automation-read",
+            action: match endpoint {
+                "plugin-automation-read" => AutomationAction::Read,
+                "plugin-automation-export" => AutomationAction::Export,
+                "plugin-automation-transfer-preview" => AutomationAction::PreviewTransfer,
+                "plugin-automation-transfer" => AutomationAction::Transfer,
+                _ => return Err(ApiError::invalid("Unknown plug-in automation request")),
+            },
         })
     }
 
     pub(super) fn body_limit(&self) -> usize {
-        if self.read {
-            MAX_AUTOMATION_UPLOAD
-        } else {
-            PLUGIN_AUTOMATION_MAX_BYTES + 4096
+        match self.action {
+            AutomationAction::Export => PLUGIN_AUTOMATION_MAX_BYTES + 4096,
+            _ => MAX_AUTOMATION_UPLOAD,
         }
     }
 
@@ -272,7 +293,45 @@ impl Automation {
             .map_err(|_| {
                 ApiError::unavailable("Studio is preparing another audio render. Try again.")
             })?;
-        if self.read {
+        if matches!(
+            self.action,
+            AutomationAction::PreviewTransfer | AutomationAction::Transfer
+        ) {
+            let approval = studio.approved_plugin.as_ref().ok_or_else(|| {
+                ApiError::not_found("This local Studio instance has no approved offline effect.")
+            })?;
+            let request: TransferUpload =
+                serde_json::from_slice(bytes).map_err(ApiError::invalid)?;
+            let snapshot = pinned(&project, request.revision)?;
+            let packet = decode(&request.packet_base64, PLUGIN_BOUNCE_MAX_PACKAGE)?;
+            let reviewed =
+                ReviewedPluginBounce::read(&packet, &snapshot.document, request.revision)
+                    .map_err(ApiError::invalid)?;
+            approval
+                .verify_automation(&reviewed)
+                .map_err(ApiError::invalid)?;
+            let apply = matches!(self.action, AutomationAction::Transfer);
+            return match (apply, request.review) {
+                (false, None) => {
+                    let plan = reviewed
+                        .preview_automation_transfer(&request.edit)
+                        .map_err(ApiError::invalid)?;
+                    pinned(&project, request.revision)?;
+                    Ok(json_reply(StatusCode::OK, plan))
+                }
+                (true, Some(review)) => {
+                    let package = reviewed
+                        .transfer_automation(&request.edit, &review)
+                        .map_err(ApiError::invalid)?;
+                    pinned(&project, request.revision)?;
+                    attachment("application/zip", package, "transferred-plugin-request.zip")
+                }
+                _ => Err(ApiError::invalid(
+                    "Review the transfer before downloading a new package",
+                )),
+            };
+        }
+        if matches!(self.action, AutomationAction::Read) {
             let request: AutomationUpload =
                 serde_json::from_slice(bytes).map_err(ApiError::invalid)?;
             let snapshot = pinned(&project, request.revision)?;
