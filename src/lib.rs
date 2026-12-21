@@ -1486,6 +1486,7 @@ enum Change {
     },
     ConsolidateClips(audio::consolidate::ConsolidateClips),
     ApplyWaveformSync(audio::waveform_sync::SyncEdit),
+    HealAudioClip(audio::heal::HealAudioClip),
     RepeatAudioClip(audio::repeat::RepeatAudioClip),
     PrintAudioTrack(audio::mixer::print::PrintAudioTrack),
     WriteMixRange(audio::mixer::write::WriteMixRange),
@@ -2324,6 +2325,7 @@ impl Change {
             | Self::SplitClip { .. }
             | Self::ConsolidateClips(_)
             | Self::ApplyWaveformSync(_)
+            | Self::HealAudioClip(_)
             | Self::RepeatAudioClip(_)
             | Self::PrintAudioTrack(_)
             | Self::WriteMixRange(_)
@@ -2779,6 +2781,7 @@ impl Document {
                         | Change::SplitClip { .. }
                         | Change::ConsolidateClips(_)
                         | Change::ApplyWaveformSync(_)
+                        | Change::HealAudioClip(_)
                         | Change::RepeatAudioClip(_)
                         | Change::RemoveClip { .. }
                         | Change::SetTimeline { .. }
@@ -3665,6 +3668,7 @@ impl Document {
             Change::SplitClip { id, new_id, at } => self.split_clip(&id, new_id, at)?,
             Change::ConsolidateClips(edit) => self.consolidate_clips(edit)?,
             Change::ApplyWaveformSync(edit) => self.apply_waveform_sync(&edit)?,
+            Change::HealAudioClip(edit) => self.heal_audio_clip(edit)?,
             Change::RepeatAudioClip(edit) => self.repeat_audio_clip(edit)?,
             Change::PrintAudioTrack(edit) => self.print_audio_track(edit)?,
             Change::WriteMixRange(edit) => self.write_mix_range(edit)?,

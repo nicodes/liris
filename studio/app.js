@@ -1497,6 +1497,7 @@ function mount() {
   setupAudioMixer()
   setupAudioConsolidate()
   setupAudioRepeat()
+  setupAudioHeal()
   setupAudioClipGain()
   setupAudioWaveformSync()
   setupBeats()
@@ -17547,7 +17548,7 @@ function wavDepthField(id, selected = '16') {
     .map(([depth, label]) => `<option value="${depth}" ${depth===selected?'selected':''}>${label}</option>`).join('')}</select></label>`
 }
 let audioClipId, audioHead = 0, audioZoom = 1, audioPlacement
-let audioRecorder, audioMixer, openAudioConsolidate, openAudioRepeat, syncAudioRepeat
+let audioRecorder, audioMixer, openAudioConsolidate, openAudioRepeat, syncAudioRepeat, openAudioHeal, syncAudioHeal
 let audioContext, audioPlayer, audioStarting, audioMix, audioDownload, audioAudition
 const audioDrafts = new Map(), waveformCache = new Map()
 let waveformQueue = Promise.resolve()
@@ -18920,7 +18921,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${beatNoteToolDialog()}${beatUniquePatternDialog()}${beatSplitPatternDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${audioHealDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${beatNoteToolDialog()}${beatUniquePatternDialog()}${beatSplitPatternDialog()}`
 }
 
 function audioConsolidateDialog() {
@@ -19169,6 +19170,146 @@ function setupAudioRepeat() {
   })
   close.addEventListener('click',()=>dialog.close())
   dialog.addEventListener('close',()=>{invalidate();$('[data-action="audio-repeat"]')?.focus()})
+}
+
+function audioHealDialog() {
+  return `<dialog id="audio-heal-dialog" aria-labelledby="audio-heal-title">
+    <header class="between">
+      <h2 id="audio-heal-title">Heal clip cut</h2>
+      <button type="button" id="audio-heal-close">Close</button>
+    </header>
+    <p>Choose two touching clips from the same continuous source. Review the timeline and source samples before applying.</p>
+    <form id="audio-heal-form">
+      <label>Earlier clip<select name="left" required></select></label>
+      <label>Later clip<select name="right" required></select></label>
+      <p id="audio-heal-status" role="status"></p>
+      <ol id="audio-heal-ranges" hidden aria-label="Reviewed timeline and source ranges"></ol>
+      <div class="cluster">
+        <button type="submit">Preview heal</button>
+        <button type="button" class="cta" id="audio-heal-apply" disabled>Apply reviewed heal</button>
+      </div>
+    </form>
+  </dialog>`
+}
+
+function setupAudioHeal() {
+  const dialog=$('#audio-heal-dialog'), form=$('#audio-heal-form')
+  const {left,right}=form.elements
+  const preview=form.querySelector('[type=submit]'), commit=$('#audio-heal-apply')
+  const status=$('#audio-heal-status'), ranges=$('#audio-heal-ranges')
+  let session
+  const current=()=>session && mode==='audio' && session.prefix===projectPrefix && session.revision===doc?.revision
+  const clear=()=>{
+    if (session) session.review=null
+    ranges.hidden=true
+    ranges.replaceChildren()
+    commit.disabled=true
+  }
+  function controls() {
+    const valid=current() && !session.pending && !busy
+    for (const input of [left,right]) input.disabled=!valid
+    preview.disabled=!valid || !left.value || !right.value || left.value===right.value
+    commit.disabled=!valid || !session.review
+  }
+  syncAudioHeal=()=>{
+    if (!dialog.open || !session) return
+    if (session.prefix!==projectPrefix || mode!=='audio') {
+      dialog.close()
+      return
+    }
+    if (!current() && !session.saving) {
+      clear()
+      status.textContent='The project changed. Reopen Heal clip cut to review the latest clips.'
+    }
+    controls()
+  }
+  openAudioHeal=()=>{
+    if (dialog.open || busy) return
+    const clips=audioClips().slice().sort((a,b)=>a.start-b.start)
+    if (clips.length<2) return
+    const selected=currentAudioClip(), next=clips.find(clip=>selected && clip.start===selected.start+selected.length)
+    const prior=clips.find(clip=>selected && clip.start+clip.length===selected.start)
+    const label=clip=>`${audioName(clip)} · ${clip.id} · samples ${clip.start}–${clip.start+clip.length}`
+    for (const input of [left,right]) input.replaceChildren(new Option('Choose a clip',''),...clips.map(clip=>new Option(label(clip),clip.id)))
+    left.value=(next ? selected : prior ?? selected)?.id ?? ''
+    right.value=(next ?? (prior ? selected : null))?.id ?? ''
+    session={prefix:projectPrefix,revision:doc.revision}
+    clear()
+    status.textContent=''
+    stopAudio()
+    dialog.showModal()
+    left.focus()
+    controls()
+  }
+  form.addEventListener('input',()=>{
+    clear()
+    status.textContent=''
+    controls()
+  })
+  form.addEventListener('submit',async event=>{
+    event.preventDefault()
+    if (preview.disabled || !current()) return
+    const selected=session
+    const ids=[left.value,right.value]
+    if (audioClips().some(clip=>ids.includes(clip.id) && clipHasDraft(clip))) {
+      status.textContent='Apply or discard the pending clip edits before reviewing this cut.'
+      return
+    }
+    clear()
+    selected.pending=true
+    controls()
+    status.textContent='Checking sample continuity…'
+    const change={op:'heal_audio_clip',left:ids[0],right:ids[1]}
+    try {
+      const plan=await request(selected.prefix+'/preview-edit',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision:selected.revision,change}),
+      })
+      if (selected!==session || !current()) return
+      selected.review={plan,change}
+      status.textContent=`Remove cut at sample ${plan.cut}. Keep ${plan.kept}; remove ${plan.removed}. The rendered mix stays the same.`
+      ranges.replaceChildren(...[...plan.before,plan.after].map((item,index)=>{
+        const row=document.createElement('li')
+        row.textContent=`${['Earlier','Later','Healed'][index]} · Timeline [${item.start}, ${item.end}) · Source [${item.source_start}, ${item.source_end})`
+        return row
+      }))
+      ranges.hidden=false
+    } catch(error) {
+      if (selected===session && current()) status.textContent=error.message
+    } finally {
+      if (selected===session) {
+        selected.pending=false
+        syncAudioHeal()
+      }
+    }
+  })
+  commit.addEventListener('click',async()=>{
+    if (commit.disabled || !current() || !session.review) return
+    const selected=session
+    const {plan,change}=selected.review
+    clear()
+    selected.pending=selected.saving=true
+    controls()
+    try {
+      if (await apply([change],selected.revision,message=>{status.textContent=message}) && selected===session) {
+        audioClipId=plan.kept
+        dialog.close()
+        panels()
+        say('Clip cut healed.')
+      }
+    } finally {
+      if (selected===session) {
+        selected.pending=selected.saving=false
+        syncAudioHeal()
+      }
+    }
+  })
+  $('#audio-heal-close').addEventListener('click',()=>{if (!session?.saving) dialog.close()})
+  dialog.addEventListener('cancel',event=>{if(session?.saving) event.preventDefault()})
+  dialog.addEventListener('close',()=>{
+    session=null
+    focusControl($('[data-action="audio-heal"]')) || focusControl($('#audio-stage'))
+  })
 }
 
 function audioList() {
@@ -19543,6 +19684,9 @@ function audioInspector() {
   </section>
   ${audioBwfDetails(clip)}
   ${section('gain', 'Gain', [['gain_db', 'Gain (dB)', clip.gain_db]])}
+  <div class="block">
+    <button type="button" data-action="audio-heal" aria-haspopup="dialog" ${audioClips().length<2 ? 'disabled' : ''}>Heal clip cut…</button>
+  </div>
   ${audioClipGainControls(clip)}
   ${fadeControls(clip)}
   <details class="audio-precision"><summary>Position and trim</summary>
@@ -19748,6 +19892,7 @@ function syncAudioTransport() {
   $('[data-action="audio-consolidate"]').disabled = busy || !audioClips().length
   $('[data-action="audio-repeat"]').disabled = busy || !clip || itemLocked(clip) || Boolean(clip.linked_layer) || clipHasDraft(clip)
   syncAudioRepeat?.()
+  syncAudioHeal?.()
   $('#audio-zoom').disabled = !end
   syncBeatsPlayhead()
   audioMixer?.sync()
@@ -20315,6 +20460,7 @@ async function audioAction(action, value, control) {
   else if (action === 'audio-consolidate') { if (!busy) openAudioConsolidate() }
   else if (action === 'audio-waveform-sync') { if (!busy) openAudioWaveformSync() }
   else if (action === 'audio-repeat') { if (!busy) openAudioRepeat() }
+  else if (action === 'audio-heal') { if (!busy) openAudioHeal() }
   else if (action === 'audio-print-gain') openAudioClipGain(clip)
   else if (['audio-gain-nudge','audio-gain-bypass'].includes(action) && clip && !busy && !itemLocked(clip) && !clipHasDraft(clip)) {
     const values = action==='audio-gain-bypass'

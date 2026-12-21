@@ -4082,6 +4082,15 @@ impl ProjectFile {
                         "Printing an Audio track requires an expected revision".into(),
                     ));
                 }
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::HealAudioClip(_)))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Healing an Audio cut requires an expected revision and one standalone edit".into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes
                         .iter()

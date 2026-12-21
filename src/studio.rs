@@ -1155,6 +1155,11 @@ pub(super) fn help() -> Value {
         "apply":"POST the guarded edit batch with op consolidate_clips",
         "cli_describe":"liris audio describe preview-consolidate-clips"
     });
+    help["audio_heal_clip"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and a heal_audio_clip change containing left and right clip IDs",
+        "apply":"POST the same standalone change in a guarded edit batch",
+        "cli_describe":"liris audio describe preview-heal-clip"
+    });
     help["strip_silence"] = json!({
         "tracks":"GET [PROJECT_PREFIX]/strip-silence-tracks?revision=N",
         "preview":"POST [PROJECT_PREFIX]/preview-strip-silence with revision and options",

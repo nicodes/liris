@@ -62,6 +62,7 @@ pub use stems::{STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, StemsGroup, StemsOptions};
 mod range_audition;
 mod recording;
 pub use range_audition::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
+pub(crate) mod heal;
 pub(crate) mod repeat;
 mod wav;
 pub mod waveform_sync;

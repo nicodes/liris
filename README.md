@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 104b70406c7cb68c74adee08775376bee3aa8b6e0e0f9d4d6ff8af9fa040b66c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 807b0daea4825c0fceee3da0cb36d2f59d6b76c779d81cfc35ef312ec1c44d16 -->
 
 # Liris
 
@@ -3958,6 +3958,17 @@ liris audio bounce sound.json faded.wav
 ```
 
 In Studio select a clip, set the fade lengths and curves, and choose **Apply fades**. To split, set the playhead inside the clip and choose **Split**. The original keeps its fade-in and the new clip keeps the fade-out. A cut through a fade shortens it to fit. Overlapping fades multiply. Use **Clear** or set a length of zero to remove a fade. Curve names are `linear` (default), `equal-power`, `s-curve`, `exponential` and `logarithmic`.
+
+### Heal a continuous Audio cut
+
+In **Audio → Clips**, select a clip and choose **Heal clip cut** in its inspector. Choose the earlier and later clips. Preview the exact arrangement and source window, then apply to keep the earlier clip and remove the cut in one undoable edit.
+
+```text
+liris audio preview-heal-clip edit.json lead tail --if-revision 4
+liris audio heal-clip edit.json lead tail --if-revision 4
+```
+
+Both halves need to touch in timeline samples and in the same embedded source, with matching gain, mute and editorial properties. Compatible fades at the outer ends and the shared saved track's mixer processing stay intact. An unmixed standalone session with only the two clips can use its automatic layout. Locks, picture links, inner fades, retained fade fragments and unsupported source provenance require keeping the cut.
 
 ### Consolidate a range of clips on one track
 

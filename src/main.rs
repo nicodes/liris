@@ -380,6 +380,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| audio::mix_range::describe(verb))
             .or_else(|| audio::clip_gain::describe(verb))
             .or_else(|| audio::repeat::describe(verb))
+            .or_else(|| audio::heal::describe(verb))
             .or_else(|| audio::plugin_bounce::describe(verb))
             .or_else(|| audio::vst3::describe(verb))
             .or_else(|| audio::sample_browser::describe(verb))
@@ -6332,6 +6333,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && audio::consolidate::VERBS.contains(&input[0].as_str()) {
         return audio::consolidate::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Audio && audio::heal::VERBS.contains(&input[0].as_str()) {
+        return audio::heal::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Audio && audio::repeat::VERBS.contains(&input[0].as_str()) {
         return audio::repeat::run(&input[0], &input[1..]);

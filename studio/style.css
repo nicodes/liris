@@ -1695,6 +1695,13 @@ dialog button{background:#ffffff0d}
 @media(max-width:380px){#sheet-format-open span{display:none}}
 .sheet-format-color button[aria-pressed=true]{color:var(--button);background:var(--primary)}
 
+#audio-heal-dialog{width:min(500px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
+#audio-heal-form{display:grid;gap:8px;min-width:0}
+#audio-heal-form label{display:grid;gap:4px;min-width:0}
+#audio-heal-form select{width:100%;min-width:0}
+#audio-heal-ranges{margin:0;padding-inline-start:20px}
+#audio-heal-ranges li{margin-block:4px}
+#audio-heal-status,#audio-heal-ranges li{overflow-wrap:anywhere}
 .audio-view-toggle{display:flex;gap:4px;padding:5px 10px;border-bottom:1px solid #344149;background:#1c252c}
 .audio-view-toggle button{padding:5px 12px;color:#bacfd0;font-size:12px}
 .audio-view-toggle button[aria-pressed=true]{background:#264b47;color:#c4f8ee}
