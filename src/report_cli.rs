@@ -25,10 +25,23 @@ pub(super) const VERBS: &[&str] = &[
     "remove-report-reference",
     "set-report-note",
     "remove-report-note",
+    "read-report-index",
+    "preview-report-index",
+    "set-report-index",
+    "remove-report-index",
+    "set-report-index-mark",
+    "remove-report-index-mark",
     "set-report-contents",
     "remove-report-contents",
     "set-report-watermark",
     "remove-report-watermark",
+];
+
+const INDEX_MUTATIONS: &[&str] = &[
+    "set-report-index",
+    "remove-report-index",
+    "set-report-index-mark",
+    "remove-report-index-mark",
 ];
 
 const NUMBERING: &str = "decimal|lower-roman|upper-roman|lower-letter|upper-letter|none";
@@ -41,6 +54,7 @@ pub(super) fn help() -> Value {
         "tables":"Tables appear after stable paragraph anchors in insertion order at the same anchor. Cells accept UTF-8 text with optional U+2028 soft breaks. Row height is a minimum in points. Rows stay intact across page boundaries. Header rows repeat when requested. A row or group too tall for the page is reported.",
         "references":"References append text to a paragraph in insertion order. Set a stable paragraph or table target. Choose text for target prose or the table caption. Choose page for the live logical label or number for the table ordinal. The target paragraph’s own references stay out of its text label. Prefix and suffix are literal and include any desired spaces. Read-report gives the resolved value and its physical destination. Studio can jump to the destination. References print as text.",
         "notes":"Notes use stable IDs and zero-based Unicode scalar offsets in the paragraph. Footnotes use continuous decimal numbering and endnotes use continuous lower-Roman numbering. Use DOCX for editable note interchange. Moving or removing a note is required before deleting its anchor.",
+        "index":"Mark explicit terms on stable paragraphs and enable an alphabetical appendix. The index recalculates from laid-out paragraph starts. Identical normalized terms and duplicate printed page labels are grouped in physical page order. Use the searchable report PDF for output. DOCX and ODT refuse live indexes or saved marks.",
         "contents":"A generated table of contents uses built-in heading styles up to the chosen level. Place it at the start or before a stable paragraph ID. It recomputes after every edit. Preview and PDF use final page labels, and PDF entries link to their headings. Use the print PDF to preserve the live table.",
         "sources":"Save named sources with author, title, year, optional short title and HTTPS URL. Citations append to a stable paragraph in citation-ID order. An optional live bibliography lists only cited sources, sorted by case-insensitive author, year, title and source ID. It can go after a paragraph or at the end. PDF and SVG support bibliography links. DOCX and ODT refuse a saved registry.",
         "source_edits":{
@@ -187,6 +201,35 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             "FILE ID",
             "field.json method-note",
         ),
+        "read-report-index" => (vec![file], vec![], "FILE", "field.json"),
+        "preview-report-index" => (
+            vec![file],
+            vec![option("edit", "one-index-edit-json", true)],
+            "FILE --edit JSON",
+            r#"field.json --edit '{"kind":"set-index-mark","id":"harbor","mark":{"paragraph":"overview","term":"Harbor"}}'"#,
+        ),
+        "set-report-index" => (
+            vec![file],
+            vec![option("title", "single-line-text", false)],
+            "FILE [--title TITLE]",
+            "field.json --title 'Field index'",
+        ),
+        "remove-report-index" => (vec![file], vec![], "FILE", "field.json"),
+        "set-report-index-mark" => (
+            vec![file, argument("id", "stable-index-mark-id", true)],
+            vec![
+                option("paragraph", "stable-paragraph-id", true),
+                option("term", "visible-index-term", true),
+            ],
+            "FILE ID --paragraph PARAGRAPH --term TERM",
+            "field.json harbor --paragraph overview --term Harbor",
+        ),
+        "remove-report-index-mark" => (
+            vec![file, argument("id", "stable-index-mark-id", true)],
+            vec![],
+            "FILE ID",
+            "field.json harbor",
+        ),
         "set-report-contents" => (
             vec![file],
             opts(&[
@@ -216,7 +259,10 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         "remove-report-watermark" => (vec![file], vec![], "FILE", "field.json"),
         _ => return None,
     };
-    let revision_required = matches!(verb, "preview-report-sources" | "edit-report-sources");
+    let revision_required = matches!(
+        verb,
+        "preview-report-sources" | "edit-report-sources" | "preview-report-index"
+    ) || INDEX_MUTATIONS.contains(&verb);
     options.push(option(
         "if-revision",
         "nonnegative-integer",
@@ -244,6 +290,10 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             | "read-report"
             | "preview-report-sources"
             | "edit-report-sources"
+            | "read-report-index"
+            | "preview-report-index"
+            | "set-report-index"
+            | "remove-report-index"
             | "set-report-contents"
             | "remove-report-contents"
             | "set-report-watermark"
@@ -265,6 +315,9 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         }
     }
     let expected = parse::<u64>(&mut flags, "--if-revision")?;
+    if expected.is_none() && (verb == "preview-report-index" || INDEX_MUTATIONS.contains(&verb)) {
+        return Err("--if-revision is required for report index review and edits".into());
+    }
     if matches!(verb, "preview-report-sources" | "edit-report-sources") && expected.is_none() {
         return Err("--if-revision is required for report source edits".into());
     }
@@ -296,6 +349,34 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
                 .map_err(|error| error.to_string())?;
             Ok(Some(json!({"action":verb,"revision":saved.revision})))
+        }
+        "read-report-index" => {
+            check(&flags)?;
+            let report = snapshot.document.read_report(None)?;
+            Ok(Some(
+                json!({"revision":snapshot.revision,"index":report.index,
+                "settings":report.report.index,"marks":report.report.index_marks}),
+            ))
+        }
+        "preview-report-index" => {
+            let text = required(&mut flags, "--edit")?;
+            check(&flags)?;
+            if text.len() > 4096 {
+                return Err("report index preview requires one edit up to 4096 bytes".into());
+            }
+            let edit: Value = serde_json::from_str(text)
+                .map_err(|error| format!("Invalid report index edit: {error}"))?;
+            if !matches!(
+                edit["kind"].as_str(),
+                Some("set-index" | "remove-index" | "set-index-mark" | "remove-index-mark")
+            ) {
+                return Err("review requires one supported report index edit".into());
+            }
+            let mut preview = snapshot
+                .document
+                .preview_edit(json!({"op":"edit_report","edit":edit}))?;
+            preview["revision"] = json!(snapshot.revision);
+            Ok(Some(preview))
         }
         "read-report" => {
             let page = parse(&mut flags, "--page")?;
@@ -444,6 +525,14 @@ fn edit(verb: &str, id: &str, flags: &mut Flags<'_>) -> Result<Value> {
             "text":required(flags,"--text")?
         }}),
         "remove-report-note" => json!({"kind":"remove-note","id":id}),
+        "set-report-index" => {
+            json!({"kind":"set-index","index":{"title":flags.remove("--title").unwrap_or("Index")}})
+        }
+        "remove-report-index" => json!({"kind":"remove-index"}),
+        "set-report-index-mark" => json!({"kind":"set-index-mark","id":id,"mark":{
+            "paragraph":required(flags,"--paragraph")?,"term":required(flags,"--term")?
+        }}),
+        "remove-report-index-mark" => json!({"kind":"remove-index-mark","id":id}),
         "set-report-contents" => json!({"kind":"set-contents","contents":{
             "before":flags.remove("--before"),"title":flags.remove("--title").unwrap_or("Contents"),
             "levels":parse::<u8>(flags,"--levels")?.unwrap_or(3),

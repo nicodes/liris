@@ -135,6 +135,13 @@ impl Document {
             Change::SetTrack(edit) if edit.changes_output() => {
                 return self.preview_track_output(edit);
             }
+            Change::EditReport { edit } if edit.changes_index() => {
+                let candidate = self.edited_ordinary_changes([Ok(change)])?;
+                let read = candidate.read_report(None)?;
+                return Ok(
+                    serde_json::json!({"index":read.index,"settings":read.report.index,"marks":read.report.index_marks}),
+                );
+            }
             Change::EditReport {
                 edit: crate::docs::report::ReportEdit::EditSources { .. },
             } => {

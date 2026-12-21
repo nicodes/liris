@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 408505b1d5e8308d679046d032a49ec36caa4f43a20e143ba283f2c530f3a7a4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2f1ec056f4f9c69f254f6912e4b684b1b87df04c7b89d1aae40f02f0b7157b0f -->
 
 # Liris
 
@@ -7069,6 +7069,19 @@ For an image-only `ledger.pdf`, check the page ID with `read-pdf` and the word I
 ```
 
 The project saves the recognized words, confidence and bounds. Corrections change the searchable text and leave the page image intact. You can reopen, review and export without Tesseract. Use the redacted copy workflow below to conceal both the underlying pixels and the search layer.
+
+### Build a live alphabetical report index
+
+Open **Docs → Report → Alphabetical index**. Enter a term and choose its anchor paragraph. Preview the mark before applying. Set a title to print the index as an appendix. The same term can point to several paragraphs. Reflow and page numbering changes update the appendix and the page navigation in Studio.
+
+```text
+liris docs set-report-index-mark field.json harbor --paragraph overview --term Harbor --if-revision 5
+liris docs set-report-index field.json --title 'Field index' --if-revision 6
+liris docs read-report-index field.json --if-revision 7
+liris docs export-report field.json field.pdf --if-revision 7
+```
+
+An anchor points to the first laid-out page of its paragraph. Entries group by normalized spelling, ignoring capitalization, and repeated printed labels appear once. Hiding the index keeps its marks. Remove a mark before deleting its anchor. Keep the editable project and use the searchable PDF for sharing. DOCX and ODT exchange with index marks or a configured index requires removing them first.
 
 ### Add editable text and checkbox fields to a PDF
 

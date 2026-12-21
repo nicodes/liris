@@ -82,6 +82,9 @@ struct ReportSource<'a> {
 impl<'a> ReportSource<'a> {
     fn new(docs: &'a Docs) -> Result<Self, String> {
         let report = docs.report()?;
+        if report.index.is_some() || !report.index_marks.is_empty() {
+            return Err("editable DOCX and ODT cannot preserve the live report index or its marks. Keep the native report or export a print PDF.".into());
+        }
         if !report.source_registry.is_empty() {
             return Err("editable DOCX and ODT cannot preserve the source registry, live citations or bibliography. Export a print PDF instead.".into());
         }

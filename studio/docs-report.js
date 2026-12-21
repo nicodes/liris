@@ -56,6 +56,33 @@ const DocsReport = (() => {
                 </div>
               </form>
             </details>
+            <details id="report-index-panel">
+              <summary>Alphabetical index</summary>
+              <form id="report-index-form">
+                <label>Index title<input id="report-index-title" maxlength="160" required></label>
+                <div class="cluster">
+                  <button type="submit">Preview index settings</button>
+                  <button type="button" id="report-index-remove">Review hiding index</button>
+                </div>
+              </form>
+              <form id="report-index-mark-form">
+                <label>Saved mark<select id="report-index-mark-picker"></select></label>
+                <label>Term<input id="report-index-term" maxlength="160" required></label>
+                <label>Anchor paragraph<select id="report-index-paragraph" required></select></label>
+                <div class="cluster">
+                  <button type="submit">Preview index mark</button>
+                  <button type="button" id="report-index-mark-remove">Review removing mark</button>
+                </div>
+              </form>
+              <p id="report-index-status" role="status"></p>
+              <button type="button" id="report-index-apply" class="cta" disabled>Apply reviewed index change</button>
+              <div id="report-index-preview" hidden>
+                <h4>Proposed entries</h4>
+                <ul id="report-index-preview-rows"></ul>
+              </div>
+              <button type="button" id="report-index-jump" hidden>Preview index page</button>
+              <ul id="report-index-rows" aria-label="Saved index entries"></ul>
+            </details>
             <details id="report-contents-panel">
               <summary>Table of contents</summary>
               <form id="report-contents-form">
@@ -204,6 +231,7 @@ const DocsReport = (() => {
     let session, previewUrl, previewRequest, transfer
     let preferredPage = 1
     let tableRows, tableOffset
+    let indexPlan
     const url = (active, endpoint, fields = {}) =>
       active.prefix + '/' + endpoint + '?' + new URLSearchParams({revision: active.revision, ...fields})
     const current = active => Boolean(active && dialog.open && session === active && api.prefix() === active.prefix)
@@ -232,7 +260,8 @@ const DocsReport = (() => {
       el('paper-save').textContent = saved ? 'Save paper' : 'Start report'
       el('paper-panel').open = !saved
       el('download').disabled = !session.page
-      el('download-docx').hidden = !((saved?.contents || saved?.watermark) && !saved?.source_registry)
+      el('download-docx').hidden = !((saved?.contents || saved?.watermark) && !saved?.source_registry &&
+        !saved?.index && !Object.keys(saved?.index_marks || {}).length)
       el('download-docx').disabled = !session.page
       for (const field of Object.keys(paperDefaults)) set(field, (saved?.paper || paperDefaults)[field])
     }
@@ -423,6 +452,96 @@ const DocsReport = (() => {
       }))
     }
 
+    function invalidateIndex(message='') {
+      indexPlan=null
+      el('index-status').textContent=message
+      el('index-preview').hidden=true
+      el('index-preview-rows').replaceChildren()
+      el('index-apply').disabled=true
+    }
+
+    function renderIndexMark() {
+      const id=value('index-mark-picker')
+      const mark=own(session.report.index_marks || {},id)
+      set('index-term',mark?.term ?? '')
+      options('index-paragraph',paragraphs(),mark?.paragraph ?? '', 'Choose a paragraph')
+      el('index-mark-remove').disabled=!mark
+    }
+
+    function renderIndex(selection) {
+      const report=session.report
+      set('index-title',report.index?.title ?? 'Index')
+      el('index-remove').disabled=!report.index
+      options('index-mark-picker',Object.entries(report.index_marks || {}).map(([id,mark])=>[
+        id,`${mark.term} · ${short(session.paragraphs.find(item=>item.id===mark.paragraph)?.text ?? mark.paragraph)}`,
+      ]),selection,'New index mark')
+      invalidateIndex()
+      renderIndexMark()
+      renderIndexEntries()
+    }
+
+    function renderIndexEntries() {
+      const index=session.read?.index
+      el('index-jump').hidden=!index?.physical
+      el('index-rows').replaceChildren(...(index?.entries || []).map(entry=>{
+        const item=document.createElement('li')
+        const term=document.createElement('strong')
+        term.textContent=entry.term
+        item.append(term)
+        const pages=document.createElement('div')
+        pages.className='cluster'
+        for (const page of entry.pages) {
+          const link=document.createElement('button')
+          link.type='button'
+          link.textContent=`Page ${page.label}`
+          link.setAttribute('aria-label',`${entry.term}, page ${page.label} (physical ${page.physical})`)
+          link.addEventListener('click',()=>loadPage(session,page.physical))
+          pages.append(link)
+        }
+        item.append(pages)
+        return item
+      }))
+    }
+
+    async function reviewIndex(edit) {
+      const active=session
+      if (!current(active) || active.indexChecking || active.busy) return
+      invalidateIndex()
+      if (active.revision!==api.snapshot().revision) {
+        invalidateIndex('The report changed. Reload it and preview the index change again.')
+        return
+      }
+      const draft=JSON.stringify([value('index-title'),value('index-mark-picker'),value('index-term'),value('index-paragraph')])
+      active.indexChecking=true
+      el('index-status').textContent='Resolving report page references…'
+      try {
+        const proposed=await api.request(active.prefix+'/preview-edit',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({revision:active.revision,change:{op:'edit_report',edit}}),
+        })
+        if (!current(active) || draft!==JSON.stringify([value('index-title'),value('index-mark-picker'),value('index-term'),value('index-paragraph')])) return
+        if (active.revision!==api.snapshot().revision) {
+          invalidateIndex('The report changed. Reload it and preview the index change again.')
+          return
+        }
+        indexPlan={edit,active}
+        const report=proposed.index
+        const entries=report?.entries ?? []
+        el('index-preview-rows').replaceChildren(...entries.map(entry=>{
+          const row=document.createElement('li')
+          row.textContent=`${entry.term}, ${entry.labels.join(', ')}`
+          return row
+        }))
+        el('index-preview').hidden=false
+        el('index-status').textContent=`${entries.length} ${entries.length===1?'entry':'entries'} · ${report?.physical
+          ? `Appendix starts on physical page ${report.physical}.`
+          : 'No index appendix will print.'} Ready to apply.`
+        el('index-apply').disabled=false
+      } catch(error) {
+        if (current(active)) invalidateIndex(error.message)
+      } finally {active.indexChecking=false}
+    }
+
     function renderWatermark() {
       const mark = session.report.watermark
       set('watermark-text', mark?.text ?? '')
@@ -449,6 +568,7 @@ const DocsReport = (() => {
       renderNote()
       renderWatermark()
       renderContents()
+      renderIndex(selections.indexMark)
       renderStyle()
       renderAssignment()
       renderSection()
@@ -518,6 +638,7 @@ const DocsReport = (() => {
         renderResolution()
         renderNoteResolution()
         renderContentsEntries()
+        renderIndexEntries()
       } catch (error) {
         if (!pending()) return
         if (active.page) set('page', String(active.page))
@@ -549,7 +670,7 @@ const DocsReport = (() => {
     function selected() {
       return {
         style: value('style-picker'), paragraph: value('assignment-paragraph'), section: value('section-picker'),
-        table: value('table-picker'), reference: value('reference-picker'), note: value('note-picker'), sources: sourceControls.selection(),
+        table: value('table-picker'), reference: value('reference-picker'), note: value('note-picker'), indexMark: value('index-mark-picker'), sources: sourceControls.selection(),
       }
     }
 
@@ -757,6 +878,39 @@ const DocsReport = (() => {
       commit({kind:'set-watermark', watermark})
     })
     click('watermark-remove', () => commit({kind:'remove-watermark'}))
+    for (const form of ['index-form','index-mark-form']) {
+      el(form).addEventListener('input',()=>invalidateIndex())
+    }
+    onChange('index-mark-picker',()=>{
+      invalidateIndex()
+      renderIndexMark()
+    })
+    submit('index',()=>reviewIndex({kind:'set-index',index:{title:value('index-title')}}))
+    click('index-remove',()=>reviewIndex({kind:'remove-index'}))
+    submit('index-mark',()=>reviewIndex({
+      kind:'set-index-mark',id:value('index-mark-picker') || `index-${crypto.randomUUID()}`,
+      mark:{paragraph:value('index-paragraph'),term:value('index-term')},
+    }))
+    click('index-mark-remove',()=>{
+      const id=value('index-mark-picker')
+      if (id) reviewIndex({kind:'remove-index-mark',id})
+    })
+    click('index-jump',()=>{
+      const page=session.read?.index?.physical
+      if (page) loadPage(session,page)
+    })
+    click('index-apply',()=>{
+      const plan=indexPlan
+      if (!plan || !current(plan.active)) return
+      if (plan.active.revision!==api.snapshot().revision) {
+        invalidateIndex('The report changed. Reload it and preview the index change again.')
+        return
+      }
+      const edit=plan.edit
+      invalidateIndex()
+      commit(edit,{...selected(),indexMark:edit.kind==='set-index-mark'?edit.id:
+        edit.kind==='remove-index-mark'?'':value('index-mark-picker')})
+    })
     onChange('contents-page-numbers', () => {
       el('contents-leader').disabled = !el('contents-page-numbers').checked
     })

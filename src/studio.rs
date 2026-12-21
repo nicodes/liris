@@ -557,6 +557,7 @@ pub(super) fn help() -> Value {
         "inspection":"GET [PROJECT_PREFIX]/report?revision=N[&page=N]",
         "preview":"GET [PROJECT_PREFIX]/report-page.svg?revision=N&page=N",
         "export":"GET [PROJECT_PREFIX]/report.pdf?revision=N",
+        "index_review":"POST [PROJECT_PREFIX]/preview-edit with revision and an edit_report index change. Apply the same reviewed change with the same saved revision.",
         "scope":crate::report_cli::help()
     });
     help["draw_key_shift"] = json!({

@@ -3486,6 +3486,15 @@ impl ProjectFile {
                     ));
                 }
                 if expected_revision.is_none()
+                    && changes.iter().any(
+                        |change| matches!(change,Change::EditReport {edit} if edit.changes_index()),
+                    )
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Report index edits require an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
                     && changes.iter().any(|change| {
                         matches!(
                             change,

@@ -6,7 +6,9 @@ use super::{Docs, Paragraph, ParagraphStyle, validate_id};
 use crate::Document;
 
 pub(super) mod exchange;
+mod index;
 mod layout;
+pub use index::{IndexPage, IndexRead, ReportIndex, ReportIndexMark};
 mod paint;
 mod sources;
 mod watermark;
@@ -301,6 +303,10 @@ pub struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contents: Option<ReportContents>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<ReportIndex>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub index_marks: BTreeMap<String, ReportIndexMark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watermark: Option<ReportWatermark>,
     #[serde(default, skip_serializing_if = "ReportSources::is_empty")]
     pub source_registry: ReportSources,
@@ -319,6 +325,8 @@ impl Report {
             table_order: Vec::new(),
             notes: BTreeMap::new(),
             contents: None,
+            index: None,
+            index_marks: BTreeMap::new(),
             watermark: None,
             source_registry: ReportSources::default(),
         }
@@ -330,6 +338,7 @@ impl Report {
         paragraphs: &[Paragraph],
     ) -> Result<(), String> {
         self.source_registry.validate(ids)?;
+        index::validate(self, ids)?;
         let ReportPaper {
             width,
             height,
@@ -604,6 +613,17 @@ pub(crate) enum ReportEdit {
         contents: ReportContents,
     },
     RemoveContents,
+    SetIndex {
+        index: ReportIndex,
+    },
+    RemoveIndex,
+    SetIndexMark {
+        id: String,
+        mark: ReportIndexMark,
+    },
+    RemoveIndexMark {
+        id: String,
+    },
     SetWatermark {
         watermark: ReportWatermark,
     },
@@ -611,6 +631,18 @@ pub(crate) enum ReportEdit {
     EditSources {
         edits: Vec<sources::SourceEdit>,
     },
+}
+
+impl ReportEdit {
+    pub(crate) fn changes_index(&self) -> bool {
+        matches!(
+            self,
+            Self::SetIndex { .. }
+                | Self::RemoveIndex
+                | Self::SetIndexMark { .. }
+                | Self::RemoveIndexMark { .. }
+        )
+    }
 }
 
 impl Docs {
@@ -664,6 +696,20 @@ impl Docs {
             return Err(
                 "move or remove the table of contents before deleting its anchor paragraph".into(),
             );
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_no_report_index_mark(&self, paragraph: &str) -> Result<(), String> {
+        if let Some(report) = &self.report
+            && let Some((id, _)) = report
+                .index_marks
+                .iter()
+                .find(|(_, mark)| mark.paragraph == paragraph)
+        {
+            return Err(format!(
+                "move or remove index mark {id:?} before deleting its paragraph"
+            ));
         }
         Ok(())
     }
@@ -764,6 +810,26 @@ impl Document {
                         .contents
                         .take()
                         .ok_or("report has no table of contents")?;
+                }
+                ReportEdit::SetIndex { index } => report.index = Some(index),
+                ReportEdit::RemoveIndex => {
+                    report
+                        .index
+                        .take()
+                        .ok_or("report has no alphabetical index")?;
+                }
+                ReportEdit::SetIndexMark { id, mark } => {
+                    docs.review.require_editable(&mark.paragraph)?;
+                    if let Some(previous) = report.index_marks.get(&id) {
+                        docs.review.require_editable(&previous.paragraph)?;
+                    }
+                    report.index_marks.insert(id, mark);
+                }
+                ReportEdit::RemoveIndexMark { id } => {
+                    if let Some(mark) = report.index_marks.get(&id) {
+                        docs.review.require_editable(&mark.paragraph)?;
+                    }
+                    remove(&mut report.index_marks, &id)?;
                 }
                 ReportEdit::SetWatermark { watermark } => {
                     report.watermark = Some(watermark);

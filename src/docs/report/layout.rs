@@ -30,6 +30,8 @@ pub struct ReportRead {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contents: Option<ContentsRead>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<super::IndexRead>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<ReportPage>,
 }
 
@@ -135,6 +137,7 @@ pub(super) struct Pagination {
     locations: ReportLocations,
     references: BTreeMap<String, ReportResolution>,
     contents: Option<ContentsRead>,
+    index: Option<super::IndexRead>,
     contents_start: Option<usize>,
     pub(super) heading_tops: BTreeMap<String, (usize, f32)>,
 }
@@ -163,6 +166,7 @@ impl Pagination {
             references: self.references,
             source_read: report.source_registry.read(),
             contents: self.contents,
+            index: self.index,
             page,
         })
     }
@@ -409,6 +413,35 @@ impl<'a> Layouter<'a> {
         {
             self.render_bibliography(bibliography)?;
         }
+        let mut index =
+            (self.report.index.is_some() || !self.report.index_marks.is_empty()).then(|| {
+                super::index::resolve(self.report, |paragraph| {
+                    let physical = self.locations.paragraphs[paragraph];
+                    let info = &self.pages[physical - 1].info;
+                    super::IndexPage {
+                        physical,
+                        label: page_label(info),
+                    }
+                })
+            });
+        if let Some(read) = &mut index
+            && let Some(settings) = &self.report.index
+            && !read.entries.is_empty()
+        {
+            self.next_page = true;
+            self.ensure_page()?;
+            read.physical = Some(self.pages.len());
+            self.generated_text_block("index-title", "index", &settings.title, true, None)?;
+            let mut heading = "";
+            for entry in &read.entries {
+                if heading != entry.heading {
+                    heading = &entry.heading;
+                    self.generated_text_block("index-heading", heading, heading, true, None)?;
+                }
+                let row = format!("{}, {}", entry.term, entry.labels.join(", "));
+                self.generated_text_block("index-entry", &entry.marks[0], &row, false, None)?;
+            }
+        }
         for page in &mut self.pages {
             let mut y = self.bottom - page.footnote_height;
             if !page.footnotes.is_empty() {
@@ -428,6 +461,7 @@ impl<'a> Layouter<'a> {
             locations: self.locations,
             references: BTreeMap::new(),
             contents: None,
+            index,
             contents_start: self.contents_start,
             heading_tops: self.heading_tops,
         })
@@ -712,33 +746,36 @@ impl<'a> Layouter<'a> {
     }
 
     fn render_bibliography(&mut self, bibliography: &super::Bibliography) -> Result<(), String> {
-        self.bibliography_block(
+        self.generated_text_block(
             "bibliography-heading",
             "bibliography",
             &bibliography.title,
+            true,
             None,
         )?;
         for (id, source) in self.report.source_registry.entries() {
-            self.bibliography_block(
+            self.generated_text_block(
                 "bibliography-entry",
                 id,
                 &super::ReportSources::entry_text(source),
+                false,
                 source.url.as_deref(),
             )?;
         }
         Ok(())
     }
 
-    fn bibliography_block(
+    fn generated_text_block(
         &mut self,
         kind: &'static str,
         id: &str,
         text: &str,
+        bold: bool,
         url: Option<&str>,
     ) -> Result<(), String> {
         let style = ReportStyle::default();
         let marks = Marks {
-            bold: (kind == "bibliography-heading").then_some(true),
+            bold: bold.then_some(true),
             underline: url.map(|_| true),
             ..Marks::default()
         };
@@ -751,7 +788,7 @@ impl<'a> Layouter<'a> {
             self.room(line.height)?;
             let physical = self.pages.len();
             if open.as_ref().is_some_and(|(page, _)| *page != physical) {
-                let (page, block) = open.take().expect("open bibliography block");
+                let (page, block) = open.take().expect("open generated text block");
                 self.pages[page - 1].blocks.push(block);
             }
             let (_, block) = open.get_or_insert_with(|| {

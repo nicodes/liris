@@ -469,6 +469,7 @@ impl Document {
         docs.review.require_editable(id)?;
         docs.require_no_report_notes(id)?;
         docs.require_no_contents_anchor(id)?;
+        docs.require_no_report_index_mark(id)?;
         docs.review.detach_comments(id);
         docs.paragraphs.remove(index);
         Ok(())

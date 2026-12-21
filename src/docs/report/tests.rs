@@ -367,3 +367,65 @@ fn report_contents_uses_final_logical_pages_and_tracks_heading_edits() {
     assert!(doc.read_report(None).unwrap().contents.is_none());
     assert!(doc.export_docx().unwrap().starts_with(b"PK"));
 }
+
+#[test]
+fn report_index_groups_stable_anchors_and_updates_page_references() {
+    let mut doc = report(&[
+        json!({"op":"add_paragraph","id":"east","text":"East stairwell."}),
+        json!({"op":"add_paragraph","id":"west","after":"east","text":"West stairwell."}),
+        edit(
+            "set-paper",
+            json!({"paper":{"width":360,"height":300,"margin":30}}),
+        ),
+        edit(
+            "set-section",
+            json!({"id":"west-section","section":{"start":"west","start_number":1,"numbering":"decimal"}}),
+        ),
+        edit("set-index", json!({"index":{"title":"Station index"}})),
+        edit(
+            "set-index-mark",
+            json!({"id":"harbor-a","mark":{"paragraph":"east","term":"Café"}}),
+        ),
+        edit(
+            "set-index-mark",
+            json!({"id":"harbor-b","mark":{"paragraph":"west","term":"CAFE\u{301}"}}),
+        ),
+        edit(
+            "set-index-mark",
+            json!({"id":"harbor-c","mark":{"paragraph":"west","term":"café"}}),
+        ),
+        edit(
+            "set-index-mark",
+            json!({"id":"buoy","mark":{"paragraph":"east","term":"Buoy"}}),
+        ),
+    ]);
+    let index = doc.read_report(None).unwrap().index.unwrap();
+    assert_eq!(index.physical, Some(3));
+    assert_eq!(index.entries[0].term, "Buoy");
+    let cafe = &index.entries[1];
+    assert_eq!(cafe.term, "Café");
+    assert_eq!(cafe.marks.len(), 3);
+    assert_eq!(
+        cafe.pages
+            .iter()
+            .map(|page| page.physical)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(cafe.labels, ["1"]);
+    assert!(doc.export_report_pdf().unwrap().starts_with(b"%PDF"));
+    assert!(
+        doc.edit(&[json!({"op":"remove_paragraph","id":"east"})])
+            .is_err()
+    );
+
+    doc.edit(&[edit("set-section", json!({"id":"west-section","section":{"start":"west","start_number":6,"numbering":"upper-roman"}}))]).unwrap();
+    assert_eq!(
+        doc.read_report(None).unwrap().index.unwrap().entries[1].labels,
+        ["1", "VI"]
+    );
+    doc.edit(&[edit("remove-index", json!({}))]).unwrap();
+    let index = doc.read_report(None).unwrap().index.unwrap();
+    assert_eq!(index.physical, None);
+    assert_eq!(index.entries.len(), 2);
+}
