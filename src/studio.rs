@@ -1190,7 +1190,7 @@ pub(super) fn help() -> Value {
         "preview":"POST [PROJECT_PREFIX]/preview-native-cached-artwork?revision=N&slot=ID",
         "place":"POST [PROJECT_PREFIX]/place-native-cached-artwork?revision=N&slot=ID&plan=TOKEN",
         "upload_media":"application/octet-stream",
-        "payload":"Exact original INDD or INDT used for Story recovery (up to 16 MiB). Places only a verified cached JPEG."
+        "payload":"Exact original INDD or INDT used for Story recovery (up to 16 MiB). Places only a verified cached JPEG or supported TIFF. TIFF requires a verified native crop."
     });
     help["canvas_sketch"] = crate::canvas::sketch_design::help();
     help["canvas_sketch_routes"] = json!({

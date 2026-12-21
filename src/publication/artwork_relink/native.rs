@@ -64,7 +64,7 @@ pub(in crate::publication) fn digest(bytes: &[u8]) -> String {
 }
 
 impl ProjectFile {
-    /// Reviews a cached native JPEG or places it using the reviewed token and revision.
+    /// Reviews a cached native picture or places it using the reviewed token and revision.
     /// Source bytes are read only from the caller, and only the placed pixels enter the edit.
     pub fn publication_cached_artwork(
         &self,
@@ -117,17 +117,14 @@ impl ProjectFile {
                 "Choose the exact original native source used to recover these stories",
             ));
         }
-        if binding.media_type == "image/tiff" {
-            return Err(invalid(
-                "Cached TIFF placement is unsupported. Export the verified rendition and provide a reviewed PNG or JPEG through Imported artwork",
-            ));
-        }
         let raster =
             verify_cached_artwork(source, index, &binding.record, frame.native_image_geometry)
                 .map_err(InvalidEdit)?;
         let info = raster.info().clone();
-        if info.media_type != "image/jpeg" || info.media_type != binding.media_type {
-            return Err(invalid("Only a verified cached JPEG can be placed"));
+        if !placement_media(info.media_type) || info.media_type != binding.media_type {
+            return Err(invalid(
+                "Placement requires a matching verified JPEG or TIFF cache",
+            ));
         }
 
         let path = self
@@ -146,7 +143,7 @@ impl ProjectFile {
         review.update(serde_json::to_vec(&frame.native_image_geometry).expect("valid native crop"));
         let token = format!("{:x}", review.finalize());
         let bytes = frame
-            .verify_cache_image(info.width, info.height, raster.into_bytes())
+            .verify_cache_image(&info, raster.into_bytes())
             .map_err(InvalidEdit)?;
         let change =
             json!({"op":"relink_publication_artwork","id":id,"image_data":STANDARD.encode(bytes)});
@@ -155,7 +152,7 @@ impl ProjectFile {
             "fit":frame.fit(),
             "fit_provenance":verified_fit_provenance(frame),
             "warning":if frame.fit() == "verified-native-crop" {
-                "Cached artwork may be reduced. Verified native scale and offset are preserved, including transparent padding. Native effects are omitted."
+                "Cached artwork may be reduced. Verified native scale and offset are preserved, including transparent padding. TIFF is normalized to PNG and proxy rounding may adjust one row. Source metadata and native effects are omitted."
             } else {
                 "Cached artwork may be reduced. Centered cover may crop pixels when no verified native viewport is carried by this project."
             }
@@ -204,6 +201,10 @@ fn verified_fit_provenance(frame: &Frame) -> &'static str {
     } else {
         "centered-cover"
     }
+}
+
+fn placement_media(media_type: &str) -> bool {
+    matches!(media_type, "image/jpeg" | "image/tiff")
 }
 
 fn record_index(id: &str) -> Option<usize> {

@@ -218,8 +218,37 @@ pub(crate) fn validate_cached_tiff(
     height: u32,
     decode: bool,
 ) -> Result<(), String> {
+    cached_tiff(bytes, width, height, decode, false).map(|_| ())
+}
+
+pub(crate) fn decode_cached_tiff_rgba(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, String> {
+    cached_tiff(bytes, width, height, true, true)
+}
+
+fn cached_tiff(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    decode: bool,
+    placement: bool,
+) -> Result<Vec<u8>, String> {
     let invalid = "unsupported cached TIFF strip layout";
     let tiff = Reader::new(bytes)?;
+    if placement
+        && (bytes.len() > 2 * 1024 * 1024
+            || width.max(height) > 2048
+            || u64::from(width) * u64::from(height) > 2_000_000
+            || tiff.scalar(266, Some(1))? != 1
+            || [290, 291, 300, 301, 318, 319, 320, 342, ICC]
+                .iter()
+                .any(|tag| tiff.fields.contains_key(tag)))
+    {
+        return Err("Cached TIFF placement requires bounded 8-bit gray or RGB in default color and sample order".into());
+    }
     let mode = tiff.scalar(COMPRESSION, Some(1))?;
     let predictor = tiff.scalar(PREDICTOR, Some(1))?;
     let samples = tiff.scalar(CHANNELS, Some(1))?;
@@ -264,6 +293,7 @@ pub(crate) fn validate_cached_tiff(
     }
     let mut seen = Vec::with_capacity(strips);
     let mut output = Vec::new();
+    let mut rgba = Vec::new();
     for (i, (start, length)) in offsets.into_iter().zip(lengths).enumerate() {
         let start = start as usize;
         let length = length as usize;
@@ -273,6 +303,11 @@ pub(crate) fn validate_cached_tiff(
             || length == 0
             || overlap(&tiff.directory, &region)
             || seen.iter().any(|other| overlap(other, &region))
+            || (placement
+                && tiff.fields.values().any(|tag| {
+                    let offset = tag.bytes.as_ptr() as usize - bytes.as_ptr() as usize;
+                    overlap(&(offset..offset + tag.bytes.len()), &region)
+                }))
         {
             return Err(invalid.into());
         }
@@ -286,9 +321,33 @@ pub(crate) fn validate_cached_tiff(
         if decode && mode == 5 {
             output.resize(required.checked_add(1).ok_or(invalid)?, 0);
             validate_lzw_strip(input, &mut output)?;
+            if placement && predictor == 2 {
+                let stride = width as usize * samples as usize;
+                for row in output[..required].chunks_exact_mut(stride) {
+                    for offset in samples as usize..row.len() {
+                        row[offset] = row[offset].wrapping_add(row[offset - samples as usize]);
+                    }
+                }
+            }
+        }
+        if placement {
+            let data = if mode == 1 {
+                input
+            } else {
+                &output[..required]
+            };
+            for pixel in data.chunks_exact(samples as usize) {
+                let color = match pixel {
+                    [gray] => [*gray, *gray, *gray, 255],
+                    [r, g, b] => [*r, *g, *b, 255],
+                    [r, g, b, a] => [*r, *g, *b, *a],
+                    _ => unreachable!("TIFF sample layout was validated"),
+                };
+                rgba.extend_from_slice(&color);
+            }
         }
     }
-    Ok(())
+    Ok(rgba)
 }
 
 fn validate_lzw_strip(mut input: &[u8], mut output: &mut [u8]) -> Result<(), String> {
@@ -525,5 +584,64 @@ pub(super) fn write(
 fn align(bytes: &mut Vec<u8>) {
     if !bytes.len().is_multiple_of(2) {
         bytes.push(0);
+    }
+}
+
+#[cfg(test)]
+mod cached_tests {
+    use super::*;
+
+    #[test]
+    fn lzw_predictor_restarts_on_each_grayscale_row() {
+        // TIFF MSB LZW codes: clear, 8, 242, 1, 250, end.
+        let strip = [0x80, 0x02, 0x1e, 0x40, 0x17, 0xd4, 0x04];
+        let count = 11u16;
+        let start = u32::from(count) * 12 + 14;
+        let mut bytes = b"II\x2a\0\x08\0\0\0".to_vec();
+        bytes.extend(count.to_le_bytes());
+        for (tag, value) in [
+            (WIDTH, 2),
+            (HEIGHT, 2),
+            (BITS, 8),
+            (COMPRESSION, 5),
+            (PHOTOMETRIC, 1),
+            (STRIP_OFFSETS, start),
+            (CHANNELS, 1),
+            (ROWS_PER_STRIP, 2),
+            (BYTE_COUNTS, strip.len() as u32),
+            (PLANAR, 1),
+            (PREDICTOR, 2),
+        ] {
+            bytes.extend(tag.to_le_bytes());
+            bytes.extend(4u16.to_le_bytes());
+            bytes.extend(1u32.to_le_bytes());
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(strip);
+        assert_eq!(
+            decode_cached_tiff_rgba(&bytes, 2, 2).unwrap(),
+            [
+                8, 8, 8, 255, 250, 250, 250, 255, 1, 1, 1, 255, 251, 251, 251, 255
+            ]
+        );
+        assert!(decode_cached_tiff_rgba(&bytes[..bytes.len() - 1], 2, 2).is_err());
+        assert!(decode_cached_tiff_rgba(&bytes, 2, 4096).is_err());
+    }
+
+    #[test]
+    fn placement_discards_metadata_but_refuses_color_profiles() {
+        let mut bytes = write(1, 1, &[[1.0, 0.0, 0.0, 0.5]], 8).unwrap();
+        assert!(decode_cached_tiff_rgba(&bytes, 1, 1).is_err());
+        let count = u16::from_le_bytes(bytes[8..10].try_into().unwrap()) as usize;
+        let icc = bytes[10..10 + count * 12]
+            .chunks_exact_mut(12)
+            .find(|record| record[..2] == ICC.to_le_bytes())
+            .unwrap();
+        icc[..2].copy_from_slice(&33333u16.to_le_bytes());
+        assert_eq!(
+            decode_cached_tiff_rgba(&bytes, 1, 1).unwrap(),
+            [255, 0, 0, 128]
+        );
     }
 }

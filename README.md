@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7dc7dba0826daff71378eed77472004edf291f9f8ef06941d0dc5ea8afe977eb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c3a49ea2b3f51a61fd63cd7171fac490071ba3ba078e347cfa80e217cdb53c22 -->
 
 # Liris
 
@@ -7769,3 +7769,14 @@ liris canvas relink-publication-artwork book.json imported-graphic-1 replacement
 ```
 
 For an approved cached JPEG, choose the original native publication in **Restore cached artwork**. Cached JPEGs can be reduced. For a supplied replacement, the crop comes from the saved project. Cache review checks it against the original native file, revision and placement before saving. Complex native image clips are refused. Older recovered projects and frames without verified viewports keep the labeled centered-cover behavior. Native artwork and linked files are never opened implicitly.
+
+### Restore verified TIFF artwork from an InDesign cache
+
+In **Imported artwork** or **Restore cached artwork**, choose the exact INDD or INDT used for story recovery. Review the proposed page with the saved crop and any transparent padding. Apply with the same revision and review token. A batch can mix JPEG and supported TIFF caches.
+
+```text
+liris canvas preview-native-cached-artwork book.json imported-graphic-1 brochure.indd --if-revision 0 --proof-output page.png
+liris canvas place-native-cached-artwork book.json imported-graphic-1 brochure.indd --if-revision 0 --plan REVIEW_TOKEN
+```
+
+A supported cache uses 8-bit grayscale, RGB or straight RGBA TIFF strips, uncompressed or LZW, in default color and sample order. TIFF placement requires a verified rectangular viewport and a matching frame fully inside the page. A frame that extends below the page can still have an extractable preview. It saves pixels as PNG without the TIFF metadata. Reduced caches can need one row of proxy rounding. The original links stay unopened and complex image clipping remains unsupported.

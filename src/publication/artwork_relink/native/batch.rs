@@ -1,7 +1,7 @@
-//! Revision-locked batch recovery of verified native JPEGs.
+//! Revision-locked batch recovery of verified native artwork.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{digest, matches_frame, record_index, verified_fit_provenance};
+use super::{digest, matches_frame, placement_media, record_index, verified_fit_provenance};
 use crate::publication::idml::{IDML_MAX_BYTES, SOURCE_CLIPPING_REFUSAL, verify_cached_artworks};
 use crate::{EditBatch, ProjectEdit, ProjectError, ProjectFile};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const MAX_SLOTS: usize = 8;
-const MAX_JPEG_BYTES: usize = 8 * 1024 * 1024;
-const MAX_JPEG_PIXELS: u64 = 8_000_000;
+const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CACHE_PIXELS: u64 = 8_000_000;
 const MAX_PROOF_PIXELS: f64 = 2_000_000.0;
 
 impl ProjectFile {
@@ -81,10 +81,10 @@ impl ProjectFile {
                         "wrong_source",
                         "Choose the exact original native source used to recover this placement",
                     )
-                } else if binding.media_type != "image/jpeg" {
+                } else if !placement_media(&binding.media_type) {
                     status(
                         "unsupported",
-                        "Only verified cached JPEG placement is supported. Use a reviewed PNG or JPEG replacement for TIFF",
+                        "Placement requires a verified JPEG or TIFF cache",
                     )
                 } else if let Some(error) = slot
                     .placement
@@ -96,7 +96,7 @@ impl ProjectFile {
                     .zip(slot.placement.as_ref())
                     .filter(|(_, frame)| matches_frame(layout, frame, &binding.record))
                 {
-                    verified.push((id, index, frame, &binding.record));
+                    verified.push((id, index, frame, binding));
                     continue;
                 } else {
                     status(
@@ -131,36 +131,33 @@ impl ProjectFile {
         if !verified.is_empty() {
             let rasters = verify_cached_artworks(
                 source,
-                verified.iter().map(|(_, index, frame, record)| {
-                    (*index, *record, frame.native_image_geometry)
+                verified.iter().map(|(_, index, frame, binding)| {
+                    (*index, &binding.record, frame.native_image_geometry)
                 }),
                 &mut cancelled,
             );
             match rasters {
                 Ok(rasters) => {
-                    for ((id, _, frame, _), result) in verified.into_iter().zip(rasters) {
+                    for ((id, _, frame, binding), result) in verified.into_iter().zip(rasters) {
                         match result {
-                            Ok(raster) if raster.info().media_type == "image/jpeg" => {
+                            Ok(raster) if raster.info().media_type == binding.media_type => {
                                 let info = raster.info().clone();
                                 bytes += info.bytes;
                                 pixels += u64::from(info.width) * u64::from(info.height);
-                                if bytes > MAX_JPEG_BYTES || pixels > MAX_JPEG_PIXELS {
-                                    rows.insert(id,status("over_budget","Combined JPEGs exceed 8 MiB or eight million decoded pixels"));
+                                if bytes > MAX_CACHE_BYTES || pixels > MAX_CACHE_PIXELS {
+                                    rows.insert(id,status("over_budget","Combined caches exceed 8 MiB or eight million decoded pixels"));
                                     continue;
                                 }
-                                let reviewed = match frame.verify_cache_image(
-                                    info.width,
-                                    info.height,
-                                    raster.into_bytes(),
-                                ) {
-                                    Ok(bytes) => bytes,
-                                    Err(error) => {
-                                        rows.insert(id, status("unsupported", &error));
-                                        continue;
-                                    }
-                                };
+                                let reviewed =
+                                    match frame.verify_cache_image(&info, raster.into_bytes()) {
+                                        Ok(bytes) => bytes,
+                                        Err(error) => {
+                                            rows.insert(id, status("unsupported", &error));
+                                            continue;
+                                        }
+                                    };
                                 placement_bytes += reviewed.len();
-                                if placement_bytes > MAX_JPEG_BYTES {
+                                if placement_bytes > MAX_CACHE_BYTES {
                                     rows.insert(
                                         id,
                                         status(
@@ -180,7 +177,7 @@ impl ProjectFile {
                                     id,
                                     status(
                                         "unsupported",
-                                        "The verified cache is not a supported JPEG",
+                                        "The verified cache format differs from the original slot binding",
                                     ),
                                 );
                             }
@@ -208,7 +205,7 @@ impl ProjectFile {
         let ready = changes.len() == selected.len();
         let mut report = json!({
             "revision":revision,"selected":selected,"ready":ready,"placements":rows,"pages":pages,
-            "warning":"Cached JPEGs may be reduced. Verified native crops retain scale, offset and transparent padding. Placements without a verified viewport use centered cover. Native effects are omitted."
+            "warning":"Cached pictures may be reduced. Verified crops retain scale, offset and transparent padding. TIFF requires a verified crop and is normalized to PNG, with up to one row of proxy rounding. JPEG without a verified viewport uses centered cover. Source metadata and native effects are omitted."
         });
         if !ready {
             if plan.is_some() {

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::{Document, Image, Placement, Raster, digest, encode_image};
 
 mod formats;
-pub(crate) use formats::validate_cached_tiff;
+pub(crate) use formats::{decode_cached_tiff_rgba, validate_cached_tiff};
 mod profile;
 
 #[cfg(test)]

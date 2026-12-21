@@ -66,6 +66,54 @@ impl NativeImageViewport {
     }
 }
 
+/// Normalize verified TIFF proxies, allowing a single rounded row of drift.
+pub(crate) fn normalize_cached_tiff_placement(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    viewport: NativeImageViewport,
+) -> Result<Vec<u8>, String> {
+    let target_height = if viewport.matches_aspect(width, height) {
+        height
+    } else {
+        let expected =
+            f64::from(width) * f64::from(viewport.source[1]) / f64::from(viewport.source[0]);
+        let difference = (expected - f64::from(height)).abs();
+        let rounded = expected.round() as u32;
+        if difference > 1.0
+            || difference > expected * 0.005
+            || !viewport.matches_aspect(width, rounded)
+        {
+            return Err("Cached TIFF does not match the verified native image aspect ratio".into());
+        }
+        rounded
+    };
+    let rgba = super::depth::decode_cached_tiff_rgba(bytes, width, height)?;
+    let rgba = if target_height == height {
+        rgba
+    } else {
+        let sample = |column: i32, row: i32| {
+            let column = column.min(width as i32 - 1) as usize;
+            let row = row.clamp(0, height as i32 - 1) as usize;
+            let offset = (row * width as usize + column) * 4;
+            rgba[offset..offset + 4]
+                .try_into()
+                .expect("RGBA image sample")
+        };
+        let mut resized = Vec::with_capacity((width * target_height) as usize * 4);
+        for row in 0..target_height {
+            let y = (f64::from(row) + 0.5) * f64::from(height) / f64::from(target_height) - 0.5;
+            for column in 0..width {
+                resized.extend_from_slice(&bilinear_sample(f64::from(column), y, &sample));
+            }
+        }
+        resized
+    };
+    Ok(std::sync::Arc::unwrap_or_clone(
+        encode_image(width, target_height, rgba)?.png,
+    ))
+}
+
 pub(crate) fn fit_native_publication_artwork(
     image: &Image,
     viewport: NativeImageViewport,
@@ -328,6 +376,33 @@ impl Document {
 #[cfg(test)]
 mod native_crop_tests {
     use super::*;
+
+    #[test]
+    fn tiff_proxy_cannot_round_an_incompatible_geometry() {
+        let viewport = NativeImageViewport {
+            source: [5898, 1517],
+            rect: [0.0, 0.0, 1.0, 1.0],
+        };
+        assert!(
+            normalize_cached_tiff_placement(&[], 1062, 270, viewport)
+                .unwrap_err()
+                .contains("aspect ratio")
+        );
+        assert!(
+            normalize_cached_tiff_placement(&[], 1062, 274, viewport)
+                .unwrap_err()
+                .contains("classic TIFF")
+        );
+        let tiny = NativeImageViewport {
+            source: [1062, 25],
+            rect: viewport.rect,
+        };
+        assert!(
+            normalize_cached_tiff_placement(&[], 100, 3, tiny)
+                .unwrap_err()
+                .contains("aspect ratio")
+        );
+    }
 
     #[test]
     fn padded_native_crop_keeps_paint_and_exact_transparent_margins() {

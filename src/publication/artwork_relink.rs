@@ -144,17 +144,30 @@ impl Frame {
 
     fn verify_cache_image(
         &self,
-        width: u32,
-        height: u32,
+        info: &crate::publication::idml::NativeCachedRasterInfo,
         bytes: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
-        let Some(NativeImageGeometry::Verified { viewport }) = self.native_image_geometry else {
-            return Ok(bytes);
+        let (width, height) = (info.width, info.height);
+        let viewport = match self.native_image_geometry {
+            Some(NativeImageGeometry::Verified { viewport }) => viewport,
+            _ if info.media_type == "image/jpeg" => return Ok(bytes),
+            _ => return Err("Cached TIFF placement requires a verified native crop. Recover the original stories again, or provide a reviewed PNG or JPEG".into()),
         };
-        if !viewport.matches_aspect(width, height) {
-            return Err("Cached JPEG does not match the verified native image aspect ratio".into());
-        }
-        let png = crate::raster::normalize_cached_jpeg_placement(&bytes, (width, height))?;
+        let png = if info.media_type == "image/tiff" {
+            if viewport.source != [info.source_width, info.source_height] {
+                return Err(
+                    "Cached TIFF source dimensions do not match the verified native image".into(),
+                );
+            }
+            crate::raster::normalize_cached_tiff_placement(&bytes, width, height, viewport)?
+        } else {
+            if !viewport.matches_aspect(width, height) {
+                return Err(
+                    "Cached JPEG does not match the verified native image aspect ratio".into(),
+                );
+            }
+            crate::raster::normalize_cached_jpeg_placement(&bytes, (width, height))?
+        };
         if png.len() > PUBLICATION_ARTWORK_SOURCE_MAX_BYTES {
             return Err("Normalized native cache exceeds the 8 MiB placement limit".into());
         }

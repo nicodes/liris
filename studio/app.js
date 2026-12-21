@@ -8401,7 +8401,7 @@ function publicationRelinkDialog() {
       <label>Graphic<select id="publication-relink-slot"></select></label>
       <p id="publication-relink-frame"></p>
       <label id="publication-relink-kind-label" hidden>Artwork source
-        <select id="publication-relink-kind"><option value="replacement">Replacement PNG or JPEG</option><option value="cached">Original native file · cached JPEG</option></select>
+        <select id="publication-relink-kind"><option value="replacement">Replacement PNG or JPEG</option><option value="cached">Original native file · cached artwork</option></select>
       </label>
       <label><span id="publication-relink-file-label">Replacement PNG or JPEG</span><input type="file" id="publication-relink-file" accept=".png,.jpg,.jpeg,image/png,image/jpeg"></label>
       <p id="publication-relink-fit" class="muted"></p>
@@ -8441,7 +8441,8 @@ function syncPublicationRelink() {
   field('slot').disabled=busy
   const cached=state.kind==='cached'
   const supported=chosen?.status!=='unsupported'
-  const eligible=chosen?.cached_artwork_format==='image/jpeg'&&chosen.status==='missing'
+  const eligible=chosen?.status==='missing'&&(chosen.cached_artwork_format==='image/jpeg'||
+    (chosen.cached_artwork_format==='image/tiff'&&chosen.fit==='verified-native-crop'))
   field('kind-label').hidden=!eligible
   field('kind').disabled=busy
   field('kind').value=state.kind
@@ -8451,7 +8452,7 @@ function syncPublicationRelink() {
   field('preview').textContent=cached?'Preview cached picture':'Preview replacement'
   field('apply').textContent=cached?'Place cached picture':'Apply replacement'
   field('close').disabled=state.working==='apply'
-  field('preview').disabled=busy||!state.file||!placement||!supported
+  field('preview').disabled=busy||!state.file||!placement||!supported||(cached&&!eligible)
   field('apply').disabled=busy||!preview
   field('image').hidden=!preview
   if (preview) field('image').src=preview.url
@@ -8517,7 +8518,8 @@ async function previewPublicationRelink() {
       const info=report.cached_rendition
       state.preview={revision,id,bytes,plan:report.plan,url:'data:image/png;base64,'+report.proof_png}
       const dimensions=(width,height)=>width+' × '+height
-      state.message=(info.reduced_proxy?'Reduced cached JPEG':'Cached JPEG')+' · '+dimensions(info.width,info.height)+' pixels (source '+dimensions(info.source_width,info.source_height)+'). '+(report.fit==='verified-native-crop'?'Verified crop preserves any transparent padding.':'Centered cover may crop pixels.')+' Review this page before placing.'
+      const format=info.media_type==='image/tiff'?'TIFF':'JPEG'
+      state.message=(info.reduced_proxy?'Reduced cached ':'Cached ')+format+' · '+dimensions(info.width,info.height)+' pixels (source '+dimensions(info.source_width,info.source_height)+'). '+(report.fit==='verified-native-crop'?'Verified crop preserves any transparent padding.':'Centered cover may crop pixels.')+(format==='TIFF'?' TIFF is placed as PNG. A reduced proxy may be rounded by one row.':'')+' Review this page before placing.'
     } else {
       if (!png.type.startsWith('image/png')) throw Error('Studio did not return an artwork preview.')
       state.preview={revision,id,bytes,url:URL.createObjectURL(png)}

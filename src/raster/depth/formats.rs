@@ -5,7 +5,7 @@ use super::*;
 
 mod rgbe;
 mod tiff;
-pub(crate) use tiff::validate_cached_tiff;
+pub(crate) use tiff::{decode_cached_tiff_rgba, validate_cached_tiff};
 
 pub(super) fn read(bytes: &[u8], format: Option<DepthFormat>) -> Result<Original, String> {
     if bytes.len() > PHOTO_DEPTH_MAX_BYTES {

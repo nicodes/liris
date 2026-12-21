@@ -40,7 +40,7 @@ pub(super) fn inspect(
         .iter()
         .any(|asset| asset.native_image_geometry.is_some())
     {
-        model.warnings.insert("Simple native raster viewports retain verified scale and offset for explicit replacement or supported JPEG caches. Native image clipping paths are unsupported.".into());
+        model.warnings.insert("Simple native raster viewports retain verified scale and offset for explicit replacement or supported JPEG and TIFF caches. Native image clipping paths are unsupported.".into());
     }
     if omitted != 0 {
         model.warnings.insert(format!(
