@@ -1908,6 +1908,7 @@ enum Change {
         new_id: String,
         frame: u32,
     },
+    JoinThroughEdit(timeline::JoinThroughEdit),
     Link {
         id: String,
         clip: String,
@@ -2408,6 +2409,7 @@ impl Change {
             | Self::PaintTexture(_)
             | Self::RemoveTexture { .. }
             | Self::RemoveMeshMap { .. }
+            | Self::JoinThroughEdit(..)
             | Self::Roll { .. }
             | Self::SaveTracks
             | Self::SaveAudioTracks
@@ -2755,6 +2757,7 @@ impl Document {
                         | Change::RetimeClip { .. }
                         | Change::ClearSpan { .. }
                         | Change::SplitLayer { .. }
+                        | Change::JoinThroughEdit(..)
                         | Change::Link { .. }
                         | Change::Unlink { .. }
                         | Change::MoveClip { .. }
@@ -4028,6 +4031,7 @@ impl Document {
             Change::SetKeepArea { id, enabled } => self.set_keep_area(&id, enabled)?,
             Change::SetOnion { id, enabled, solo } => self.set_onion(&id, enabled, solo)?,
             Change::SplitLayer { id, new_id, frame } => self.split_layer(&id, new_id, frame)?,
+            Change::JoinThroughEdit(edit) => self.join_through_edit(edit)?,
             Change::Link { id, clip } => self.link_audio(&id, &clip)?,
             Change::Unlink { id } => self.unlink_audio(&id)?,
             Change::Slip { .. }

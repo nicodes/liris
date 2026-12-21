@@ -46762,3 +46762,197 @@ fn slide_comments_preserve_anchors_and_keep_review_out_of_exports() {
     docs(&["undo", PROJECT]);
     assert_eq!(threads()["threads"][1]["id"], "tide");
 }
+
+#[test]
+fn video_through_join_retains_linked_samples_and_animated_picture() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("video", args);
+    let revision = || video(&["inspect", PROJECT])["revision"].to_string();
+    let images = workspace.0.join("frames");
+    fs::create_dir(&images).unwrap();
+    for index in 0..6 {
+        fs::write(
+            images.join(format!("shot-{index}.png")),
+            support::photo_png([index * 35, 60, 144, 255]),
+        )
+        .unwrap();
+    }
+    video(&["new", PROJECT, "--width", "8", "--height", "8"]);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "8"]);
+    video(&["place-sequence", PROJECT, "shot", "frames", "--start", "1"]);
+    fs::write(workspace.0.join("sound.wav"), support::pulse_wav(2, 48_000)).unwrap();
+    audio(&["place", PROJECT, "sound", "sound.wav", "--start", "2000"]);
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "sound",
+        "--side",
+        "in",
+        "--length",
+        "512",
+    ]);
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "sound",
+        "--side",
+        "out",
+        "--length",
+        "700",
+    ]);
+    video(&[
+        "apply",
+        PROJECT,
+        r#"[
+        {"op":"link","id":"shot","clip":"sound"},
+        {"op":"set_key","id":"shot","frame":1,"x":0},
+        {"op":"set_key","id":"shot","frame":6,"x":3}
+    ]"#,
+    ]);
+    video(&["save-tracks", PROJECT]);
+
+    let frames = || {
+        (0..8)
+            .map(|frame| {
+                let out = workspace
+                    .workspace_command(
+                        "video",
+                        &[
+                            "render",
+                            PROJECT,
+                            "-",
+                            "--format",
+                            "png",
+                            "--frame",
+                            &frame.to_string(),
+                        ],
+                    )
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                out.stdout
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = frames();
+    video(&["bounce", PROJECT, "before.wav"]);
+    video(&["split-layer", PROJECT, "shot", "tail", "--frame", "4"]);
+    let split = revision();
+    let path = workspace.0.join(PROJECT);
+    let saved = fs::read(&path).unwrap();
+    let read = video(&["find-through-edits", PROJECT, "--if-revision", &split]);
+    assert_eq!(read["candidates"][0]["frame"], 4);
+    assert_eq!(read["candidates"][0]["joinable"], true);
+    let preview = video(&[
+        "preview-join-through-edit",
+        PROJECT,
+        "shot",
+        "tail",
+        "--if-revision",
+        &split,
+    ]);
+    assert_eq!(preview["after"], json!({"start":1,"end":7}));
+    assert_eq!(preview["source"], json!({"in":0,"out":6}));
+    assert_eq!(
+        preview["linked_audio"]["after"],
+        json!({"start":2000,"offset":0,"length":12000})
+    );
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    assert_eq!(frames(), original);
+    video(&["bounce", PROJECT, "split.wav"]);
+    assert_eq!(
+        fs::read(workspace.0.join("split.wav")).unwrap(),
+        fs::read(workspace.0.join("before.wav")).unwrap()
+    );
+
+    reject(&[
+        "join-through-edit",
+        PROJECT,
+        "shot",
+        "tail",
+        "--if-revision",
+        "1",
+    ]);
+    reject(&[
+        "join-through-edit",
+        PROJECT,
+        "tail",
+        "shot",
+        "--if-revision",
+        &split,
+    ]);
+    let blocked = |expected: &str| {
+        let current = revision();
+        let read = video(&["find-through-edits", PROJECT, "--if-revision", &current]);
+        assert_eq!(read["candidates"][0]["joinable"], false);
+        assert!(
+            read["candidates"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains(expected)
+        );
+        let before = fs::read(&path).unwrap();
+        reject(&[
+            "join-through-edit",
+            PROJECT,
+            "shot",
+            "tail",
+            "--if-revision",
+            &current,
+        ]);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    };
+    video(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"set_key","id":"tail","frame":6,"x":2}]"#,
+    ]);
+    blocked("distinct");
+    video(&["undo", PROJECT]);
+    audio(&[
+        "fade-clip",
+        PROJECT,
+        "tail",
+        "--side",
+        "in",
+        "--length",
+        "10",
+    ]);
+    blocked("fade");
+    video(&["undo", PROJECT]);
+    video(&[
+        "apply",
+        PROJECT,
+        r#"[{"op":"set","id":"tail","locked":true}]"#,
+    ]);
+    blocked("locked");
+    video(&["undo", PROJECT]);
+    let current = revision();
+    video(&[
+        "join-through-edit",
+        PROJECT,
+        "shot",
+        "tail",
+        "--if-revision",
+        &current,
+    ]);
+    let lanes = video(&["lanes", PROJECT]);
+    assert_eq!(lanes["video"].as_array().unwrap().len(), 1);
+    assert_eq!(lanes["audio"].as_array().unwrap().len(), 1);
+    assert_eq!(frames(), original);
+    video(&["bounce", PROJECT, "joined.wav"]);
+    assert_eq!(
+        fs::read(workspace.0.join("joined.wav")).unwrap(),
+        fs::read(workspace.0.join("before.wav")).unwrap()
+    );
+    video(&["undo", PROJECT]);
+    let read = video(&["find-through-edits", PROJECT, "--if-revision", &revision()]);
+    assert_eq!(read["candidates"][0]["right"], "tail");
+    assert_eq!(frames(), original);
+}

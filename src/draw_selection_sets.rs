@@ -71,6 +71,13 @@ impl Library {
         self.0.is_empty()
     }
 
+    pub(crate) fn mentions_layer(&self, id: &str) -> bool {
+        self.0
+            .values()
+            .flatten()
+            .any(|member| member.kind == Kind::Layer && member.id == id && !member.missing)
+    }
+
     fn validate(&self, tree: &Hierarchy<'_>) -> Result<(), String> {
         if self.0.len() > MAX_SETS {
             return Err(format!(

@@ -29,6 +29,7 @@ pub(crate) mod sequence;
 pub(crate) mod speech;
 pub(crate) mod sprite_sheet;
 pub(crate) mod symbols;
+pub(crate) mod through_edits;
 pub(crate) mod title_holds;
 pub(crate) mod tracks;
 pub(crate) mod transcripts;
@@ -251,6 +252,9 @@ pub(super) const VERBS: &[&str] = &[
     "move-span",
     "retime-clip",
     "split-layer",
+    "find-through-edits",
+    "preview-join-through-edit",
+    "join-through-edit",
     "remove-key",
     "add-hint",
     "move-hint",

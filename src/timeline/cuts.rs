@@ -7,7 +7,9 @@ use crate::{Change, Document, audio::LinkedAudioEdit, groups::Hierarchy};
 mod gestures;
 mod retime;
 mod ripple;
+mod through;
 use gestures::SpanTarget;
+pub(crate) use through::JoinThroughEdit;
 
 #[derive(Clone, Copy, Serialize)]
 struct CutPosition {
@@ -144,6 +146,9 @@ impl Document {
                 edit: crate::sculpt::procedural::MaterialEdit::Layout { layout },
             } => return self.preview_material_layout(layout),
             Change::RenderClipGain { id } => return self.preview_render_clip_gain(id),
+            Change::JoinThroughEdit(edit) => {
+                return self.preview_join_through_edit(&edit.left, &edit.right);
+            }
             Change::EditPathEndpoints { edit } => return self.preview_path_endpoints(edit),
             Change::InsertPathAnchors { edit } => {
                 return serde_json::to_value(self.preview_insert_path_anchors(edit)?)

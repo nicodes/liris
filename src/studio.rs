@@ -417,6 +417,7 @@ pub(super) fn help() -> Value {
         },
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
         "freeze_panes":{"read":"GET [PROJECT_PREFIX]/state (docs.sheets[].freeze_panes)","edit":"POST [PROJECT_PREFIX]/apply with revision","example":{"op":"set_freeze_panes","sheet":"sheet-1","anchor":"B2"}},
+        "video_through_edits":{"read":"GET [PROJECT_PREFIX]/through-edits?revision=N","preview":"POST [PROJECT_PREFIX]/preview-edit","edit":"POST [PROJECT_PREFIX]/apply","example":{"op":"join_through_edit","left":"take","right":"take-tail"}},
         "video_clip_labels":{"read":"GET [PROJECT_PREFIX]/video-clip-labels?revision=N[&label=rose][&kind=video]","edit":"POST [PROJECT_PREFIX]/apply","example":{"op":"set_clip_label","clips":["video:cutaway"],"label":"rose"}},
         "draw_detach_symbol":"GET [PROJECT_PREFIX]/draw-detach-symbol?revision=N&id=ID with optional png=true",
         "draw_selection_sets":"GET [PROJECT_PREFIX]/draw-selection-sets?revision=N with optional name",
@@ -433,8 +434,6 @@ pub(super) fn help() -> Value {
             "default_background":"#ffffff",
             "maximum_bytes":liris::JPEG_MAX_BYTES
         },
-        "sequence_upload":sequence_upload_help(),
-        "cut_preview":cut_preview_help(),
         "timeline_edits":{
             "route":"POST [PROJECT_PREFIX]/apply",
             "set_key_example":{"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6},
@@ -445,7 +444,6 @@ pub(super) fn help() -> Value {
         },
         "video_audio_export":"GET [PROJECT_PREFIX]/video.wav?revision=N[&from=N][&to=N][&bit_depth=16|24|32f]",
         "animation_export":"GET [PROJECT_PREFIX]/export.apng?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
-        "wav_bounce":wav_bounce_capabilities(),
         "gif_export":"GET [PROJECT_PREFIX]/export.gif?revision=N[&board=ID&scale=N&background=%23RRGGBB&from=N&to=N&loop=N]",
         "gif_limits":{
             "maximum_bytes":liris::GIF_MAX_BYTES,
@@ -467,10 +465,6 @@ pub(super) fn help() -> Value {
             "media_type":"audio/wav",
             "maximum_upload_bytes":WAV_IMPORT_MAX_BYTES
         },
-        "sculpt_routes":sculpt_routes_help(),
-        "spreadsheet_edits":spreadsheet_edits_help(),
-        "docs_routes":docs_routes_help(),
-        "merge_routes":merge_routes_help(),
         "paint_edits":{
             "route":"POST [PROJECT_PREFIX]/apply",
             "example":crate::photo::paint_example(),
@@ -479,9 +473,16 @@ pub(super) fn help() -> Value {
             "coordinates":crate::photo::PAINT_COORDINATES,
             "cli_describe":"liris photo describe paint"
         },
-        "photo_routes":photo_routes,
         "examples":["liris studio drawing.json", "liris studio drawing.json --port 4391 --title Drawing"]
     });
+    help["sculpt_routes"] = sculpt_routes_help();
+    help["spreadsheet_edits"] = spreadsheet_edits_help();
+    help["docs_routes"] = docs_routes_help();
+    help["merge_routes"] = merge_routes_help();
+    help["sequence_upload"] = sequence_upload_help();
+    help["cut_preview"] = cut_preview_help();
+    help["wav_bounce"] = wav_bounce_capabilities();
+    help["photo_routes"] = photo_routes;
     help["desktop_bridge"] = json!(
         "liris studio --stdio PROJECT [--library DIR] [--sync-root DIR] [--title NAME] [--org-socket PATH --org-service-uid UID]"
     );
@@ -1750,6 +1751,7 @@ impl Studio {
                 | "mix-strip-preset"
                 | "monitor-filter-plan"
                 | "video-lanes"
+                | "through-edits"
                 | "video-clip-labels"
                 | "video-seek"
                 | "symbols"
@@ -2726,6 +2728,23 @@ impl Studio {
                 let mut report = snapshot
                     .document
                     .read_clip_labels(label.as_deref(), kind.as_deref())
+                    .map_err(render_error)?;
+                report["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, report))
+            }
+            "through-edits" => {
+                let revision = required_revision(query, "Video through edits")?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut report = snapshot
+                    .document
+                    .read_through_edits()
                     .map_err(render_error)?;
                 report["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, report))
@@ -8457,6 +8476,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/video-episode-render.js" => (
             include_bytes!("../studio/video-episode-render.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/video-through-edits.js" => (
+            include_bytes!("../studio/video-through-edits.js"),
             "text/javascript; charset=utf-8",
         ),
         "/video-captions.js" => (

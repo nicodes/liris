@@ -374,6 +374,13 @@ impl Document {
         })
     }
 
+    pub(crate) fn has_motion_through_dependency(&self, id: &str) -> bool {
+        self.motion_scene
+            .as_ref()
+            .is_some_and(|scene| scene.layers.contains_key(id))
+            || self.is_motion_matte_source(id)
+    }
+
     pub(crate) fn has_motion_depth(&self, id: &str) -> bool {
         self.motion_scene
             .as_ref()

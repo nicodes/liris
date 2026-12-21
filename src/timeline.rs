@@ -20,6 +20,7 @@ pub use audio_keys::{
     AUDIO_KEY_MAX_FRAMES, AudioKeyChannel, AudioKeyFrame, AudioKeyOptions, AudioKeyPlan,
     AudioKeyProperty, AudioKeyRequest,
 };
+pub(crate) use cuts::JoinThroughEdit;
 mod keep_area;
 pub(crate) mod level_controls;
 pub use level_controls::{

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 879f821291c68a325fca13ccddf6e11b39c237b0275a6195ca5e31cf51d540d8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2ec17e60270d337823f08b29dddef09d481b45c88877ef4d3a5158d0d9fb5101 -->
 
 # Liris
 
@@ -3724,6 +3724,18 @@ The corner moves from (9, 13) to (34, 21). The final key offsets that movement b
 At 30 frames per second, a 900-frame image sequence lasts 30 seconds. For numbered PNGs in a folder called `beacon`, first make a timeline of that length, then use `liris video place-sequence project.json shot beacon`. Scrub to frame 899 in Studio or render it with `liris video render project.json last.png --frame 899`.
 
 Clip length and decoded pixel count are separate limits. A small 320 × 180 shot of 900 frames uses 51,840,000 decoded pixels. The same number of frames at 640 × 360 exceeds the 72 million pixel budget. The compressed size must also fit. Use smaller source images or split large material into separate projects.
+
+### Join a continuous footage cut
+
+In **Video → Timeline Inspector → Through edits**, choose a cut, review its picture range and any linked sample count, then choose **Join the cut**. The earlier clip ID stays, the later clip is removed, and nothing shifts on the timeline. Undo restores both clips.
+
+```text
+liris video find-through-edits program.json --if-revision 7
+liris video preview-join-through-edit program.json walk walk-tail --if-revision 7
+liris video join-through-edit program.json walk walk-tail --if-revision 7
+```
+
+A supported through edit uses two consecutive ordinary footage layers on one track with matching appearance, frame keys and editorial state. Their saved source and timeline windows must touch. If there is linked sound, both sides must match their source, gain, track and sample calibration and have no fade at the cut. Outer fades stay. Retimed clips, external effects and dependent artwork require separate editing. The timeline render and linked mix keep their coverage. Untimed artwork views show one layer after the join. Use **Review latest timeline** and preview again if another editor saves.
 
 ### Preview and edit cuts
 

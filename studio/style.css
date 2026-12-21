@@ -5980,3 +5980,10 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #publication-numbering-form label.publication-numbering-check{display:flex;align-items:center}
 #publication-numbering-values[hidden]{display:none}
 #publication-numbering-labels{padding-left:1.5rem;overflow-wrap:anywhere}
+
+#through-edits-dialog { width:min(530px,calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; overflow-wrap:anywhere; }
+#through-edits-dialog label { display:grid; gap:.3rem; }
+#through-edits-cut { width:100%; min-width:0; max-width:100%; }
+#through-edits-plan { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:.4rem; }
+#through-edits-plan[hidden] { display:none; }
+#through-edits-plan dd { margin:0; }

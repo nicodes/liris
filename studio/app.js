@@ -1418,6 +1418,23 @@ function mount() {
   })
   setupPngExport()
   setupVideoCut()
+  const throughEdits=VideoThroughEdits.mount({
+    revision:()=>doc?.revision, prefix:()=>projectPrefix, reload:reloadState, request, apply,
+    canOpen:()=>mode==='video' && Boolean(doc?.timeline) && !busy && !drag, pause:stopVideo,
+    label:id=>layers.has(id) ? `${title(layers.get(id))} [${id}]` : id,
+    draft:cut=>{
+      for (const id of [cut.left,cut.right]) {
+        const layer=layers.get(id), sound=linkedAudioForLayer(id)
+        if (layer && (videoSpanDrafts.has(id) || videoSpanHasKeyDraft(layer)) || sound && clipHasDraft(sound)) {
+          return 'Save or discard timing, keyframe or audio drafts for the affected clips before joining.'
+        }
+      }
+      return ''
+    },
+  })
+  document.addEventListener('click',event=>{
+    if (event.target.closest('#video-through-edits-open')) throughEdits.open()
+  })
   setupVideoSpeed()
   setupMoviePlacement()
   setupVideoLanes()
@@ -11155,6 +11172,7 @@ function videoTransport() {
     ${videoSequenceDialog()}
     ${moviePlacementDialog()}
     ${videoCutDialog()}
+    ${VideoThroughEdits.markup()}
     ${videoSpeedDialog()}
     <div id="video-span-row" hidden>
       <button type="button" id="video-span-shortcut" data-action="video-span-controls" aria-label="Edit selected layer timing">
@@ -15749,7 +15767,7 @@ function videoInspector() {
       <button type="button" id="video-settings-discard" data-action="video-discard-settings" ${draft ? '' : 'hidden'}>Discard draft</button>
     </form>
     ${layer && doc.timeline && doc.audio ? `<button type="button" data-action="video-audio-keys-open" ${lockedNodes.has(layer.id) || itemLocked(layer) ? 'disabled' : ''}>Audio to keyframes</button>` : ''}
-    ${doc.timeline ? '<button type="button" data-action="video-level-controls-open">Audio level controls</button>' : ''}
+    ${doc.timeline ? '<button type="button" id="video-through-edits-open" aria-haspopup="dialog">Through edits</button><button type="button" data-action="video-level-controls-open">Audio level controls</button>' : ''}
     ${clock ? `<p class="muted" id="video-timeline-clock">Saved movie clock ${clock.numerator}/${clock.denominator} fps</p>` : ''}
     ${revision !== doc.revision ? '<p class="muted" role="status">Timeline changed while editing.</p><button type="button" data-action="video-review-settings">Use latest revision</button>' : ''}
     ${linked ? '<p id="video-linked-fps" class="muted">Unlink all paired clips to change the frame rate.</p>' : ''}

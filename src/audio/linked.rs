@@ -9,6 +9,8 @@ use super::{
 };
 use crate::{Document, Layer, timeline::LayerSpan};
 
+mod through;
+pub(crate) use through::ThroughAudio;
 pub(super) mod window;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]

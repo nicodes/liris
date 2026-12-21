@@ -38,7 +38,7 @@ pub use mixer::{
 mod linked;
 mod pitch;
 pub(crate) use linked::ImportedAudio;
-pub(crate) use linked::LinkedAudioEdit;
+pub(crate) use linked::{LinkedAudioEdit, ThroughAudio};
 pub mod plugin_bounce;
 mod pool;
 mod sequence;
