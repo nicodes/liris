@@ -980,6 +980,12 @@ pub(super) fn help() -> Value {
         "change":{"op":"close_video_gap","track":"video-1","start":8,"end":13,"scope":"sync"}
     });
     help["caption_gestures"] = crate::video::caption_gestures::help();
+    help["video_grade_library"] = json!({
+        "export":"POST [PROJECT_PREFIX]/export-clip-grade with revision, id and name",
+        "validate":"POST [PROJECT_PREFIX]/read-clip-grade-preset with portable grade JSON",
+        "reuse":"POST [PROJECT_PREFIX]/preview-paste-attributes with revision and spec containing preset, targets and groups:[grade]",
+        "cli_describe":"liris video describe export-clip-grade"
+    });
     help["video_clip_grade"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-clip-grade",
         "apply":"POST [PROJECT_PREFIX]/apply",
@@ -5378,6 +5384,8 @@ enum Post {
     SceneDetection(Option<String>, bool),
     PasteVideoAttributes(Option<String>, bool),
     PreviewClipGrade(Option<String>),
+    ExportClipGrade(Option<String>),
+    ReadClipGradePreset,
     LevelControls(Option<String>, bool),
     DrawPerspective(Option<String>, bool),
     ArtworkGuides(Option<String>, bool),
@@ -6006,6 +6014,12 @@ impl Post {
                 project.map(str::to_owned),
                 endpoint == "preview-level-control",
             ));
+        }
+        if endpoint == "export-clip-grade" && query.is_none() {
+            return Ok(Self::ExportClipGrade(project.map(str::to_owned)));
+        }
+        if endpoint == "read-clip-grade-preset" && query.is_none() {
+            return Ok(Self::ReadClipGradePreset);
         }
         if endpoint == "preview-clip-grade" && query.is_none() {
             return Ok(Self::PreviewClipGrade(project.map(str::to_owned)));
@@ -9998,6 +10012,11 @@ where
         Post::SketchCorner(..) => (JSON, 4096, "Expected bounded sketch corner specification"),
         Post::LevelControls(..) => (JSON, 4096, "Expected bounded audio level control options"),
         Post::AudioKeys(..) => (JSON, 4096, "Expected bounded audio key options"),
+        Post::ExportClipGrade(..) | Post::ReadClipGradePreset => (
+            JSON,
+            liris::GRADE_PRESET_MAX_BYTES,
+            "Expected bounded clip grade preset JSON",
+        ),
         Post::PreviewClipGrade(..) => (JSON, 4096, "Expected bounded picture grade JSON"),
         Post::PasteVideoAttributes(..) => {
             (JSON, 16 * 1024, "Expected bounded picture attribute JSON")

@@ -46,6 +46,8 @@ impl Studio {
             | Post::SceneDetection(..)
             | Post::PasteVideoAttributes(..)
             | Post::PreviewClipGrade(..)
+            | Post::ExportClipGrade(..)
+            | Post::ReadClipGradePreset
             | Post::RecordAudio(..)
             | Post::ImportMidi(..)
             | Post::MidiInfo(..)
@@ -305,6 +307,34 @@ impl Studio {
                     json!({"revision":saved.revision})
                 };
                 Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::ReadClipGradePreset => {
+                let preset = liris::ClipGradePreset::from_json(&body).map_err(ApiError::invalid)?;
+                Ok(json_reply(StatusCode::OK, json!(preset)))
+            }
+            Post::ExportClipGrade(project) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input {
+                    revision: u64,
+                    id: String,
+                    name: String,
+                }
+                let input: Input = decode(&body, "Invalid clip grade export")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let saved = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if input.revision != saved.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: saved.revision,
+                    }));
+                }
+                let preset = saved
+                    .document
+                    .export_clip_grade(&input.id, &input.name)
+                    .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, json!(preset)))
             }
             Post::PreviewClipGrade(project) => {
                 #[derive(Deserialize)]

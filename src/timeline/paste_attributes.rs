@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Artboard, Document, Layer, groups::Matrix};
+use crate::{Artboard, ClipGradePreset, Document, Layer, groups::Matrix};
 
 const MAX_TARGETS: usize = 24;
 
@@ -14,14 +14,30 @@ enum Group {
     Framing,
     Opacity,
     Blend,
+    Grade,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VideoAttributePaste {
+    #[serde(default)]
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preset: Option<ClipGradePreset>,
     targets: Vec<String>,
     groups: Vec<Group>,
+}
+
+impl VideoAttributePaste {
+    /// Create a grade-only transfer from portable settings.
+    pub fn from_preset(preset: ClipGradePreset, targets: Vec<String>) -> Self {
+        Self {
+            source: String::new(),
+            preset: Some(preset),
+            targets,
+            groups: vec![Group::Grade],
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
@@ -87,7 +103,7 @@ impl Document {
 
     fn attribute_dependency(&self, layer: &Layer, group: Group) -> Option<&'static str> {
         let id = layer.id.as_str();
-        if group != Group::Blend
+        if matches!(group, Group::Framing | Group::Opacity)
             && (self.expressions.contains_key(id)
                 || (group == Group::Framing
                     && (self.motion_controlled_layer(id) || self.has_motion_depth(id))))
@@ -130,7 +146,7 @@ impl Document {
             || targets.len() != request.targets.len()
             || targets.contains(request.source.as_str())
             || targets.iter().any(|id| !Artboard::is_valid_id(id))
-            || !Artboard::is_valid_id(&request.source)
+            || (!request.source.is_empty() && !Artboard::is_valid_id(&request.source))
         {
             return Err(format!(
                 "Choose 1 to {MAX_TARGETS} distinct target IDs other than the source"
@@ -139,8 +155,32 @@ impl Document {
         if groups.is_empty() || groups.len() != request.groups.len() {
             return Err("Choose at least one distinct attribute group".into());
         }
-        let source = self.attribute_layer(&request.source)?;
-        let source_raster = source.raster.as_ref().expect("verified picture");
+        let source = match (request.source.as_str(), &request.preset) {
+            ("", Some(preset)) if groups == BTreeSet::from([Group::Grade]) => {
+                preset.grade()?;
+                None
+            }
+            (id, None) if !id.is_empty() => Some(self.attribute_layer(id)?),
+            _ => {
+                return Err(
+                    "Choose one saved clip, or one portable preset and only the grade group".into(),
+                );
+            }
+        };
+        let source_grade = if groups.contains(&Group::Grade) {
+            if let Some(source) = source {
+                self.require_grade_clip(source)?;
+                Some(source.clip_grade.unwrap_or_default())
+            } else {
+                request
+                    .preset
+                    .as_ref()
+                    .map(ClipGradePreset::grade)
+                    .transpose()?
+            }
+        } else {
+            None
+        };
         let mut candidate = self.clone();
         let mut rows = BTreeMap::new();
         let mut blocked = false;
@@ -158,21 +198,28 @@ impl Document {
                 }
             };
             let target_raster = target.raster.as_ref().expect("verified picture");
-            let aspect_matches = u64::from(source_raster.width) * u64::from(target_raster.height)
-                == u64::from(source_raster.height) * u64::from(target_raster.width);
+            let aspect_matches =
+                source
+                    .and_then(|layer| layer.raster.as_ref())
+                    .is_none_or(|raster| {
+                        u64::from(raster.width) * u64::from(target_raster.height)
+                            == u64::from(raster.height) * u64::from(target_raster.width)
+                    });
             let destination = &mut candidate.layers[self.layer_index(id)?];
             let mut values = BTreeMap::new();
             let mut rejected = false;
             let mut changed = false;
             for &group in &groups {
-                let reason = self
-                    .attribute_dependency(source, group)
-                    .or_else(|| self.attribute_dependency(target, group))
-                    .or(if group == Group::Framing && !aspect_matches {
-                        Some("Framing requires the same source aspect ratio")
-                    } else {
-                        None
-                    });
+                let reason = if group == Group::Grade {
+                    self.require_grade_clip(target).err()
+                } else {
+                    source
+                        .and_then(|source| self.attribute_dependency(source, group))
+                        .or_else(|| self.attribute_dependency(target, group))
+                        .or((group == Group::Framing && !aspect_matches)
+                            .then_some("Framing requires the same source aspect ratio"))
+                        .map(str::to_owned)
+                };
                 if let Some(reason) = reason {
                     values.insert(group, json!({"status":"blocked","reason":reason}));
                     rejected = true;
@@ -180,11 +227,13 @@ impl Document {
                 }
                 let (before, after, different) = match group {
                     Group::Framing => {
+                        let source = source.expect("framing uses a verified source clip");
                         let (before, after) = (Framing::from(target), Framing::from(source));
                         after.install(destination);
                         (json!(before), json!(after), before != after)
                     }
                     Group::Opacity => {
+                        let source = source.expect("opacity uses a verified source clip");
                         destination.opacity = source.opacity;
                         (
                             json!(target.opacity),
@@ -193,12 +242,21 @@ impl Document {
                         )
                     }
                     Group::Blend => {
+                        let source = source.expect("blend uses a verified source clip");
                         destination.blend = source.blend;
                         (
                             json!(target.blend),
                             json!(source.blend),
                             target.blend != source.blend,
                         )
+                    }
+                    Group::Grade => {
+                        let before = target.clip_grade.unwrap_or_default();
+                        let after = source_grade.expect("verified grade");
+                        if before != after {
+                            destination.clip_grade = (!after.is_neutral()).then_some(after);
+                        }
+                        (json!(before), json!(after), before != after)
                     }
                 };
                 changed |= different;
@@ -219,10 +277,17 @@ impl Document {
         let can_apply = !blocked && count > 0;
         if can_apply {
             candidate.validate()?;
+            if groups.contains(&Group::Grade) {
+                candidate.validate_grade_library_work()?;
+            }
+        }
+        let mut report = json!({"source":request.source,"groups":groups,"targets":rows,"can_apply":can_apply,"changed_targets":count,
+                "scope":"Timing, source assets and handles, audio, tracks, masks, effects and unselected keys remain saved as before. The composited effect of each property depends on the target shot and its surrounding layers."});
+        if let Some(preset) = &request.preset {
+            report["preset"] = json!(preset);
         }
         Ok(AttributeReview {
-            report: json!({"source":request.source,"groups":groups,"targets":rows,"can_apply":can_apply,"changed_targets":count,
-                "scope":"Timing, source assets and handles, audio, tracks, masks, effects and unselected keys remain saved as before. The composited effect of each property depends on the target shot and its surrounding layers."}),
+            report,
             candidate: can_apply.then_some(candidate),
         })
     }
@@ -278,6 +343,7 @@ mod tests {
         .unwrap();
         let request = VideoAttributePaste {
             source: "source".into(),
+            preset: None,
             targets: vec!["one".into(), "two".into()],
             groups: vec![Group::Framing, Group::Opacity],
         };
@@ -313,6 +379,51 @@ mod tests {
         assert_ne!(
             doc.attribute_frame(2).unwrap(),
             after.attribute_frame(2).unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod grade_tests {
+    use super::*;
+    use crate::{png_render::encode_png, raster::Placement};
+
+    #[test]
+    fn portable_grade_applies_only_color_and_keeps_untargeted_grades() {
+        let mut doc = Document::new(20, 12).unwrap();
+        doc.edit(&[json!({"op":"set_timeline","fps":24,"frames":12})])
+            .unwrap();
+        let png = encode_png(2, 1, [80, 110, 120, 255].repeat(2)).unwrap();
+        for (id, start, x) in [("first", 0, 9.0), ("second", 4, 2.0), ("neighbor", 8, 7.0)] {
+            doc.apply_raster(Placement::new(&png, id, x, 0.0).unwrap())
+                .unwrap();
+            doc.edit(&[json!({"op":"set_span","id":id,"start":start,"end":start+4})])
+                .unwrap();
+        }
+        doc.edit(&[json!({"op":"set_clip_grade","id":"neighbor","saturation":35})])
+            .unwrap();
+        let preset = ClipGradePreset::from_json(
+            br#"{"version":1,"name":"Cloud break","exposure":0.5,"contrast":20,"saturation":80}"#,
+        )
+        .unwrap();
+        let request =
+            VideoAttributePaste::from_preset(preset, vec!["second".into(), "first".into()]);
+        let plan = doc.review_video_attributes(&request).unwrap();
+        assert_eq!(plan.report["changed_targets"], 2);
+        let edited = plan.candidate.unwrap();
+        assert_eq!(edited.inspect()["layers"][0]["x"], 9.0);
+        assert_eq!(edited.inspect()["layers"][1]["x"], 2.0);
+        assert_eq!(
+            edited.read_clip_grade("neighbor").unwrap(),
+            doc.read_clip_grade("neighbor").unwrap()
+        );
+        assert_ne!(
+            edited.attribute_frame(4).unwrap(),
+            doc.attribute_frame(4).unwrap()
+        );
+        assert_eq!(
+            edited.attribute_frame(8).unwrap(),
+            doc.attribute_frame(8).unwrap()
         );
     }
 }

@@ -41,7 +41,7 @@ impl ClipGradeEdit {
 }
 
 impl Document {
-    fn require_grade_clip(&self, layer: &Layer) -> Result<super::LayerSpan, String> {
+    pub(crate) fn require_grade_clip(&self, layer: &Layer) -> Result<super::LayerSpan, String> {
         self.require_root_layer(&layer.id, "grade")?;
         let raster = layer
             .raster

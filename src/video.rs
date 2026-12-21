@@ -242,6 +242,7 @@ pub(super) const VERBS: &[&str] = &[
     "read-clip-grade",
     "preview-clip-grade",
     "set-clip-grade",
+    "export-clip-grade",
     "preview-reverse-keys",
     "reverse-keys",
     "place-sequence",

@@ -384,6 +384,7 @@ pub use timeline::cuts::gaps::{
     CloseVideoGap, VideoGap, VideoGapMove, VideoGapPlan, VideoGapScope, VideoGaps,
 };
 pub use timeline::frame_hold::{VideoFrameHold, VideoFrameHoldAudio, VideoFrameHoldReview};
+pub use timeline::grade_library::{ClipGradePreset, GRADE_PRESET_MAX_BYTES};
 pub use timeline::markers::{
     MAX_TIMELINE_MARKERS, TimelineMarker, TimelineMarkerEdit, TimelineMarkerKind,
     TimelineMarkerPatch,

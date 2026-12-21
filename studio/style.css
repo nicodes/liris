@@ -6313,3 +6313,15 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #sheet-views-fields label { display: grid; min-width: 0; }
 #sheet-views-fields select,
 #sheet-views-fields input { width: 100%; min-width: 0; box-sizing: border-box; }
+
+#video-paste-attributes-portable {
+  margin-block: .75rem;
+}
+#video-paste-attributes-portable label {
+  display: block;
+  margin-block: .5rem;
+}
+#video-paste-attributes-portable input {
+  box-sizing: border-box;
+  max-width: 100%;
+}

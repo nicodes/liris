@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3e182763aa1cdbe416fe09b63d716534e5dfd54868aa5580d983dbf35538fefc -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 174d4de41be4d59b0565b127d163c87d14bd59a0066ae3e9762e319bbb64bb29 -->
 
 # Liris
 
@@ -7297,6 +7297,18 @@ liris video read-clip-grade edit.json shot --if-revision 7
 ```
 
 Exposure ranges from −4 to 4 stops, contrast from −100% to 100% and saturation from 0% to 200%. Unspecified fields keep their saved values. A split or duplicate inherits the grade. Replacing picture keeps the target clip’s grade. Ordinary top-level timed rasters support up to 2,073,600 source pixels per graded clip. Multicam uses its own grade controls. Use rendered output for interchange when the destination cannot preserve the edit.
+
+### Reuse a portable clip grade
+
+In **Video → Timeline lanes → Paste attributes**, select a source and the **Grade** group to reuse the saved grade in the same project. Open **Portable grade preset** to download the source grade as version 1 JSON or choose a previously saved JSON file. Select targets and review their before and after settings. Compare the actual composited first frame for any target, then replace the reviewed grade in one edit.
+
+```text
+liris video export-clip-grade source.json blue --name 'Window light' --if-revision 3 > window.json
+liris video preview-paste-attributes edit.json --preset window.json --target first --target second --if-revision 7 --proof first
+liris video paste-attributes edit.json --preset window.json --target first --target second --if-revision 7 --plan "$plan"
+```
+
+Use the plan returned by preview. The preset carries a name and complete exposure, contrast and saturation values. A neutral preset clears the selected grades. A selected locked clip or a grade outside native limits blocks the whole selection. The review leaves source media, frame timing, framing, linked sound and unselected grades intact.
 
 ### Paste selected picture attributes between shots
 

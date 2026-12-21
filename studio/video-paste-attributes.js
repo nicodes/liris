@@ -1,19 +1,28 @@
-/* global $, doc, mode, projectPrefix, busy, request, reloadState, focusControl */
+/* global $, doc, mode, projectPrefix, busy, request, reloadState, focusControl, saveDownload */
 const VideoPasteAttributes = (() => {
   const get = name => $('#video-paste-attributes-' + name)
   const usable = () => mode === 'video' && Boolean(doc?.timeline)
   const clips = () => doc.layers.filter(layer=>layer.raster && layer.span && !layer.guide)
-  const groups = ['framing','opacity','blend']
+  const groups = ['framing','opacity','blend','grade']
   let session
   const markup = () => `
     <dialog id="video-paste-attributes-dialog" aria-labelledby="video-paste-attributes-title">
       <header class="line between"><h2 id="video-paste-attributes-title">Paste picture attributes</h2>
         <button type="button" id="video-paste-attributes-close">Close</button></header>
       <label>Source picture<select id="video-paste-attributes-source"></select></label>
+      <details id="video-paste-attributes-portable">
+        <summary>Portable grade preset</summary>
+        <label>Preset name<input id="video-paste-attributes-preset-name" maxlength="80" value="Clip grade"></label>
+        <button type="button" id="video-paste-attributes-export">Download source grade</button>
+        <label>Grade preset JSON<input id="video-paste-attributes-preset-file" type="file" accept=".json,application/json"></label>
+        <button type="button" id="video-paste-attributes-use-clip" hidden>Use saved clip source</button>
+        <p id="video-paste-attributes-preset-label"></p>
+      </details>
       <fieldset id="video-paste-attributes-groups"><legend>Attributes to replace</legend>
         <label><input name="framing" type="checkbox"> Framing</label>
         <label><input name="opacity" type="checkbox"> Opacity</label>
         <label><input name="blend" type="checkbox"> Blend</label>
+        <label><input name="grade" type="checkbox"> Grade</label>
       </fieldset>
       <fieldset id="video-paste-attributes-targets"><legend>Target pictures</legend>
         <ul id="video-paste-attributes-list"></ul>
@@ -36,9 +45,11 @@ const VideoPasteAttributes = (() => {
     </dialog>`
 
   function selection() {
+    const targets=[...get('list').querySelectorAll('input:checked')].map(input=>input.value)
+    if (session?.presetMode) return {preset:session.preset, targets, groups:['grade']}
     return {
       source:get('source').value,
-      targets:[...get('list').querySelectorAll('input:checked')].map(input=>input.value),
+      targets,
       groups:groups.filter(group=>get('groups').querySelector(`[name="${group}"]`).checked),
     }
   }
@@ -65,12 +76,19 @@ const VideoPasteAttributes = (() => {
     const pending = Boolean(state.kind)
     const selected = selection()
     const locked = pending || stale || busy
-    get('review').disabled = locked || !selected.targets.length || selected.targets.length > 24 || !selected.groups.length
+    get('review').disabled = locked || (state.presetMode && !state.preset) || !selected.targets.length || selected.targets.length > 24 || !selected.groups.length
     get('apply').disabled = locked || !state.plan
     get('refresh').hidden = !stale
     get('refresh').disabled = pending
-    get('source').disabled = pending
-    get('groups').disabled = pending
+    get('source').disabled = pending || state.presetMode
+    get('groups').disabled = pending || state.presetMode
+    get('groups').hidden = state.presetMode
+    get('preset-name').disabled = pending || state.presetMode
+    get('preset-file').disabled = pending
+    get('export').disabled = locked || state.presetMode || !selected.source
+    get('use-clip').hidden = !state.presetMode
+    get('use-clip').disabled = pending
+    get('preset-label').textContent = state.preset ? `Loaded ${state.preset.name}. Only grade will be replaced.` : ''
     get('targets').disabled = pending
     get('close').disabled = state.kind === 'apply'
     get('proof-controls').hidden = !state.plan
@@ -79,7 +97,7 @@ const VideoPasteAttributes = (() => {
   }
 
   function targets(remember=[]) {
-    const source = get('source').value
+    const source = session?.presetMode ? null : get('source').value
     get('list').replaceChildren(...clips().filter(layer=>layer.id!==source).map(layer=>{
       const li = document.createElement('li'), label = document.createElement('label'), checkbox = document.createElement('input')
       checkbox.type = 'checkbox'
@@ -103,7 +121,10 @@ const VideoPasteAttributes = (() => {
       const line = document.createElement('li')
       const summary = [id,row.status,row.reason].filter(Boolean)
       for (const [group,data] of Object.entries(row.groups || {})) {
-        const fmt = value => group==='framing' ? JSON.stringify(value) : String(value)
+        const fmt = value => {
+          if (group==='grade') return `${value.exposure} stops, ${value.contrast}% contrast, ${value.saturation}% saturation`
+          return group==='framing' ? JSON.stringify(value) : String(value)
+        }
         summary.push(data.reason ? `${group}: ${data.reason}` : `${group}: ${fmt(data.before)} → ${fmt(data.after)}`)
       }
       if (row.appearance_dependency) summary.push('Saved keys, masks or effects can still affect this shot')
@@ -163,10 +184,70 @@ const VideoPasteAttributes = (() => {
     }
   }
 
+  async function readPreset() {
+    const state=session, file=get('preset-file').files[0]
+    if (!state || state.kind || !file) return
+    const chosen=selection().targets
+    state.presetMode=true
+    state.preset=null
+    clear()
+    targets(chosen)
+    if (!file.size || file.size > 8192) {
+      state.message='Choose a nonempty clip grade JSON file of at most 8 KiB.'
+      sync()
+      return
+    }
+    const controller=new AbortController()
+    state.controller=controller
+    state.kind='preset'
+    state.message='Validating portable grade settings…'
+    sync()
+    try {
+      const preset=await request(state.prefix+'/read-clip-grade-preset',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:file,signal:controller.signal,
+      })
+      if (state===session && !controller.signal.aborted) {
+        state.preset=preset
+        state.message='Choose target pictures for the loaded grade.'
+      }
+    } catch(error) {
+      if (state===session && !controller.signal.aborted) state.message=error.message
+    } finally {
+      state.kind=null
+      sync()
+    }
+  }
+
+  async function downloadPreset() {
+    const state=session
+    if (!state || state.kind || state.presetMode || state.revision!==doc.revision) return
+    const controller=new AbortController()
+    state.controller=controller
+    state.kind='export'
+    sync()
+    try {
+      const preset=await request(state.prefix+'/export-clip-grade',{
+        method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+        body:JSON.stringify({revision:state.revision,id:get('source').value,name:get('preset-name').value.trim()}),
+      })
+      if (session!==state || controller.signal.aborted || state.revision!==doc.revision) return
+      saveDownload(new Blob([JSON.stringify(preset,null,2)+'\n'],{type:'application/json'}),'clip-grade.json')
+      state.message=`Exported ${preset.name} · Revision ${state.revision}`
+    } catch(error) {
+      if (state===session && !controller.signal.aborted) state.message=error.message
+    } finally {
+      state.kind=null
+      sync()
+    }
+  }
+
   function mount() {
     get('open').addEventListener('click',()=>{
       if (!usable() || busy) return
       session = {prefix:projectPrefix,revision:doc.revision,message:'Choose a source, targets and attribute groups.'}
+      get('preset-file').value=''
+      get('preset-name').value='Clip grade'
+      get('portable').open=false
       for (const input of get('groups').querySelectorAll('input')) input.checked = false
       populate(doc.selection,[])
       clear()
@@ -186,6 +267,18 @@ const VideoPasteAttributes = (() => {
       session.message = 'Review the updated selection.'
       sync()
     })
+    get('preset-file').addEventListener('change',readPreset)
+    get('export').addEventListener('click',downloadPreset)
+    get('use-clip').addEventListener('click',()=>{
+      const chosen=selection().targets
+      session.presetMode=false
+      session.preset=null
+      get('preset-file').value=''
+      targets(chosen)
+      clear()
+      session.message='Choose attributes to copy from the saved clip.'
+      sync()
+    })
     get('proof-target').addEventListener('change',()=>{get('frames').hidden=true})
     get('review').addEventListener('click',()=>call('review'))
     get('apply').addEventListener('click',()=>call('apply'))
@@ -196,7 +289,7 @@ const VideoPasteAttributes = (() => {
         await reloadState()
         if (session!==state) return
         state.revision=doc.revision
-        populate(selected.source,selected.targets)
+        populate(selected.source || get('source').value,selected.targets)
         clear()
         state.message=`Revision ${doc.revision} loaded. Review the selection again.`
       } catch(error) {

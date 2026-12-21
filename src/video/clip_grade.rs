@@ -4,11 +4,26 @@ use serde_json::{Value, json};
 
 use crate::{Result, argument, finite_number, option};
 
-pub(crate) const VERBS: &[&str] = &["read-clip-grade", "preview-clip-grade", "set-clip-grade"];
+pub(crate) const VERBS: &[&str] = &[
+    "read-clip-grade",
+    "preview-clip-grade",
+    "set-clip-grade",
+    "export-clip-grade",
+];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
     if !VERBS.contains(&verb) {
         return None;
+    }
+    if verb == "export-clip-grade" {
+        return Some(json!({"verb":verb,
+            "syntax":"liris video export-clip-grade PROJECT CLIP --name NAME --if-revision N",
+            "arguments":[argument("project","project-file",true),argument("clip","ordinary-timed-raster-id",true)],
+            "options":[option("name","preset-display-name",true),option("if-revision","nonnegative-integer",true)],
+            "examples":["liris video export-clip-grade take.json shot --name 'Window light' --if-revision 3 > window.json"],
+            "scope":"Emit portable version 1 SDR settings as JSON. Apply in any project through preview-paste-attributes and paste-attributes with --preset and explicit --target IDs.",
+            "requires_revision":true
+        }));
     }
     let read = verb == VERBS[0];
     let preview = verb == VERBS[1];
@@ -44,6 +59,28 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let [path, id, flags @ ..] = args else {
         return Err("Supply the video project and clip ID".into());
     };
+    if verb == "export-clip-grade" {
+        let [first, a, second, b] = flags else {
+            return Err("Provide --name NAME and --if-revision N".into());
+        };
+        let (name, revision) = match (first.as_str(), second.as_str()) {
+            ("--name", "--if-revision") => (a, b),
+            ("--if-revision", "--name") => (b, a),
+            _ => return Err("Provide --name NAME and --if-revision N".into()),
+        };
+        let revision = revision.parse::<u64>().map_err(|_| "Invalid revision")?;
+        let saved = ProjectFile::new(path).read().map_err(|e| e.to_string())?;
+        if saved.revision != revision {
+            return Err(ProjectError::Conflict {
+                current_revision: saved.revision,
+            }
+            .to_string());
+        }
+        let preset = saved.document.export_clip_grade(id, name)?;
+        return serde_json::to_value(preset)
+            .map(Some)
+            .map_err(|e| e.to_string());
+    }
     let mut edit = ClipGradeEdit {
         id: id.clone(),
         exposure: None,
