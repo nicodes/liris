@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 86e4997bb040f7eabd645948c1153d4f81473019d6e9bdd6496fda4c0e8dad1c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 48ceb4f41e05754d7d957c0fb42bdc5f6520808d50dbe2dd94fe62661df0ffdb -->
 
 # Liris
 
@@ -7261,6 +7261,18 @@ liris docs read-aloud-script notes.json --if-revision 4 --include-citations
 ```
 
 The CLI returns JSON without playing audio. Paragraph range endpoints are inclusive stable IDs. Generated citations and the bibliography are optional. Literal body text remains readable. The script omits review drafts, PDF text, report tables, notes and generated page features. Studio does not select remote voices or start speech automatically.
+
+### Grade one timed picture clip
+
+In **Video → Clip grade**, choose a timed picture, set exposure, contrast and saturation, and preview an active frame before saving. The preview and time-sampled exports use the same linear-light SDR processing. Reset clears the grade and restores the ungraded appearance. The saved picture media, source timing, transparency and linked sound are retained.
+
+```text
+liris video preview-clip-grade edit.json shot --exposure 0.5 --saturation 85 --frame 0 --if-revision 6
+liris video set-clip-grade edit.json shot --exposure 0.5 --saturation 85 --if-revision 6
+liris video read-clip-grade edit.json shot --if-revision 7
+```
+
+Exposure ranges from −4 to 4 stops, contrast from −100% to 100% and saturation from 0% to 200%. Unspecified fields keep their saved values. A split or duplicate inherits the grade. Replacing picture keeps the target clip’s grade. Ordinary top-level timed rasters support up to 2,073,600 source pixels per graded clip. Multicam uses its own grade controls. Use rendered output for interchange when the destination cannot preserve the edit.
 
 ### Paste selected picture attributes between shots
 

@@ -371,7 +371,6 @@ pub use sculpt::{
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use selection_export::{SelectionExportFormat, SelectionExportRequest, SelectionExportReview};
-pub use timeline::VideoAttributePaste;
 use timeline::captions::CaptionTracks;
 pub use timeline::captions::{
     CaptionFormat, CaptionGesture, CaptionGestureKind, CaptionGesturePlan, MAX_CAPTION_BYTES,
@@ -426,6 +425,7 @@ pub use timeline::{
     TimelineClock, VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS, VideoAudioRange,
     VideoSeekMatch, VideoSeekOptions, VideoSeekResult, VideoSeekTarget,
 };
+pub use timeline::{VideoAttributePaste, clip_grade::ClipGradeEdit};
 pub use typography::FONT_SESSION_MAX_FACES;
 use typography::{
     AddFont, AddFontCollection, AddFontFamily, AddText, FontCollection, FontPool, FontRecord,
@@ -1078,6 +1078,8 @@ struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     adjustment: Option<video_adjustment::Adjustment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clip_grade: Option<timeline::multicam::Grade>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -1842,6 +1844,7 @@ enum Change {
     ShiftDrawKeys(timeline::DrawKeyShift),
     ReverseVideoKeys(timeline::VideoKeyReverse),
     PasteVideoKeys(timeline::VideoKeyPaste),
+    SetClipGrade(ClipGradeEdit),
     RemoveKey {
         id: String,
         frame: u32,
@@ -2268,6 +2271,7 @@ impl Change {
             | Self::RemoveKey { id, .. }
             | Self::ShiftDrawKeys(timeline::DrawKeyShift { id, .. })
             | Self::ReverseVideoKeys(timeline::VideoKeyReverse { id, .. })
+            | Self::SetClipGrade(ClipGradeEdit { id, .. })
             | Self::PasteVideoKeys(timeline::VideoKeyPaste {
                 destination: id, ..
             })
@@ -3505,6 +3509,7 @@ impl Document {
                     stroke_width,
                     stroke_style: stroke_style.unwrap_or_default(),
                     adjustment,
+                    clip_grade: None,
                     d,
                     view_width: matches!(kind, Shape::Path).then_some(width),
                     view_height: matches!(kind, Shape::Path).then_some(height),
@@ -4111,6 +4116,7 @@ impl Document {
             Change::SetTrack(edit) => self.set_video_track(edit)?,
             Change::RemoveTrack { id } => self.remove_video_track(&id)?,
             Change::MoveToTrack { id, track } => self.move_to_video_track(&id, &track)?,
+            Change::SetClipGrade(edit) => self.set_clip_grade(edit)?,
             Change::SetClipLabel(edit) => self.set_clip_label(edit)?,
             Change::EditLabelPreset { edit } => self.edit_label_preset(edit)?,
             Change::SetSpan { id, start, end } => {
@@ -4327,6 +4333,7 @@ impl Document {
         self.layer_comps.validate()?;
         self.validate_timeline()?;
         self.validate_video_adjustments()?;
+        self.validate_clip_grades()?;
         if let Some(audio) = &self.audio {
             audio.validate()?;
         }

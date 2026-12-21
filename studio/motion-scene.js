@@ -2,6 +2,7 @@
 const MotionStudio = (() => {
   const el = suffix => $('#motion-scene-' + suffix)
   const enabled = () => mode === 'video' && Boolean(doc?.timeline)
+  const graded = () => doc?.layers.some(layer=>layer.clip_grade && layer.visible && layer.span?.start<=videoFrame && videoFrame<layer.span.end)
   const stale = () => session?.revision !== doc.revision
   const names = {mask:'Layer mask',matte:'Track matte',depth:'Layer depth',camera:'Stage camera',light:'Ambient light'}
   const matteModes = {alpha:'Alpha',alpha_inverted:'Alpha inverted',luma:'Luma',luma_inverted:'Luma inverted'}
@@ -282,7 +283,7 @@ const MotionStudio = (() => {
       if (view) URL.revokeObjectURL(view.url)
       view={...shot,url}
       url=null
-      if (enabled() && (doc.motion_scene || doc.expressions)) draw()
+      if (enabled() && (doc.motion_scene || doc.expressions || graded())) draw()
     } catch {
       if (nextView===shot && !playback) say('Could not load the motion preview.',true)
     } finally {
@@ -293,7 +294,7 @@ const MotionStudio = (() => {
   }
 
   function paint(art,board) {
-    if (!enabled() || !(doc.motion_scene || doc.expressions || Object.keys(doc.motion_controllers?.links || {}).length)) {
+    if (!enabled() || !(doc.motion_scene || doc.expressions || graded() || Object.keys(doc.motion_controllers?.links || {}).length)) {
       if (view) URL.revokeObjectURL(view.url)
       nextView=view=null
       return false

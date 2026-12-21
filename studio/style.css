@@ -6272,3 +6272,26 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #docs-painter-dialog :is(p,li){overflow-wrap:anywhere}
 #docs-painter-targets{padding-inline-start:1.3rem}
 #docs-painter-targets li{margin-block:.45rem}
+
+#video-clip-grade-dialog {
+  box-sizing: border-box;
+  width: min(34rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+}
+#video-clip-grade-fields {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: .5rem;
+}
+#video-clip-grade-fields input, #video-clip-grade-clip {
+  box-sizing: border-box;
+  max-width: 100%;
+  width: 100%;
+}
+#video-clip-grade-image {
+  width: 100%;
+  max-height: 16rem;
+  object-fit: contain;
+}

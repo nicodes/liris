@@ -19,12 +19,12 @@ pub const MULTICAM_MAX_ANGLES: usize = 8;
 pub const MULTICAM_MAX_CUTS: usize = 128;
 pub const MULTICAM_MAX_PIXELS: u64 = 2_073_600;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Grade {
-    exposure: f64,
-    contrast: f64,
-    saturation: f64,
+    pub(super) exposure: f64,
+    pub(super) contrast: f64,
+    pub(super) saturation: f64,
 }
 
 impl Default for Grade {
@@ -38,7 +38,7 @@ impl Default for Grade {
 }
 
 impl Grade {
-    fn validate(self) -> Result<(), String> {
+    pub(crate) fn validate(self) -> Result<(), String> {
         if (-4.0..=4.0).contains(&self.exposure)
             && (-100.0..=100.0).contains(&self.contrast)
             && (0.0..=200.0).contains(&self.saturation)
@@ -49,11 +49,11 @@ impl Grade {
         }
     }
 
-    fn is_neutral(&self) -> bool {
+    pub(crate) fn is_neutral(&self) -> bool {
         self.exposure == 0.0 && self.contrast == 0.0 && self.saturation == 100.0
     }
 
-    fn apply(self, rgba: &mut [u8]) {
+    pub(crate) fn apply(self, rgba: &mut [u8]) {
         if self.is_neutral() {
             return;
         }

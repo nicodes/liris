@@ -3346,6 +3346,14 @@ impl ProjectFile {
         );
         let verified_episode_media = matches!(&edit, ProjectEdit::VerifiedEpisode(VerifiedEpisodeEdit(_, checked))
             if Some(*checked) == expected_revision);
+        if expected_revision.is_none()
+            && matches!(&edit, ProjectEdit::Batch(EditBatch(changes))
+            if changes.iter().any(|change| matches!(change, Change::SetClipGrade(_))))
+        {
+            return Err(ProjectError::InvalidEdit(
+                "Clip grade edits require an expected revision".into(),
+            ));
+        }
         match edit {
             ProjectEdit::PasteVideoAttributes(request, token) => {
                 if expected_revision.is_none() {

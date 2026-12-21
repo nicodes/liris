@@ -119,6 +119,8 @@ pub(super) struct RasterIds {
 #[derive(Default)]
 pub(super) struct NativeRasterAssets {
     images: BTreeMap<String, Image>,
+    grades: BTreeMap<String, Image>,
+    pub(super) graded_bytes: u64,
     pub(super) encoded_bytes: u64,
 }
 
@@ -156,9 +158,63 @@ impl NativeRasterAssets {
         Ok(key)
     }
 
-    pub(super) fn png(&self, key: &str) -> Option<Arc<Vec<u8>>> {
-        self.images.get(key).map(|image| Arc::clone(&image.png))
+    pub(super) fn start_grade_frame(&mut self) {
+        self.grades.clear();
+        self.graded_bytes = 0;
     }
+
+    fn graded_asset(
+        &mut self,
+        document: &Document,
+        raster: &Raster,
+        grade: crate::timeline::multicam::Grade,
+    ) -> Result<String, String> {
+        let key = grade_asset_key(raster, grade);
+        if !self.grades.contains_key(&key) {
+            if self.encoded_bytes + self.graded_bytes + raster.pixels() * 8
+                > super::PNG_MAX_SURFACE_BYTES
+            {
+                return Err("Clip grade exceeds the native raster scratch limit".into());
+            }
+            let image = graded_image(document, raster, grade)?;
+            let bytes = self.graded_bytes + image.png.len() as u64;
+            if bytes > super::MAX_FILE_BYTES {
+                return Err("Clip grade exceeds the 32 MiB transient PNG limit".into());
+            }
+            self.graded_bytes = bytes;
+            self.grades.insert(key.clone(), image);
+        }
+        Ok(key)
+    }
+
+    pub(super) fn png(&self, key: &str) -> Option<Arc<Vec<u8>>> {
+        self.images
+            .get(key)
+            .or_else(|| self.grades.get(key))
+            .map(|image| Arc::clone(&image.png))
+    }
+}
+
+fn grade_asset_key(raster: &Raster, grade: crate::timeline::multicam::Grade) -> String {
+    let fields = serde_json::to_string(&grade).expect("finite saved grade");
+    format!(
+        "grade-{}-{}",
+        raster.display_asset(),
+        digest(fields.as_bytes())
+    )
+}
+
+fn graded_image(
+    document: &Document,
+    raster: &Raster,
+    grade: crate::timeline::multicam::Grade,
+) -> Result<Image, String> {
+    let png = document
+        .asset_png(raster.display_asset())
+        .ok_or("Missing clip grade source frame")?;
+    let (width, height, mut rgba) = decode_rgba(png, true)?;
+    grade.apply(&mut rgba);
+    encode_image(width, height, rgba)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -594,6 +650,7 @@ impl Raster {
             stroke_width: 1.0,
             stroke_style: super::StrokeStyle::default(),
             adjustment: None,
+            clip_grade: None,
             d: None,
             view_width: None,
             view_height: None,
@@ -1197,6 +1254,10 @@ impl Document {
         let mut bindings = RasterIds::default();
         let mut masks = Vec::new();
         let mut derivatives = BTreeMap::new();
+        let mut graded_images = BTreeMap::new();
+        let mut grade_pixels = 0;
+        let mut embedded_grade_bytes = 0;
+
         for (index, (layer, raster)) in self
             .layers
             .iter()
@@ -1222,7 +1283,33 @@ impl Document {
                     .insert(layer.id.clone(), asset.to_owned());
                 continue;
             }
-            if let Some(native) = native_assets.as_deref_mut()
+            let grade = layer
+                .clip_grade
+                .filter(|grade| self.symbol_frame.is_some() && !grade.is_neutral());
+            if let Some(grade) = grade {
+                grade_pixels += raster.pixels();
+                if grade_pixels > crate::timeline::clip_grade::MAX_FRAME_GRADE_PIXELS {
+                    return Err(
+                        "Frame exceeds the eight-million-pixel clip grade work limit".into(),
+                    );
+                }
+                let key = if let Some(native) = native_assets.as_deref_mut() {
+                    native.graded_asset(self, raster, grade)?
+                } else {
+                    let key = grade_asset_key(raster, grade);
+                    if !graded_images.contains_key(&key) {
+                        let image = graded_image(self, raster, grade)?;
+                        embedded_grade_bytes += image.png.len() as u64;
+                        if embedded_grade_bytes > super::MAX_FILE_BYTES {
+                            return Err("Clip grade exceeds the 32 MiB transient PNG limit".into());
+                        }
+                        graded_images.insert(key.clone(), image);
+                    }
+                    key
+                };
+                bind_image(&mut bindings.images, &key, format!("_liris_raster_{index}"));
+                bindings.layer_images.insert(layer.id.clone(), key);
+            } else if let Some(native) = native_assets.as_deref_mut()
                 && let Some(mask) = raster.mask.as_ref().filter(|mask| mask.active())
             {
                 let key = native.masked_asset(self, raster, mask)?;
@@ -1230,11 +1317,13 @@ impl Document {
                 bindings.layer_images.insert(layer.id.clone(), key);
                 continue;
             }
-            bind_image(
-                &mut bindings.images,
-                raster.display_asset(),
-                format!("_liris_raster_{index}"),
-            );
+            if grade.is_none() {
+                bind_image(
+                    &mut bindings.images,
+                    raster.display_asset(),
+                    format!("_liris_raster_{index}"),
+                );
+            }
             if let Some(mask) = raster.mask.as_ref().filter(|mask| mask.active()) {
                 let source = self
                     .assets
@@ -1267,7 +1356,13 @@ impl Document {
         for (digest, id) in &bindings.images {
             let image = native_assets
                 .as_deref()
-                .and_then(|native| native.images.get(digest))
+                .and_then(|native| {
+                    native
+                        .images
+                        .get(digest)
+                        .or_else(|| native.grades.get(digest))
+                })
+                .or_else(|| graded_images.get(digest))
                 .or_else(|| derivatives.get(digest.as_str()).copied())
                 .or_else(|| self.assets.0.get(digest))
                 .or_else(|| self.multicam_frame_image(digest))

@@ -2,6 +2,7 @@ pub(super) mod adjustment;
 pub(crate) mod animation_exchange;
 pub(crate) mod caption_gestures;
 pub(crate) mod captions;
+pub(crate) mod clip_grade;
 pub(crate) mod clip_labels;
 pub(crate) mod compositions;
 pub(crate) mod controller;
@@ -238,6 +239,9 @@ pub(super) const VERBS: &[&str] = &[
     "paste-keys",
     "preview-paste-attributes",
     "paste-attributes",
+    "read-clip-grade",
+    "preview-clip-grade",
+    "set-clip-grade",
     "preview-reverse-keys",
     "reverse-keys",
     "place-sequence",

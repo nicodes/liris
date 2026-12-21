@@ -973,6 +973,13 @@ pub(super) fn help() -> Value {
         "change":{"op":"close_video_gap","track":"video-1","start":8,"end":13,"scope":"sync"}
     });
     help["caption_gestures"] = crate::video::caption_gestures::help();
+    help["video_clip_grade"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-clip-grade",
+        "apply":"POST [PROJECT_PREFIX]/apply",
+        "cli_describe":"liris video describe preview-clip-grade",
+        "preview_example":{"revision":1,"edit":{"id":"shot","exposure":0.5},"frame":0},
+        "apply_change":{"op":"set_clip_grade","id":"shot","exposure":0.5}
+    });
     help["video_paste_attributes"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-paste-attributes",
         "apply":"POST [PROJECT_PREFIX]/paste-attributes",
@@ -5357,6 +5364,7 @@ enum Post {
     PointTrack(Option<String>, bool),
     SceneDetection(Option<String>, bool),
     PasteVideoAttributes(Option<String>, bool),
+    PreviewClipGrade(Option<String>),
     LevelControls(Option<String>, bool),
     DrawPerspective(Option<String>, bool),
     ArtworkGuides(Option<String>, bool),
@@ -5985,6 +5993,9 @@ impl Post {
                 project.map(str::to_owned),
                 endpoint == "preview-level-control",
             ));
+        }
+        if endpoint == "preview-clip-grade" && query.is_none() {
+            return Ok(Self::PreviewClipGrade(project.map(str::to_owned)));
         }
         if matches!(endpoint, "preview-paste-attributes" | "paste-attributes") && query.is_none() {
             return Ok(Self::PasteVideoAttributes(
@@ -9184,6 +9195,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-gaps.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-clip-grade.js" => (
+            include_bytes!("../studio/video-clip-grade.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-paste-attributes.js" => (
             include_bytes!("../studio/video-paste-attributes.js"),
             "text/javascript; charset=utf-8",
@@ -9958,6 +9973,7 @@ where
         Post::SketchCorner(..) => (JSON, 4096, "Expected bounded sketch corner specification"),
         Post::LevelControls(..) => (JSON, 4096, "Expected bounded audio level control options"),
         Post::AudioKeys(..) => (JSON, 4096, "Expected bounded audio key options"),
+        Post::PreviewClipGrade(..) => (JSON, 4096, "Expected bounded picture grade JSON"),
         Post::PasteVideoAttributes(..) => {
             (JSON, 16 * 1024, "Expected bounded picture attribute JSON")
         }

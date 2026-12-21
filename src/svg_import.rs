@@ -1086,6 +1086,7 @@ fn to_layer(
         stroke_width,
         stroke_style: paint.stroke_style.clone(),
         adjustment: None,
+        clip_grade: None,
         d,
         view_width: matches!(kind, Shape::Path).then_some(width),
         view_height: matches!(kind, Shape::Path).then_some(height),

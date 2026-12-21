@@ -601,6 +601,7 @@ impl Document {
     }
 
     pub(crate) fn require_no_motion_exchange(&self) -> Result<(), String> {
+        self.require_no_clip_grade_exchange()?;
         if self.motion_controllers.is_some() {
             return Err("Editable exchange cannot preserve motion controllers. Render finished frames or a movie.".into());
         }

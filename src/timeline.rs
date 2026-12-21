@@ -15,6 +15,7 @@ pub use point_track::{
     PointTrackRequest,
 };
 pub(crate) mod captions;
+pub(crate) mod clip_grade;
 pub(crate) mod cuts;
 pub(crate) mod paste_attributes;
 mod paste_keys;

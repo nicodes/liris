@@ -125,6 +125,7 @@ impl<'a> PngPlan<'a> {
         mut svg_budget: Option<&mut usize>,
     ) -> Result<Vec<u8>, String> {
         let mut native_assets = self.native_assets.borrow_mut();
+        native_assets.start_grade_frame();
         let svg = document.svg_viewport(
             self.board,
             Some(NativeSvg {
@@ -163,7 +164,8 @@ impl<'a> PngPlan<'a> {
         let estimate = self.pixels * (4 + scratch_bytes_per_pixel(tree.root()))
             + self.source_peak * 8
             + self.appearance_peak
-            + native_assets.encoded_bytes;
+            + native_assets.encoded_bytes
+            + native_assets.graded_bytes;
         if estimate > PNG_MAX_SURFACE_BYTES {
             return Err(format!(
                 "PNG composition exceeds {} MiB of raster surfaces",
