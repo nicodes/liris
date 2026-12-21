@@ -843,6 +843,7 @@ function mount() {
     ${docsStage()}
     ${PdfEditor.markup()}
     ${DocsReport.markup()}
+    ${DocsReadAloud.markup()}
     ${sculptStage()}
     ${Drafting.markup()}
     ${SculptMaterials.markup()}
@@ -1322,6 +1323,13 @@ function mount() {
     download: saveDownload,
     filename: () => (project.filename || 'document').replace(/\.[^.]+$/u, '') + '-report.pdf',
     isCurrent: (revision, active) => downloadIsCurrent(revision, () => active() && mode === 'docs'),
+  })
+  DocsReadAloud.mount({
+    scope: () => mode==='docs' && docsView==='document' && doc?.docs
+      ? {revision:doc.revision, paragraphs:doc.docs.paragraphs} : null,
+    read: (query,signal) => request(projectPrefix+'/read-aloud-script?'+query,{signal}),
+    fresh: downloadIsCurrent,
+    restoreFocus: () => focusControl($('#docs-reading-open')),
   })
   setupDocsReview()
   docsComparison.install()
@@ -6324,6 +6332,7 @@ function properties(layer) {
 }
 
 function syncWorkspace() {
+  DocsReadAloud.sync()
   const name = workspaceTitle()
   if (doc) syncDrawSimilar()
   DrawSelectionSets.sync()
@@ -28984,6 +28993,7 @@ function changeDocsView(next, method = 'pushState') {
     if ($('#docs-export-menu').matches(':popover-open')) $('#docs-export-menu').hidePopover()
   }
   docsView = next
+  DocsReadAloud.sync()
   syncSheetsWorkspace()
   panels()
   if (docsView === 'sheets') revealSheetCell()
@@ -31954,6 +31964,7 @@ function docsStage() {
       <span id="docs-state" role="status">Saved</span>
       <span id="docs-hint">Enter starts a new paragraph · Ctrl/⌘+S saves</span></div>
       <button type="button" id="docs-find-open" data-action="docs-find-open" aria-haspopup="dialog">Find and replace</button>
+      <button type="button" id="docs-reading-open" aria-haspopup="dialog">Read aloud</button>
       <button type="button" id="docs-review-open" data-action="docs-review-panel" aria-controls="inspector">Review</button>
       <button type="button" id="merge-toggle" data-action="merge-toggle" aria-controls="merge-panel" aria-expanded="false">Mail merge</button>
       <button type="button" data-action="docs-discard" id="docs-discard" hidden>Discard draft</button>
@@ -37838,6 +37849,7 @@ function update(next) {
   }
   if (doc?.revision!==next.revision) SlidePreviews.invalidate()
   doc = next
+  DocsReadAloud.sync()
   SlideTiming.sync()
   StencilRegistration.sync()
   StencilPlacement.sync()

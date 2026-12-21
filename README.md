@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 89014f626600a9aa876d4e969fa6dd9568b15ec391c5fecdac05f047660d6435 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a5a7b53ddf6477901f2d24846076c04bf3fa971b8ffae0111fba3ae793912d3b -->
 
 # Liris
 
@@ -7201,6 +7201,17 @@ For an image-only `ledger.pdf`, check the page ID with `read-pdf` and the word I
 ```
 
 The project saves the recognized words, confidence and bounds. Corrections change the searchable text and leave the page image intact. You can reopen, review and export without Tesseract. Use the redacted copy workflow below to conceal both the underlying pixels and the search layer.
+
+### Read saved document text aloud
+
+Open **Docs → Document → Read aloud**, choose a paragraph range and speed, and prepare the script. Pick an available voice the browser identifies as local, then press **Play**. Use **Pause**, **Resume**, **Stop**, **Previous segment** and **Next segment** to review. Changing the saved revision stops playback and requires preparing a new script. If the browser has no local voice, you can still prepare and read the text.
+
+```text
+liris docs read-aloud-script notes.json --if-revision 4 --from intro --through findings --rate 1.25
+liris docs read-aloud-script notes.json --if-revision 4 --include-citations
+```
+
+The CLI returns JSON without playing audio. Paragraph range endpoints are inclusive stable IDs. Generated citations and the bibliography are optional. Literal body text remains readable. The script omits review drafts, PDF text, report tables, notes and generated page features. Studio does not select remote voices or start speech automatically.
 
 ### Build a live alphabetical report index
 

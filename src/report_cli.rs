@@ -10,6 +10,7 @@ use crate::{Result, argument, option, write_binary_stdout};
 pub(super) const VERBS: &[&str] = &[
     "start-report",
     "read-report",
+    "read-aloud-script",
     "import-index-docx",
     "export-index-docx",
     "preview-report-sources",
@@ -75,6 +76,20 @@ pub(super) fn help() -> Value {
 }
 
 pub(super) fn describe(verb: &str) -> Option<Value> {
+    if verb == "read-aloud-script" {
+        return Some(json!({
+            "verb":verb,
+            "syntax":"PROJECT --if-revision N [--from ID] [--through ID] [--rate RATE] [--include-citations]",
+            "arguments":[argument("project","project-file",true)],
+            "options":[option("if-revision","nonnegative-integer",true),option("from","paragraph-id",false),
+                option("through","paragraph-id",false),option("rate","0.5..=3",false),
+                option("include-citations","flag",false)],
+            "requires_revision":true,
+            "examples":["liris docs read-aloud-script notes.json --if-revision 4 --from introduction --through findings --rate 1.25"],
+            "scope":"Read saved body paragraphs as ordered, addressable text, without audio, editing or network access. Generated citations and bibliography are opt-in. Tables, footnotes, generated page features and review drafts stay outside the reading script.",
+            "limits":{"characters_per_segment":240,"text_bytes":262144,"segments":2048}
+        }));
+    }
     if matches!(verb, "import-index-docx" | "export-index-docx") {
         let exporting = verb == "export-index-docx";
         return Some(json!({
@@ -304,6 +319,9 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
 type Flags<'a> = BTreeMap<&'a str, &'a str>;
 
 pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if verb == "read-aloud-script" {
+        return reading_script(args).map(Some);
+    }
     if verb == "import-index-docx" {
         let [file, source] = args else {
             return Err("Expected docs import-index-docx NEW_PROJECT SOURCE.docx|-".into());
@@ -635,4 +653,54 @@ fn check(flags: &Flags<'_>) -> Result<()> {
         Some(flag) => Err(format!("Unknown report option {flag}")),
         None => Ok(()),
     }
+}
+
+fn reading_script(args: &[String]) -> Result<Value> {
+    let Some((path, rest)) = args.split_first() else {
+        return Err("Reading script requires a project and --if-revision".into());
+    };
+    let mut options = BTreeMap::new();
+    let mut include = false;
+    let mut iter = rest.iter();
+    while let Some(name) = iter.next() {
+        match name.as_str() {
+            "--include-citations" if !include => include = true,
+            "--if-revision" | "--from" | "--through" | "--rate"
+                if !options.contains_key(name.as_str()) =>
+            {
+                let value = iter
+                    .next()
+                    .filter(|input| !input.starts_with("--"))
+                    .ok_or_else(|| format!("Missing value for {name}"))?;
+                options.insert(name.as_str(), value.as_str());
+            }
+            _ => return Err("Unexpected or repeated reading script option".into()),
+        }
+    }
+    let revision: u64 = options
+        .remove("--if-revision")
+        .ok_or("Reading script requires --if-revision")?
+        .parse()
+        .map_err(|_| "Invalid revision")?;
+    let rate = options
+        .remove("--rate")
+        .unwrap_or("1")
+        .parse()
+        .map_err(|_| "Invalid reading speed")?;
+    let snapshot = ProjectFile::new(path)
+        .read()
+        .map_err(|error| error.to_string())?;
+    if revision != snapshot.revision {
+        return Err(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let script = snapshot.document.reading_script(
+        options.remove("--from"),
+        options.remove("--through"),
+        rate,
+        include,
+    )?;
+    Ok(json!({"revision":revision,"script":script}))
 }

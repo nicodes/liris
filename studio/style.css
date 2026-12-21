@@ -6147,3 +6147,31 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #draw-colors-blend-options select { display: block; width: 100%; min-width: 0; }
 #draw-colors-blend-options p { margin-block: .4rem 0; }
 #draw-colors-paints[hidden], #draw-colors-blend-options[hidden] { display: none; }
+
+#docs-reading-dialog {
+  box-sizing: border-box;
+  width: min(36rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+}
+
+#docs-reading-dialog form {
+  display: grid;
+  gap: .55rem;
+  margin-bottom: .85rem;
+}
+
+#docs-reading-dialog select {
+  width: 100%;
+  min-width: 0;
+}
+
+#docs-reading-dialog .report-actions {
+  margin-top: .85rem;
+  flex-wrap: wrap;
+}
+
+#docs-reading-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

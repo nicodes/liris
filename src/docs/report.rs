@@ -10,7 +10,9 @@ mod index;
 mod layout;
 pub use index::{IndexPage, IndexRead, ReportIndex, ReportIndexMark};
 mod paint;
+mod reading;
 mod sources;
+pub use reading::{ReadingScript, ReadingUnit};
 mod watermark;
 
 pub use sources::{Bibliography, ReportSources, SourceRead};

@@ -96,10 +96,10 @@ pub use docs::pdf::{
 };
 use docs::pdf::{Pdf, PdfEdit, PdfPool, PdfRecord};
 pub use docs::report::{
-    ContentsEntry, ContentsLeader, ContentsRead, Report, ReportAlign, ReportBlock, ReportContents,
-    ReportFont, ReportLocations, ReportNumbering, ReportPage, ReportPageInfo, ReportPaper,
-    ReportRead, ReportReference, ReportReferenceFormat, ReportResolution, ReportSection,
-    ReportStyle, ReportTable, ReportWatermark, WatermarkTypeface,
+    ContentsEntry, ContentsLeader, ContentsRead, ReadingScript, ReadingUnit, Report, ReportAlign,
+    ReportBlock, ReportContents, ReportFont, ReportLocations, ReportNumbering, ReportPage,
+    ReportPageInfo, ReportPaper, ReportRead, ReportReference, ReportReferenceFormat,
+    ReportResolution, ReportSection, ReportStyle, ReportTable, ReportWatermark, WatermarkTypeface,
 };
 mod gradient;
 mod gradient_presets;

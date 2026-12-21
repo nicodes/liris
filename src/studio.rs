@@ -1289,6 +1289,11 @@ pub(super) fn help() -> Value {
         "example":crate::photo::sampled_stamp_example("heal"),
         "cli_describe":"liris photo describe heal"
     });
+    help["docs_read_aloud"] = json!({
+        "endpoint":"GET [PROJECT_PREFIX]/read-aloud-script?revision=N",
+        "options":["from","through","rate","include_citations"],
+        "cli_describe":"liris docs describe read-aloud-script"
+    });
     help["local_library"] = library_cli::help();
     help["audio_recording"] = audio_recording::help();
     help["scene_detection"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-scene-detection","apply":"POST [PROJECT_PREFIX]/apply-scene-detection","payload":{"preview":"{revision,options}","apply":"{revision,edit}"},"cli_describe":"liris video describe preview-scene-detection"});
@@ -1897,6 +1902,7 @@ impl Studio {
                 | "slide-clip-poster"
                 | "report"
                 | "report-structure"
+                | "read-aloud-script"
                 | "publication-numbering"
                 | "report-page.svg"
                 | "report.pdf"
@@ -2131,6 +2137,41 @@ impl Studio {
                     .map_err(render_error)?;
                 data["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, data))
+            }
+            "read-aloud-script" => {
+                let (revision, mut fields) = revision_query_fields(query, "Reading script")?;
+                let from = fields.remove("from");
+                let through = fields.remove("through");
+                let rate = fields
+                    .remove("rate")
+                    .as_deref()
+                    .unwrap_or("1")
+                    .parse()
+                    .map_err(|_| ApiError::invalid("Invalid reading speed"))?;
+                let include = match fields.remove("include_citations").as_deref() {
+                    Some("true") => true,
+                    None | Some("false") => false,
+                    _ => return Err(ApiError::invalid("include_citations must be true or false")),
+                };
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected reading script query option"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let script = snapshot
+                    .document
+                    .reading_script(from.as_deref(), through.as_deref(), rate, include)
+                    .map_err(render_error)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":revision,"script":script}),
+                ))
             }
             "report-structure" => {
                 let (revision, mut fields) = revision_query_fields(query, "Report structure")?;
@@ -9059,6 +9100,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/docs-report-sources.js" => (
             include_bytes!("../studio/docs-report-sources.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/docs-read-aloud.js" => (
+            include_bytes!("../studio/docs-read-aloud.js"),
             "text/javascript; charset=utf-8",
         ),
         "/docs-report.js" => (

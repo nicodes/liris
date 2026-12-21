@@ -494,3 +494,47 @@ fn index_docx_is_opt_in_and_regenerates_pages_from_editable_marks() {
     .unwrap();
     assert!(doc.export_indexed_docx().unwrap_err().contains("colon"));
 }
+
+#[test]
+fn reading_expands_only_opted_in_sources_at_their_saved_anchors() {
+    let doc = report(&[
+        json!({"op":"add_paragraph","id":"a","text":"Keep (literal)."}),
+        json!({"op":"add_paragraph","id":"b","after":"a","text":"Second."}),
+        edit(
+            "set-paper",
+            json!({"paper":{"width":360,"height":300,"margin":30}}),
+        ),
+        edit(
+            "edit-sources",
+            json!({"edits":[
+                {"action":"set-source","id":"guide","source":{"author":"M. Ives","title":"Transect","year":2025}},
+                {"action":"set-citation","id":"cite","citation":{"paragraph":"a","source":"guide"}},
+                {"action":"set-bibliography","bibliography":{"title":"Sources","after":"a"}}
+            ]}),
+        ),
+    ]);
+    let plain = doc.reading_script(None, None, 1.0, false).unwrap();
+    assert_eq!(
+        plain
+            .units
+            .iter()
+            .map(|unit| unit.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Keep (literal).", "Second."],
+    );
+    let selected = doc.reading_script(Some("a"), Some("a"), 2.0, true).unwrap();
+    assert_eq!(
+        selected
+            .units
+            .iter()
+            .map(|unit| (unit.kind, unit.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("body", "Keep (literal)."),
+            ("citation", "(M. Ives, 2025)"),
+            ("bibliography", "Sources"),
+            ("bibliography", "M. Ives. (2025). Transect"),
+        ],
+    );
+    assert_eq!(selected.units.last().unwrap().part, 4);
+}
