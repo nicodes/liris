@@ -25,9 +25,13 @@ pub(crate) const VERBS: &[&str] = &[
     "import-plugin-bounce",
     "process-plugin-bounce",
     "discover-plugin-parameters",
+    "review-clap-editor",
 ];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if verb == "review-clap-editor" {
+        return Some(super::offline_clap::editor::describe());
+    }
     if matches!(verb, "process-plugin-bounce" | "discover-plugin-parameters") {
         return Some(super::offline_clap::describe(
             verb == "discover-plugin-parameters",
@@ -193,10 +197,12 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
-    if let [verb, flags @ ..] = args
-        && verb == "discover-plugin-parameters"
-    {
-        return super::offline_clap::discover(flags).map(Some);
+    if let [verb, flags @ ..] = args {
+        match verb.as_str() {
+            "discover-plugin-parameters" => return super::offline_clap::discover(flags).map(Some),
+            "review-clap-editor" => return super::offline_clap::editor::run(flags).map(Some),
+            _ => {}
+        }
     }
     let [verb, path, args @ ..] = args else {
         return Err("External plug-in bounce requires a project filename".into());

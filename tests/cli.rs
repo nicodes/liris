@@ -47758,3 +47758,81 @@ fn canvas_places_only_the_reviewed_native_cache_and_undoes_the_result() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("TIFF"));
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[ignore = "requires Linux x86-64, unprivileged Bubblewrap, fixed Xvfb/X11 runtime and local fonts"]
+fn audio_clap_worker_reviews_an_authored_native_editor() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+
+    let ws = Workspace::new();
+    let module = ws.0.join("editor.clap");
+    compile_plugin_fixture(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/clap_editor_fixture.rs"
+        ),
+        &module,
+    );
+    let digest = format!("{:x}", Sha256::digest(fs::read(module).unwrap()));
+    let mut command = [
+        "review-clap-editor",
+        "--clap",
+        "editor.clap",
+        "--effect",
+        "org.liris.editor.amber",
+        "--sha256",
+        &digest,
+        "--execute",
+        "false",
+    ];
+    ws.workspace_fails("audio", &command);
+    command[8] = "true";
+    command[6] = "0000000000000000000000000000000000000000000000000000000000000000";
+    ws.workspace_fails("audio", &command);
+    command[6] = &digest;
+    let review = ws.workspace_ok("audio", &command);
+    assert_eq!(review["plugin_sha256"], digest);
+    assert_eq!(review["image"]["width"], 160);
+    assert_eq!(review["image"]["height"], 96);
+    assert_eq!(review["parameters"][0]["parameter"]["id"], 17);
+    assert_eq!(review["parameters"][0]["current"], 0.75);
+    let bytes = STANDARD
+        .decode(review["image"]["data"].as_str().unwrap())
+        .unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    let marker = (20 * 160 + 20) * 3;
+    assert_eq!(&pixels[marker..marker + 3], &[217, 145, 43]);
+    command[4] = "org.liris.editor.dark";
+    let dark = ws.workspace_ok("audio", &command);
+    assert_eq!(dark["image"]["width"], 160);
+    assert_eq!(dark["image"]["height"], 96);
+    assert_eq!(dark["parameters"][0]["current"], 0.375);
+    let dark_bytes = STANDARD
+        .decode(dark["image"]["data"].as_str().unwrap())
+        .unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(dark_bytes))
+        .read_info()
+        .unwrap();
+    reader.next_frame(&mut pixels).unwrap();
+    assert!(pixels.iter().all(|&channel| channel == 0));
+    assert_eq!(dark, ws.workspace_ok("audio", &command));
+    for id in [
+        "no-gui",
+        "oversize",
+        "bad-value",
+        "crash",
+        "geometry-mismatch",
+        "missing-value",
+    ] {
+        let effect = format!("org.liris.editor.{id}");
+        let mut with_effect = command;
+        with_effect[4] = &effect;
+        ws.workspace_fails("audio", &with_effect);
+    }
+}

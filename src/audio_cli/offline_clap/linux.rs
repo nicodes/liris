@@ -1,4 +1,5 @@
 mod abi;
+mod display;
 mod lifecycle;
 mod stream;
 mod vst3;
@@ -47,12 +48,13 @@ const LIBRARIES: &[(&str, &str)] = &[
     ),
 ];
 
-pub(super) enum Task<'a> {
+enum Task<'a> {
     Render {
         samples: &'a mut [u8],
         points: &'a [AutomationPoint],
     },
     Parameters,
+    Editor(&'a mut Option<abi::EditorCapture>),
     Stream {
         frames: u32,
         points: &'a [AutomationPoint],
@@ -81,13 +83,17 @@ pub(super) fn process(
         return Err("Offline plug-in render cancelled".into());
     }
     let label = format.name();
+    let editor = matches!(&job, Job::Editor);
+    if editor && format != Format::Clap {
+        return Err("Native editor review requires CLAP".into());
+    }
     let (input, timing, bypass, automation, streaming, monitor) = match job {
         Job::Bounce {
             audio: (input, rate, frames),
             bypass,
             automation,
         } => (input, Some((rate, frames)), bypass, automation, false, None),
-        Job::Parameters => (&[][..], None, false, None, false, None),
+        Job::Parameters | Job::Editor => (&[][..], None, false, None, false, None),
         Job::Stream {
             rate,
             frames,
@@ -180,112 +186,133 @@ pub(super) fn process(
     for &(host, target) in LIBRARIES {
         command.args(["--ro-bind", host, target]);
     }
-    command
-        .args([
-            "--remount-ro",
-            "/",
-            "--chdir",
-            "/",
-            "--",
-            "/worker",
-            argument,
-            effect,
-        ])
-        .stderr(stderr.try_clone().map_err(|e| e.to_string())?);
-    if streaming {
-        command.stdout(Stdio::piped());
-    } else {
-        command.stdout(stdout.try_clone().map_err(|e| e.to_string())?);
-    }
-    if let Some((sample_rate, frames)) = timing {
-        command.args([sample_rate.to_string(), frames.to_string()]);
+    let private_display = editor
+        .then(|| display::Display::start(cancelled))
+        .transpose()?;
+    let outcome = (|| {
+        if let Some(display) = &private_display {
+            display.configure_worker(&mut command);
+        }
+        command
+            .args([
+                "--remount-ro",
+                "/",
+                "--chdir",
+                "/",
+                "--",
+                "/worker",
+                argument,
+                effect,
+            ])
+            .stderr(stderr.try_clone().map_err(|e| e.to_string())?);
         if streaming {
-            command.arg("stream-v1");
+            command.stdout(Stdio::piped());
+        } else {
+            command.stdout(stdout.try_clone().map_err(|e| e.to_string())?);
         }
-    } else {
-        command.arg("parameters");
-    }
-    // Pass only standard I/O, the read-only mounts, and the
-    // launch-only Bubblewrap startup report descriptor.
-    let handshake = startup.inherited();
-    unsafe {
-        command.pre_exec(move || {
-            close_inherited(libc::CLOSE_RANGE_CLOEXEC)?;
-            for fd in mounts.map(|(_, fd, _)| fd).into_iter().chain([handshake]) {
-                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
-                    return Err(io::Error::last_os_error());
+        if let Some((sample_rate, frames)) = timing {
+            command.args([sample_rate.to_string(), frames.to_string()]);
+            if streaming {
+                command.arg("stream-v1");
+            }
+        } else {
+            command.arg(if editor { "editor-v1" } else { "parameters" });
+        }
+        // Pass only standard I/O, the read-only mounts, and the
+        // launch-only Bubblewrap startup report descriptor.
+        let handshake = startup.inherited();
+        unsafe {
+            command.pre_exec(move || {
+                close_inherited(libc::CLOSE_RANGE_CLOEXEC)?;
+                for fd in mounts.map(|(_, fd, _)| fd).into_iter().chain([handshake]) {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
                 }
-            }
-            Ok(())
-        });
-    }
+                Ok(())
+            });
+        }
 
-    if cancelled() {
-        return Err("Offline plug-in render cancelled".into());
-    }
-    let started = Instant::now();
-    let expires = started + if streaming { stream::IDLE } else { DEADLINE };
-    let child = command
-        .spawn()
-        .map_err(|error| format!("Offline {label} could not start isolated Bubblewrap: {error}"))?;
-    let result = if streaming {
-        let (rate, frames) = timing.expect("stream timing");
-        startup.run(child, expires, label, cancelled, |child, input| {
-            stream::exchange(child, input, rate, frames, started, label, monitor)
-        })
-    } else {
-        startup.wait(child, expires, label, cancelled)
-    };
-    match result {
-        lifecycle::Completion::Exited(status) if status.success() => {}
-        lifecycle::Completion::Exited(status) => {
-            let mut stderr = stderr;
-            rewind(&mut stderr)?;
-            let mut detail = Vec::new();
-            stderr
-                .take(1536)
-                .read_to_end(&mut detail)
-                .map_err(|e| e.to_string())?;
-            let detail = String::from_utf8_lossy(&detail)
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .collect::<String>();
-            return Err(format!(
-                "Isolated {label} worker failed ({status}). {}",
-                detail.trim()
-            ));
+        if cancelled() {
+            return Err("Offline plug-in render cancelled".into());
         }
-        lifecycle::Completion::Failed(error) => {
-            if !streaming {
-                return Err(error);
+        let started = Instant::now();
+        let expires = started + if streaming { stream::IDLE } else { DEADLINE };
+        let child = command.spawn().map_err(|error| {
+            format!("Offline {label} could not start isolated Bubblewrap: {error}")
+        })?;
+        let result = if streaming {
+            let (rate, frames) = timing.expect("stream timing");
+            startup.run(child, expires, label, cancelled, |child, input| {
+                stream::exchange(child, input, rate, frames, started, label, monitor)
+            })
+        } else {
+            startup.wait(child, expires, label, cancelled)
+        };
+        match result {
+            lifecycle::Completion::Exited(status) if status.success() => {}
+            lifecycle::Completion::Exited(status) => {
+                let mut stderr = stderr;
+                rewind(&mut stderr)?;
+                let mut detail = Vec::new();
+                stderr
+                    .take(1536)
+                    .read_to_end(&mut detail)
+                    .map_err(|e| e.to_string())?;
+                let detail = String::from_utf8_lossy(&detail)
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect::<String>();
+                return Err(format!(
+                    "Isolated {label} worker failed ({status}). {}",
+                    detail.trim()
+                ));
             }
-            let mut stderr = stderr;
-            rewind(&mut stderr)?;
-            let mut detail = Vec::new();
-            stderr
-                .take(1536)
-                .read_to_end(&mut detail)
-                .map_err(|e| e.to_string())?;
-            let clean: String = String::from_utf8_lossy(&detail)
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .collect();
-            return Err(format!("{error}. {}", clean.trim()));
+            lifecycle::Completion::Failed(error) => {
+                if !streaming {
+                    return Err(error);
+                }
+                let mut stderr = stderr;
+                rewind(&mut stderr)?;
+                let mut detail = Vec::new();
+                stderr
+                    .take(1536)
+                    .read_to_end(&mut detail)
+                    .map_err(|e| e.to_string())?;
+                let clean: String = String::from_utf8_lossy(&detail)
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .collect();
+                return Err(format!("{error}. {}", clean.trim()));
+            }
         }
-    }
-    if streaming {
-        let (rate, frames) = timing.expect("stream timing");
-        stream::complete(rate, frames, started)?;
-        return Ok(Vec::new());
-    }
-    let mut stdout = stdout;
-    rewind(&mut stdout)?;
-    if let Some((sample_rate, frames)) = timing {
-        let output = bounded_read(stdout, PLUGIN_BOUNCE_MAX_WAV)?;
-        validate_offline_wav(&output, sample_rate, frames)?;
-        Ok(output)
-    } else {
-        bounded_read(stdout, PLUGIN_CATALOG_MAX_BYTES)
+        if streaming {
+            let (rate, frames) = timing.expect("stream timing");
+            stream::complete(rate, frames, started)?;
+            return Ok(Vec::new());
+        }
+        let mut stdout = stdout;
+        rewind(&mut stdout)?;
+        if let Some((sample_rate, frames)) = timing {
+            let output = bounded_read(stdout, PLUGIN_BOUNCE_MAX_WAV)?;
+            validate_offline_wav(&output, sample_rate, frames)?;
+            Ok(output)
+        } else {
+            bounded_read(
+                stdout,
+                if editor {
+                    super::editor::MAX_REPLY
+                } else {
+                    PLUGIN_CATALOG_MAX_BYTES
+                },
+            )
+        }
+    })();
+    let cleanup = private_display.map(display::Display::close).transpose();
+    match (outcome, cleanup) {
+        (Ok(reply), Ok(_)) => Ok(reply),
+        (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
+        (Err(error), _) | (_, Err(error)) => Err(error),
     }
 }
 
@@ -372,8 +399,16 @@ pub(crate) fn worker(args: &[String]) -> Result<()> {
         VST3_WORKER_ARGUMENT => c"/plugin.so",
         _ => return Err("Invalid offline plug-in worker format".into()),
     };
-    ensure_worker_environment(module_path)?;
+    let editor = argument == WORKER_ARGUMENT && matches!(mode, [mode] if mode == "editor-v1");
+    ensure_worker_environment(module_path, editor)?;
     lifecycle::await_admission()?;
+    if editor {
+        let mut view = None;
+        run_native(argument, effect, 0, Task::Editor(&mut view))?;
+        return view
+            .ok_or("CLAP editor returned no view")?
+            .write(io::stdout().lock());
+    }
     if let [mode] = mode
         && mode == "parameters"
     {
@@ -455,11 +490,19 @@ fn run_native(
     }
 }
 
-fn ensure_worker_environment(module: &CStr) -> Result<()> {
+fn ensure_worker_environment(module: &CStr, editor: bool) -> Result<()> {
     const ENTRY_ERROR: &str = "The internal plug-in worker requires its isolated Linux process";
     if std::process::id() != 1
         || env::args_os().next().as_deref() != Some("/worker".as_ref())
-        || env::vars_os().any(|(key, value)| key != "PWD" || value != "/")
+        || env::vars_os().any(|(key, value)| {
+            !(key == "PWD" && value == "/"
+                || editor
+                    && (key == "XAUTHORITY" && value == "/session.xauth"
+                        || key == "DISPLAY" && value == ":91"))
+        })
+        || editor
+            && (env::var_os("XAUTHORITY").as_deref() != Some("/session.xauth".as_ref())
+                || env::var_os("DISPLAY").as_deref() != Some(":91".as_ref()))
         || env::current_dir().ok().as_deref() != Some(Path::new("/"))
         || unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0_u64, 0_u64, 0_u64, 0_u64) } != 1
     {
@@ -470,6 +513,15 @@ fn ensure_worker_environment(module: &CStr) -> Result<()> {
         // Each path must be in the worker's read-only mount namespace.
         if unsafe { libc::statvfs(path.as_ptr(), fs.as_mut_ptr()) } != 0
             || unsafe { fs.assume_init() }.f_flag & libc::ST_RDONLY == 0
+        {
+            return Err(ENTRY_ERROR.into());
+        }
+    }
+    if editor {
+        use std::os::unix::fs::FileTypeExt;
+        if !std::fs::symlink_metadata("/tmp/.X11-unix/X91")
+            .is_ok_and(|meta| meta.file_type().is_socket())
+            || !std::fs::symlink_metadata("/session.xauth").is_ok_and(|meta| meta.is_file())
         {
             return Err(ENTRY_ERROR.into());
         }

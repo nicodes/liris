@@ -158,6 +158,7 @@ pub(super) const VERBS: &[&str] = &[
     "import-plugin-bounce",
     "process-plugin-bounce",
     "discover-plugin-parameters",
+    "review-clap-editor",
     "inspect-vst3",
     "apply",
     "undo",

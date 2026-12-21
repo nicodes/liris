@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ccb0a52f3cc30665b372996b81cc85006230712fce984fd3e99176a836f5fa4d -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dd172870c6fd75d3c93b57f3a8c42e9b9177d1443858a5b50ff8f6abedc27b5c -->
 
 # Liris
 
@@ -4057,6 +4057,17 @@ liris audio monitor-pcm --sample-rate 48000 --channels 2 --format f32le --gain-d
 ```
 
 The CLI reads interleaved PCM, writes the monitored samples in the same format and reports input and monitor peaks separately. No device access is required. Omitting the cutoff keeps the dry monitor. The filter adds 16 samples of group delay, with device and browser latency separate from this delay.
+
+### Review an approved native CLAP editor
+
+On supported x86-64 GNU/Linux, approve a local CLAP module by exact file digest and effect ID to take a screenshot of its embedded X11 editor. The command requires the fixed local Bubblewrap, Xvfb, X11 and keyboard runtime. It starts a private authenticated virtual display and closes it after capture.
+
+```sh
+liris audio review-clap-editor --clap ./gain.clap --effect org.example.gain --sha256 "$APPROVED_SHA256" --execute true > review.json
+python3 -c 'import base64,json; d=json.load(open("review.json")); open("editor.png","wb").write(base64.b64decode(d["image"]["data"], validate=True))'
+```
+
+The version 1 report includes the effect ID and digest, a base64 PNG up to 1024 × 768, and any available parameter definitions and current values observed from a fresh instance. Use a successful command's report. Native review supports self-contained CLAP editors that embed in X11 and draw using the available worker services. A capture requires a visible child at the declared size and two matching snapshots. A panel that continually animates can therefore fail to settle. Floating editors, VST3 editors, extra GUI services and unsupported setups may refuse. Review opens no audio device, sends no keyboard or pointer input, runs no audio processing and changes no project. Studio does not launch the native editor.
 
 ### Stream PCM through one approved VST3 effect
 

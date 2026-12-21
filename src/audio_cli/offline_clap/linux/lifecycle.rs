@@ -17,6 +17,7 @@ const CHECK_INTERVAL: Duration = Duration::from_millis(5);
 const CLEANUP_GRACE: Duration = Duration::from_millis(500);
 const MAX_INFO: usize = 4096;
 const ADMITTED: u8 = 1;
+const WORKER_DEADLINE: &str = "12-second deadline";
 
 pub(super) struct Startup {
     info: File,
@@ -53,6 +54,45 @@ impl Startup {
         self.info_writer.as_raw_fd()
     }
 
+    pub(super) fn service(
+        self,
+        mut launcher: Child,
+        deadline: Instant,
+        label: &str,
+        deadline_name: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Service, String> {
+        let Self {
+            mut info,
+            info_writer,
+            gate,
+        } = self;
+        drop((info_writer, gate));
+        let worker = read_startup(
+            &mut info,
+            &mut launcher,
+            deadline,
+            label,
+            deadline_name,
+            cancelled,
+        )
+        .and_then(|pid| pid.ok_or_else(|| format!("Isolated {label} exited before starting")))
+        .and_then(|pid| Worker::open(pid, launcher.id(), label));
+        match worker {
+            Ok(worker) => Ok(Service {
+                owned: Some((launcher, worker)),
+            }),
+            Err(error) => {
+                // The trusted display may start before its PID was verified.
+                // With no verified PID, signal only the launcher we own.
+                let cleanup = terminate(&mut launcher, None, true);
+                Err(format!(
+                    "{error}; {label} child exit was not independently verified{cleanup}"
+                ))
+            }
+        }
+    }
+
     pub(super) fn wait(
         self,
         launcher: Child,
@@ -81,7 +121,14 @@ impl Startup {
         let mut admitted = false;
         let mut worker = None;
         let outcome = (|| {
-            let Some(pid) = read_startup(&mut info, &mut launcher, deadline, label, cancelled)?
+            let Some(pid) = read_startup(
+                &mut info,
+                &mut launcher,
+                deadline,
+                label,
+                WORKER_DEADLINE,
+                cancelled,
+            )?
             else {
                 // A launcher that exits without a startup record never released
                 // the worker. Preserve its diagnostic through the normal path.
@@ -96,7 +143,7 @@ impl Startup {
             handle.signal(0).map_err(|error| {
                 format!("Cannot secure isolated {label} worker: Linux pidfd_send_signal is required ({error})")
             })?;
-            check_active(deadline, label, cancelled)?;
+            check_active(deadline, label, WORKER_DEADLINE, cancelled)?;
             let mut channel = gate.take().expect("admission channel");
             channel
                 .write_all(&[ADMITTED])
@@ -104,7 +151,7 @@ impl Startup {
             admitted = true;
             let deadline = exchange(&mut launcher, channel)?;
             loop {
-                check_active(deadline, label, cancelled)?;
+                check_active(deadline, label, WORKER_DEADLINE, cancelled)?;
                 match launcher
                     .try_wait()
                     .map_err(|error| wait_error(label, error))?
@@ -128,9 +175,43 @@ impl Startup {
                 // exit without loading the plug-in, even without a pidfd.
                 drop(gate);
                 let diagnostics = terminate(&mut launcher, worker.as_ref(), admitted);
-                Completion::Failed(format!("{error}{diagnostics}"))
+                let admission = if worker.is_none() {
+                    "; plug-in execution was blocked before startup completed"
+                } else {
+                    ""
+                };
+                Completion::Failed(format!("{error}{admission}{diagnostics}"))
             }
         }
+    }
+}
+
+/// A trusted sibling service whose namespace PID 1 is verified before use.
+pub(super) struct Service {
+    owned: Option<(Child, Worker)>,
+}
+
+impl Service {
+    pub(super) fn exited(&self) -> Result<bool, String> {
+        self.owned.as_ref().expect("active service").1.exited()
+    }
+
+    pub(super) fn shutdown(&mut self) -> Result<(), String> {
+        if let Some((mut launcher, worker)) = self.owned.take() {
+            let diagnostics = terminate(&mut launcher, Some(&worker), true);
+            if !diagnostics.is_empty() {
+                return Err(format!(
+                    "Could not clean up the isolated editor display{diagnostics}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
     }
 }
 
@@ -148,12 +229,13 @@ fn read_startup(
     launcher: &mut Child,
     deadline: Instant,
     label: &str,
+    deadline_name: &str,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<libc::pid_t>, String> {
     let mut buffer = [0; MAX_INFO];
     let mut size = 0;
     loop {
-        check_active(deadline, label, cancelled)?;
+        check_active(deadline, label, deadline_name, cancelled)?;
         match info.read(&mut buffer[size..]) {
             Ok(0) => {
                 if size != 0 {
@@ -166,7 +248,7 @@ fn read_startup(
                 {
                     return Ok(None);
                 }
-                pause(deadline, label, cancelled)?;
+                pause_named(deadline, label, deadline_name, cancelled)?;
             }
             Ok(count) => {
                 size += count;
@@ -178,7 +260,7 @@ fn read_startup(
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                pause(deadline, label, cancelled)?
+                pause_named(deadline, label, deadline_name, cancelled)?
             }
             Err(error) => return Err(format!("Cannot read isolated {label} startup: {error}")),
         }
@@ -188,27 +270,35 @@ fn read_startup(
 fn check_active(
     deadline: Instant,
     label: &str,
+    deadline_name: &str,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     if cancelled() {
         Err(format!("Isolated {label} worker cancelled"))
     } else if Instant::now() >= deadline {
-        Err(format!(
-            "Isolated {label} worker reached its 12-second deadline"
-        ))
+        Err(format!("Isolated {label} reached its {deadline_name}"))
     } else {
         Ok(())
     }
 }
 
-fn pause(deadline: Instant, label: &str, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
-    check_active(deadline, label, cancelled)?;
+fn pause_named(
+    deadline: Instant,
+    label: &str,
+    deadline_name: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    check_active(deadline, label, deadline_name, cancelled)?;
     thread::sleep(
         deadline
             .saturating_duration_since(Instant::now())
             .min(CHECK_INTERVAL),
     );
     Ok(())
+}
+
+fn pause(deadline: Instant, label: &str, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    pause_named(deadline, label, WORKER_DEADLINE, cancelled)
 }
 
 fn wait_error(label: &str, error: io::Error) -> String {
@@ -300,11 +390,7 @@ fn terminate(launcher: &mut Child, worker: Option<&Worker>, admitted: bool) -> S
         launcher_exited |= launcher.try_wait().is_ok_and(|status| status.is_some());
         worker_exited |= worker.is_some_and(|worker| worker.exited().unwrap_or(false));
         if launcher_exited && worker_exited {
-            return if worker.is_some() {
-                String::new()
-            } else {
-                "; plug-in execution was blocked before startup completed".into()
-            };
+            return String::new();
         }
         let now = Instant::now();
         if !launcher_exited

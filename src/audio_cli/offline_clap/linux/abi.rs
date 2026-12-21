@@ -1,4 +1,7 @@
 //! CLAP 1.x ABI subset used by the isolated, single-threaded offline worker.
+
+mod editor;
+pub(super) use editor::EditorCapture;
 use std::{
     collections::BTreeMap,
     ffi::{CStr, c_char, c_void},
@@ -238,6 +241,7 @@ fn render_effect(
         }
     }
     let stream_request = AtomicBool::new(false);
+    let viewing = matches!(&task, Task::Editor(_));
     let streaming = matches!(task, Task::Stream { .. });
 
     let factory = unsafe {
@@ -252,7 +256,7 @@ fn render_effect(
             minor: 2,
             revision: 0,
         },
-        data: if streaming {
+        data: if streaming || viewing {
             std::ptr::from_ref(&stream_request).cast_mut().cast()
         } else {
             null_mut()
@@ -262,7 +266,7 @@ fn render_effect(
         url: c"".as_ptr(),
         host_version: c"0.1".as_ptr(),
         extension,
-        request_restart: unsupported_request,
+        request_restart: if viewing { noop } else { unsupported_request },
         request_process: noop,
         request_callback: unsupported_request,
     };
@@ -296,6 +300,10 @@ fn activate(
     if !unsafe { init(plugin) } {
         return Err("CLAP effect rejected initialization".into());
     }
+    if let Task::Editor(output) = task {
+        *output = Some(editor::capture(plugin, extension, stream_request)?);
+        return Ok(Vec::new());
+    }
     let ports = unsafe {
         extension(plugin, c"clap.audio-ports".as_ptr())
             .cast::<Ports>()
@@ -311,6 +319,7 @@ fn activate(
                 .collect());
         }
         Task::Render { points, .. } | Task::Stream { points, .. } => *points,
+        Task::Editor(_) => unreachable!("editor review returns before activation"),
     };
     let activate = plugin.activate.ok_or("CLAP effect is missing activate")?;
     let deactivate = plugin
@@ -370,7 +379,7 @@ fn activate(
                 })?;
                 check()
             }
-            Task::Parameters => unreachable!("parameter discovery returns before activation"),
+            Task::Parameters | Task::Editor(_) => unreachable!("review returns before activation"),
         }
     })();
     unsafe { deactivate(plugin) };

@@ -16,6 +16,7 @@ use crate::{Result, argument, option};
 pub(super) mod linux;
 
 pub(crate) mod approved;
+pub(super) mod editor;
 pub(crate) mod stream;
 
 pub(super) use liris::plugin_bounce::PluginFormat as Format;
@@ -27,6 +28,8 @@ enum Job<'a> {
         automation: Option<&'a PluginAutomation>,
     },
     Parameters,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    Editor,
     Stream {
         rate: u32,
         frames: u32,
