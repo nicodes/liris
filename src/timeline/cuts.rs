@@ -4,6 +4,7 @@ use serde_json::Value;
 use super::{LayerSpan, Timeline, layer_sequence};
 use crate::{Change, Document, audio::LinkedAudioEdit, groups::Hierarchy};
 
+pub(crate) mod gaps;
 mod gestures;
 mod retime;
 mod ripple;
@@ -148,6 +149,10 @@ impl Document {
             Change::RenderClipGain { id } => return self.preview_render_clip_gain(id),
             Change::JoinThroughEdit(edit) => {
                 return self.preview_join_through_edit(&edit.left, &edit.right);
+            }
+            Change::CloseVideoGap(edit) => {
+                return serde_json::to_value(self.preview_close_video_gap(edit)?)
+                    .map_err(|error| error.to_string());
             }
             Change::EditPathEndpoints { edit } => return self.preview_path_endpoints(edit),
             Change::InsertPathAnchors { edit } => {

@@ -45,6 +45,12 @@ pub(crate) struct LinkedAudioEdit {
     index: usize,
 }
 
+impl LinkedAudioEdit {
+    pub(crate) fn keeps_source_window(&self) -> bool {
+        self.before.offset == self.after.offset && self.before.length == self.after.length
+    }
+}
+
 impl Audio {
     fn linked_index(&self, layer: &str) -> Option<usize> {
         self.clips
@@ -54,6 +60,33 @@ impl Audio {
 }
 
 impl Document {
+    pub(crate) fn gap_audio_extent(
+        &self,
+        before_frames: u32,
+        fps: f64,
+        edits: &[LinkedAudioEdit],
+    ) -> u32 {
+        let Some(audio) = &self.audio else {
+            return 0;
+        };
+        let shifted: std::collections::HashMap<_, _> = edits
+            .iter()
+            .map(|edit| (edit.index, edit.after.start + edit.after.length))
+            .collect();
+        let frame = |samples| f64::from(samples) * fps / f64::from(audio.sample_rate);
+        audio
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, clip)| frame(clip.start) < f64::from(before_frames))
+            .map(|(index, clip)| {
+                let end = shifted.get(&index).copied().unwrap_or_else(|| clip.end());
+                (frame(end).ceil() as u32).min(before_frames)
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(crate) fn conform_linked_clip_audio(&mut self, layer_index: usize) -> Result<(), String> {
         let layer = &self.layers[layer_index];
         let Some(audio) = &self.audio else {

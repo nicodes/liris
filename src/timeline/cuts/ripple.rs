@@ -223,7 +223,7 @@ impl Ripple {
     }
 }
 
-fn shift_layer(
+pub(super) fn shift_layer(
     index: usize,
     layer: &Layer,
     span: LayerSpan,

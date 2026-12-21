@@ -3452,6 +3452,15 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::CloseVideoGap(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Closing a timeline gap requires an expected revision".into(),
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::EditSlideTiming { .. }))

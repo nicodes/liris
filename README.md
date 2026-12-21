@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2ec17e60270d337823f08b29dddef09d481b45c88877ef4d3a5158d0d9fb5101 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8981ef3f77685cb6901827f966e167d01485d1f25a1ffd05246c7d67c75decf3 -->
 
 # Liris
 
@@ -592,6 +592,18 @@ liris docs clear-freeze-panes budget.json sheet-1 --if-revision 9
 ```
 
 Workbook notes and cell inputs stay unchanged. Each sheet saves its own boundary, and A1 clears both axes. XLSX exchanges ordinary frozen panes. If an imported worksheet has a split, combined split and frozen, or ambiguous pane layout, the cells open with a diagnostic and the unsupported view is omitted.
+
+### Find and close Video timeline gaps
+
+Open **Timeline lanes → Gaps** to choose a picture track, navigate to the previous or next gap, or select an exact interval. Select **Review close gap** before applying one undoable edit. The review shows each moved picture range in frames, linked audio positions in samples, and clips held fixed.
+
+```text
+liris video find-video-gaps cut.json --track video-1 --frame 8 --if-revision 7
+liris video preview-close-gap cut.json --track video-1 --start 8 --end 13 --scope sync --if-revision 7
+liris video close-gap cut.json --track video-1 --start 8 --end 13 --scope sync --if-revision 7
+```
+
+Intervals include their start and exclude their end. The trailing blank range remains visible for review; a gap can close only when a clip follows it. Save explicit video tracks before editing. The default synchronized scope keeps locked or sync-disabled tracks fixed and refuses a close over intervening synchronized material. Choose **Selected track and its linked audio only** to keep unrelated clips, captions, markers and timeline duration fixed. The selected picture and its linked audio stay together. Cases requiring changes to protected samples, mixed timeline models, retiming, compositions or grouped picture are refused.
 
 ### Label and find timeline clips
 

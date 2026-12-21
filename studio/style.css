@@ -5987,3 +5987,9 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #through-edits-plan { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:.4rem; }
 #through-edits-plan[hidden] { display:none; }
 #through-edits-plan dd { margin:0; }
+#video-gaps-dialog{width:min(38rem,calc(100vw - 1.5rem));max-height:calc(100dvh - 1.5rem);overflow:auto}
+#video-gaps-dialog label{display:grid;grid-template-columns:minmax(0,1fr);gap:.25rem;margin:.4rem 0;min-width:0}
+#video-gaps-dialog select{width:100%;min-width:0}
+#video-gaps-status{overflow-wrap:anywhere}
+#video-gaps-dialog .video-gap-actions{display:flex;flex-wrap:wrap;gap:.4rem}
+#video-gaps-result{padding-left:1.5rem;overflow-wrap:anywhere}

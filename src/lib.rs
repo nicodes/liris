@@ -370,6 +370,9 @@ pub use timeline::captions::{
 pub use timeline::controller::{
     MAX_CONTROLLER_COORDINATE, MAX_CONTROLLER_KEYS, MAX_CONTROLLER_LINKS, MAX_MOTION_CONTROLLERS,
 };
+pub use timeline::cuts::gaps::{
+    CloseVideoGap, VideoGap, VideoGapMove, VideoGapPlan, VideoGapScope, VideoGaps,
+};
 pub use timeline::markers::{
     MAX_TIMELINE_MARKERS, TimelineMarker, TimelineMarkerEdit, TimelineMarkerKind,
     TimelineMarkerPatch,
@@ -1931,6 +1934,7 @@ enum Change {
         right: String,
         frames: i32,
     },
+    CloseVideoGap(CloseVideoGap),
     Ripple {
         id: String,
         edge: timeline::RippleEdge,
@@ -2410,6 +2414,7 @@ impl Change {
             | Self::RemoveTexture { .. }
             | Self::RemoveMeshMap { .. }
             | Self::JoinThroughEdit(..)
+            | Self::CloseVideoGap(..)
             | Self::Roll { .. }
             | Self::SaveTracks
             | Self::SaveAudioTracks
@@ -2780,6 +2785,7 @@ impl Document {
                         | Change::Roll { .. }
                         | Change::Slide { .. }
                         | Change::Ripple { .. }
+                        | Change::CloseVideoGap(_)
                 );
                 candidate.reconcile_draw_selection_sets();
                 let affects_frames = change.affects_frames();
@@ -4038,6 +4044,7 @@ impl Document {
             | Change::Roll { .. }
             | Change::Slide { .. }
             | Change::Ripple { .. } => self.apply_cut(&change)?,
+            Change::CloseVideoGap(edit) => self.close_video_gap(&edit)?,
             Change::AddBoard {
                 id,
                 name,

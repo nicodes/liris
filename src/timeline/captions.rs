@@ -294,6 +294,15 @@ fn validate_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+impl CaptionTracks {
+    pub(super) fn has_cues_after(&self, frame: u32) -> bool {
+        self.tracks
+            .iter()
+            .flat_map(|track| &track.cues)
+            .any(|cue| cue.end > frame)
+    }
+}
+
 impl Document {
     pub(crate) fn validate_captions(&self) -> Result<(), String> {
         if let Some(captions) = &self.captions {

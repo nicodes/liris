@@ -935,6 +935,12 @@ pub(super) fn help() -> Value {
         "media_type":crate::video::INTERCHANGE_MEDIA_TYPE,
         "scope":crate::video::sprite_sheet::help()
     });
+    help["video_gaps"] = json!({
+        "list":"GET [PROJECT_PREFIX]/video-gaps?revision=N[&track=ID][&frame=N]",
+        "preview":"GET [PROJECT_PREFIX]/video-gaps?revision=N&track=ID&start=N&end=N[&scope=sync|track]",
+        "apply":"POST [PROJECT_PREFIX]/apply using the reviewed revision",
+        "change":{"op":"close_video_gap","track":"video-1","start":8,"end":13,"scope":"sync"}
+    });
     help["video_tracks"] = json!({
         "edit":"POST [PROJECT_PREFIX]/apply",
         "lanes":"GET [PROJECT_PREFIX]/video-lanes[?revision=N]",
@@ -1752,6 +1758,7 @@ impl Studio {
                 | "monitor-filter-plan"
                 | "video-lanes"
                 | "through-edits"
+                | "video-gaps"
                 | "video-clip-labels"
                 | "video-seek"
                 | "symbols"
@@ -2748,6 +2755,70 @@ impl Studio {
                     .map_err(render_error)?;
                 report["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, report))
+            }
+            "video-gaps" => {
+                let (revision, mut fields) = revision_query_fields(query, "Video gaps")?;
+                let track = fields.remove("track");
+                let start = fields
+                    .remove("start")
+                    .map(|raw| raw.parse::<u32>())
+                    .transpose()
+                    .map_err(|_| ApiError::invalid("Invalid gap start frame"))?;
+                let end = fields
+                    .remove("end")
+                    .map(|raw| raw.parse::<u32>())
+                    .transpose()
+                    .map_err(|_| ApiError::invalid("Invalid gap end frame"))?;
+                let scope = fields.remove("scope");
+                let frame = fields
+                    .remove("frame")
+                    .map(|raw| raw.parse::<u32>())
+                    .transpose()
+                    .map_err(|_| ApiError::invalid("Invalid navigation frame"))?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected gap query fields"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let document = &snapshot.document;
+                let data = match (start, end, scope, frame) {
+                    (None, None, None, frame) => {
+                        let report = document
+                            .find_video_gaps(track.as_deref(), frame.unwrap_or(0))
+                            .map_err(render_error)?;
+                        json!({"revision":revision,"report":report})
+                    }
+                    (Some(start), Some(end), scope, None) => {
+                        let scope =
+                            serde_json::from_value(json!(scope.as_deref().unwrap_or("sync")))
+                                .map_err(|_| {
+                                    ApiError::invalid("Expected sync or track gap scope")
+                                })?;
+                        let track = track
+                            .ok_or_else(|| ApiError::invalid("Expected a picture track ID"))?;
+                        let plan = document
+                            .preview_close_video_gap(&liris::CloseVideoGap {
+                                track,
+                                start,
+                                end,
+                                scope,
+                            })
+                            .map_err(render_error)?;
+                        json!({"revision":revision,"plan":plan})
+                    }
+                    _ => {
+                        return Err(ApiError::invalid(
+                            "Provide both gap endpoints for a close preview",
+                        ));
+                    }
+                };
+                Ok(json_reply(StatusCode::OK, data))
             }
             "video-lanes" => {
                 let revision = query
@@ -8556,6 +8627,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/slide-arrange.js" => (
             include_bytes!("../studio/slide-arrange.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/video-gaps.js" => (
+            include_bytes!("../studio/video-gaps.js"),
             "text/javascript; charset=utf-8",
         ),
         "/slide-media.js" => (

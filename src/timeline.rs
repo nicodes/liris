@@ -15,7 +15,7 @@ pub use point_track::{
     PointTrackRequest,
 };
 pub(crate) mod captions;
-mod cuts;
+pub(crate) mod cuts;
 pub use audio_keys::{
     AUDIO_KEY_MAX_FRAMES, AudioKeyChannel, AudioKeyFrame, AudioKeyOptions, AudioKeyPlan,
     AudioKeyProperty, AudioKeyRequest,
