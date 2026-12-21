@@ -6301,3 +6301,15 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #cad-layer-states :is(input,select){max-width:100%;width:100%;min-width:0}
 #cad-state-result{padding-inline-start:1.3rem}
 #cad-layer-states :is(p,li){overflow-wrap:anywhere}
+
+#sheet-views-dialog {
+  box-sizing: border-box;
+  width: min(33rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#sheet-views-fields { min-width: 0; display: grid; gap: .4rem; margin-block: .65rem; }
+#sheet-views-fields label { display: grid; min-width: 0; }
+#sheet-views-fields select,
+#sheet-views-fields input { width: 100%; min-width: 0; box-sizing: border-box; }

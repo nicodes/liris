@@ -288,6 +288,7 @@ impl SheetImport {
             freeze_panes: Default::default(),
             freeze_import_warning: None,
             range_filter: None,
+            views: Vec::new(),
             xlsx_source_merges: false,
             manually_hidden_rows: Default::default(),
             outline: Default::default(),

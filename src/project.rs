@@ -3950,6 +3950,15 @@ impl ProjectFile {
                         "Editing worksheet filters requires an expected revision".into(),
                     ));
                 }
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::SheetView(_)))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Saved sheet views require an expected revision and their own edit".into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes
                         .iter()

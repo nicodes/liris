@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c09c52d6719b96a5a5c8bd4b52e9de18a9ab3a9f5a0e5126823143ad29b85ee4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3e182763aa1cdbe416fe09b63d716534e5dfd54868aa5580d983dbf35538fefc -->
 
 # Liris
 
@@ -7662,3 +7662,19 @@ liris sculpt duplicate-material-nodes material.json '{"nodes":["roughness","norm
 ```
 
 Internal wires always connect the copies. With `"incoming":"omit"`, reconnect any required input before previewing that copy. A bypassed node requires a connected source. Copies use current effective parameter values. Existing controls, presets and comments stay with the original graph. Undo removes the new nodes and their wires together.
+
+### Save and restore named worksheet views
+
+Choose **Saved views** in a worksheet to save its current frozen panes and range filter under a name. Review a saved view before restoring it. The filter uses current cell values, including calculated formulas, and the review reports which data rows will be visible. Rename or replace a view to keep its stable ID. Undo restores the previous settings in one step.
+
+This example starts from a sheet with panes frozen at B2. It changes the panes to C2 before restoring the saved view.
+
+```text
+liris docs save-sheet-view inventory.json sheet-1 north 'North inventory' --if-revision 4
+liris docs read-sheet-views inventory.json sheet-1 --if-revision 5
+liris docs set-freeze-panes inventory.json sheet-1 C2 --if-revision 5
+liris docs preview-sheet-view inventory.json sheet-1 north --if-revision 6
+liris docs restore-sheet-view inventory.json sheet-1 north --if-revision 6
+```
+
+Saved views belong to a single worksheet in the native project. XLSX carries the active supported freeze boundary and filter. Saved names, zoom and cell selection are outside XLSX exchange. Restoring a view leaves cell inputs, formatting, charts and manually hidden rows in place.

@@ -480,6 +480,13 @@ pub(super) fn help() -> Value {
     });
     help["sculpt_routes"] = sculpt_routes_help();
     help["spreadsheet_edits"] = spreadsheet_edits_help();
+    help["sheet_views"] = json!({
+        "read": "GET [PROJECT_PREFIX]/state (docs.sheets[].views)",
+        "preview": "POST [PROJECT_PREFIX]/preview-edit with revision and restore change",
+        "write": "POST [PROJECT_PREFIX]/apply with revision and one sheet_view change",
+        "example": {"op":"sheet_view","sheet":"sheet-1","edit":{"action":"restore","id":"north"}},
+        "scope": "Named views retain frozen panes and range-filter criteria in the native project. XLSX carries active supported panes and filters."
+    });
     help["docs_routes"] = docs_routes_help();
     help["merge_routes"] = merge_routes_help();
     help["sequence_upload"] = sequence_upload_help();
@@ -8756,6 +8763,10 @@ fn project_route(path: &str) -> (Option<&str>, &str) {
 fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
     Some(match path {
         "/" => (INDEX, HTML),
+        "/sheet-views.js" => (
+            include_bytes!("../studio/sheet-views.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/preferences.js" => (
             include_bytes!("../studio/preferences.js"),
             "text/javascript; charset=utf-8",

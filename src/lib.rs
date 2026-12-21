@@ -1600,6 +1600,7 @@ enum Change {
     },
     SetListValidation(docs::SetListValidation),
     SetFreezePanes(docs::SetFreezePanes),
+    SheetView(docs::SheetViewEdit),
     SetRangeFilter(docs::SetRangeFilter),
     ClearListValidation {
         sheet: String,
@@ -2419,6 +2420,7 @@ impl Change {
             | Self::ClearHighlightRules { .. }
             | Self::SetListValidation(_)
             | Self::SetFreezePanes(_)
+            | Self::SheetView(_)
             | Self::SetRangeFilter(_)
             | Self::SetClipLabel(_)
             | Self::EditLabelPreset { .. }
@@ -3796,6 +3798,7 @@ impl Document {
             }
             Change::SetListValidation(edit) => self.set_list_validation(edit)?,
             Change::SetFreezePanes(edit) => self.set_freeze_panes(edit)?,
+            Change::SheetView(edit) => self.edit_sheet_view(edit)?,
             Change::SetRangeFilter(edit) => self.set_range_filter(edit)?,
             Change::ClearListValidation { sheet, range } => {
                 self.clear_list_validation(&sheet, &range)?

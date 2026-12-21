@@ -26,6 +26,7 @@ pub(crate) mod sort;
 pub(crate) mod structure;
 pub(crate) mod subtotals;
 pub(crate) mod table;
+pub(crate) mod views;
 
 pub(super) const VERBS: &[&str] = &[
     "read-merge-recipient-fields",
@@ -104,6 +105,13 @@ pub(super) const VERBS: &[&str] = &[
     "set-range-filter",
     "clear-range-filter",
     "read-freeze-panes",
+    "read-sheet-views",
+    "save-sheet-view",
+    "replace-sheet-view",
+    "rename-sheet-view",
+    "delete-sheet-view",
+    "preview-sheet-view",
+    "restore-sheet-view",
     "set-freeze-panes",
     "clear-freeze-panes",
     "remove-workbook-macros",

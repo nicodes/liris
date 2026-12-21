@@ -29006,6 +29006,7 @@ function sheetStage() {
       <button type="button" id="sheet-fill-open" aria-haspopup="dialog">Fill Down…</button>
       <button type="button" id="sheet-split-open" aria-haspopup="dialog">Split column…</button>
       <button type="button" id="sheet-filter-open" aria-haspopup="dialog">Filter rows…</button>
+      <button type="button" id="sheet-views-open" aria-haspopup="dialog">Saved views…</button>
       <button type="button" id="sheet-freeze-open" aria-haspopup="dialog" aria-label="Freeze panes">Freeze panes…</button>
       <button type="button" id="sheet-open-paste" data-action="sheet-paste" title="Paste cells" aria-label="Paste cells">${icon('clipboard')}</button>
       </div>
@@ -29056,6 +29057,7 @@ function sheetStage() {
   </div>
   ${sheetFormatDialog()}
   ${sheetFreezeDialog()}
+  ${SheetViews.markup()}
   ${sheetFilterDialog()}
   ${sheetSplitDialog()}
   ${sheetFillDialog()}
@@ -29659,6 +29661,7 @@ function renderSheets() {
   syncSheetValidationDialog()
   syncSheetHighlight()
   syncSheetFreezeDialog(sheet)
+  SheetViews.sync()
   syncSheetFilter(sheet)
   syncSheetFill()
   syncSheetSort()
@@ -30050,6 +30053,16 @@ function sheetAction(action, value) {
 
 function setupSheets() {
   setupSheetFreeze()
+  SheetViews.mount({
+    visible:()=>mode==='docs' && docsView==='sheets',
+    snapshot:()=>({sheet:currentSheet(),project:projectPrefix,revision:doc?.revision}),
+    working:()=>sheetWorking || busy,
+    error:()=>sheetMessage,
+    preview:(project,revision,change)=>request(project+'/preview-edit',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,change})
+    }),
+    commit:(change,revision)=>sheetEdit([change],revision),
+  })
   setupSheetFilter()
   setupSheetFormat()
   setupSheetSplit()

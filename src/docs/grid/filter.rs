@@ -132,7 +132,7 @@ impl RangeFilter {
         Ok(())
     }
 
-    fn validate_sheet(&self, sheet: &Sheet) -> Result<(), String> {
+    pub(super) fn validate_sheet(&self, sheet: &Sheet) -> Result<(), String> {
         self.clone().normalize()?;
         let filter = self.bounds()?;
         for table in &sheet.tables {

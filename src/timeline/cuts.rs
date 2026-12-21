@@ -160,6 +160,7 @@ impl Document {
             Change::Component {
                 edit: crate::components::ComponentEdit::TransferOverrides(edit),
             } => return self.preview_role_transfer(edit),
+            Change::SheetView(edit) => return self.preview_sheet_view_edit(edit),
             Change::PhotoDevelopVariant(edit) => return self.preview_develop_variant(edit),
             Change::EditMaterial {
                 edit: crate::sculpt::procedural::MaterialEdit::Layout { layout },

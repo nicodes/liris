@@ -42,11 +42,13 @@ pub(crate) use fill::FillDown;
 mod format;
 mod formula;
 mod freeze;
+mod views;
 pub(crate) use filter::SetRangeFilter;
 use format::CellStyle;
 pub(crate) use format::FormatRange;
 pub use format::{GRID_MAX_DECIMALS, GRID_MAX_STYLED_CELLS};
 pub(crate) use freeze::SetFreezePanes;
+pub(crate) use views::SheetViewEdit;
 mod pivot;
 pub use pivot::GRID_MAX_PIVOTS;
 pub(crate) use pivot::PivotEdit;
@@ -317,6 +319,8 @@ pub(super) struct Sheet {
     freeze_import_warning: Option<freeze::FreezeImportWarning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     range_filter: Option<filter::RangeFilter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    views: Vec<views::View>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     xlsx_source_merges: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -392,6 +396,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
             "document exceeds the {GRID_MAX_SHEETS} sheet limit"
         ));
     }
+    views::validate_all(sheets)?;
     chart::validate(sheets)?;
     table::validate(sheets)?;
     pivot::validate(sheets)?;
@@ -612,6 +617,9 @@ impl Docs {
                                 json!(sheet.filtered_rows(cells).unwrap_or_default());
                         }
                     }
+                    if !sheet.views.is_empty() {
+                        info["views"] = json!(sheet.views);
+                    }
                     if !sheet.outline.is_empty() {
                         info["outline"] = json!(sheet.outline);
                     }
@@ -718,6 +726,7 @@ impl Document {
                 freeze_panes: Default::default(),
                 freeze_import_warning: None,
                 range_filter: None,
+                views: Vec::new(),
                 xlsx_source_merges: false,
                 manually_hidden_rows: Default::default(),
                 outline: Default::default(),
