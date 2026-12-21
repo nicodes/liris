@@ -13,6 +13,7 @@ const DocsReport = (() => {
         <button type="button" id="report-redo">Redo</button>
         <button type="button" id="report-download" class="cta">Download print PDF</button>
         <button type="button" id="report-download-docx" hidden>Download editable DOCX</button>
+        <button type="button" id="report-download-index-docx" hidden>Download indexed DOCX</button>
       </div>
       <p class="report-message" id="report-status" role="status"></p>
       <p class="report-message" id="report-error" role="alert" hidden></p>
@@ -263,6 +264,8 @@ const DocsReport = (() => {
       el('download-docx').hidden = !((saved?.contents || saved?.watermark) && !saved?.source_registry &&
         !saved?.index && !Object.keys(saved?.index_marks || {}).length)
       el('download-docx').disabled = !session.page
+      el('download-index-docx').hidden = !(saved?.index || Object.keys(saved?.index_marks || {}).length) || Boolean(saved?.source_registry)
+      el('download-index-docx').disabled = !session.page
       for (const field of Object.keys(paperDefaults)) set(field, (saved?.paper || paperDefaults)[field])
     }
 
@@ -585,6 +588,7 @@ const DocsReport = (() => {
       for (const id of ['navigation', 'page-content', 'paper-preview']) el(id).hidden = true
       el('download').disabled = true
       el('download-docx').disabled = true
+      el('download-index-docx').disabled = true
     }
 
     async function responseBlob(endpoint, signal) {
@@ -625,6 +629,7 @@ const DocsReport = (() => {
         el('next').disabled = page === info.pages.length
         el('download').disabled = false
         el('download-docx').disabled = false
+        el('download-index-docx').disabled = false
         const lines = [info.page.header, ...info.page.blocks.flatMap(block => block.lines), info.page.footer].filter(Boolean)
         el('page-text').replaceChildren(...lines.map(text => {
           const line = document.createElement('div')
@@ -770,6 +775,7 @@ const DocsReport = (() => {
     }
     click('download', () => downloadReport('report.pdf', '.pdf'))
     click('download-docx', () => downloadReport('export.docx', '.docx'))
+    click('download-index-docx', () => downloadReport('export-index.docx', '-index.docx'))
     submit('paper', () => commit({kind: 'set-paper', paper: {
       width: number('width'), height: number('height'), margin: number('margin'),
     }}))

@@ -163,6 +163,7 @@ impl Studio {
             | Post::ImportDelimited(..)
             | Post::ImportTxt
             | Post::ImportDocx
+            | Post::ImportIndexedDocx
             | Post::ImportOdt
             | Post::ImportRtf
             | Post::ImportLegacyDoc
@@ -1511,6 +1512,7 @@ impl Studio {
             }
             Post::ImportTxt
             | Post::ImportDocx
+            | Post::ImportIndexedDocx
             | Post::ImportOdt
             | Post::ImportRtf
             | Post::ImportLegacyDoc
@@ -1521,6 +1523,7 @@ impl Studio {
             | Post::ImportPotx
             | Post::ImportPpsx => {
                 let (document, suffix) = match action {
+                    Post::ImportIndexedDocx => (Document::from_indexed_docx(&body), ".docx"),
                     Post::ImportDocx => (Document::from_docx(&body), ".docx"),
                     Post::ImportOdt => (Document::from_odt(&body), ".odt"),
                     Post::ImportRtf => (Document::from_rtf(&body), ".rtf"),

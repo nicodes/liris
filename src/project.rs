@@ -1036,6 +1036,16 @@ impl Snapshot {
         Ok(bytes.len())
     }
 
+    /// Writes an explicitly requested index DOCX to a new file.
+    pub fn write_indexed_docx(&self, path: &Path) -> Result<usize, ProjectError> {
+        let bytes = self
+            .document
+            .export_indexed_docx()
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes an ODT export without replacing an existing file.
     pub fn write_odt(&self, path: &Path) -> Result<usize, ProjectError> {
         let bytes = self

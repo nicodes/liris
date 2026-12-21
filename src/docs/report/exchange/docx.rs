@@ -13,6 +13,7 @@ use crate::docs::{
 };
 
 mod contents;
+mod index;
 mod notes;
 mod read;
 mod watermark;
@@ -24,8 +25,8 @@ const CONTENT: &str = "http://schemas.openxmlformats.org/package/2006/content-ty
 const TYPES: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
 const CAPTION: &str = "LirisTableCaption";
 
-pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
-    let source = ReportSource::new(docs)?;
+pub(in crate::docs) fn write_docx(docs: &Docs, index_fields: bool) -> Result<Vec<u8>, String> {
+    let source = ReportSource::new(docs, index_fields)?;
     let mut xml =
         format!("{XML_HEADER}<w:document xmlns:w=\"{WORD}\" xmlns:r=\"{OFFICE}\"><w:body>");
     let mut styles = style_sheet(&source)?;
@@ -147,6 +148,16 @@ pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
         let _ = write!(xml, "<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr>");
         begin_mark(&mut xml, source.anchor(paragraph), &mut counter);
         let paragraph_mark = counter;
+        if index_fields {
+            for mark in source
+                .report
+                .index_marks
+                .values()
+                .filter(|mark| mark.paragraph == paragraph.id)
+            {
+                index::write_xe(&mut xml, &mark.term)?;
+            }
+        }
         let heading_mark = contents
             .as_ref()
             .and_then(|contents| contents.heading_bookmark(&mut xml, &paragraph.id, &mut counter));
@@ -188,6 +199,9 @@ pub(in crate::docs) fn write_docx(docs: &Docs) -> Result<Vec<u8>, String> {
                 write_table(&mut xml, table, paper.width - 2.0 * paper.margin)?;
             }
         }
+    }
+    if let Some((settings, index)) = source.report.index.as_ref().zip(source.index.as_ref()) {
+        index::write_index(&mut xml, &settings.title, index)?;
     }
     write_section(
         &mut xml,

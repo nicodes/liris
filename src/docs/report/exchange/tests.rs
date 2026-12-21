@@ -235,3 +235,57 @@ fn docx_watermark_refuses_linked_drawing_and_nonuniform_section_coverage() {
         assert!(result.err().unwrap().contains(error), "{part} with {after}");
     }
 }
+
+#[test]
+fn indexed_docx_consumes_only_verified_trailing_index_rows() {
+    let mut original = Document::new_docs().unwrap();
+    original.edit(&[
+        json!({"op":"add_paragraph","id":"trail","text":"Light on the shore."}),
+        json!({"op":"edit_report","edit":{"kind":"set-paper","paper":{"width":432,"height":480,"margin":42}}}),
+        json!({"op":"edit_report","edit":{"kind":"set-index","index":{"title":"Index"}}}),
+        json!({"op":"edit_report","edit":{"kind":"set-index-mark","id":"bay","mark":{"paragraph":"trail","term":"Bay"}}}),
+    ]).unwrap();
+    let source = original.export_indexed_docx().unwrap();
+    let attach = |extra: &str| {
+        let entries = zip::ZipArchive::new(Cursor::new(&source)).unwrap();
+        let mut archive = Archive::read(&source, |_| true).unwrap();
+        let parts = entries.file_names().map(|name| {
+            let name = name.unwrap().into_owned();
+            let mut part = archive.part(&name).unwrap();
+            if name == "word/document.xml" {
+                let field = part.find(" INDEX ").unwrap();
+                let result = field + part[field..].find("w:fldCharType=\"separate\"").unwrap();
+                let start = result + part[result..].find("</w:r>").unwrap() + "</w:r>".len();
+                let end = start
+                    + part[start..]
+                        .find("<w:r><w:fldChar w:fldCharType=\"end\"")
+                        .unwrap();
+                part.replace_range(start..end, "");
+                let insert = start + part[start..].find("</w:p>").unwrap() + "</w:p>".len();
+                part.insert_str(insert, extra);
+            }
+            (name, part)
+        });
+        package(parts, None).unwrap()
+    };
+    let row = |text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="ListEntry"/><w:ind w:left="360" w:hanging="360"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let rows = row("B") + &row("Bay, 1");
+    let bytes = attach(&(rows.clone() + "<w:p/>"));
+    let reopened = Document::from_indexed_docx(&bytes).unwrap();
+    assert_eq!(
+        reopened.read_report(None).unwrap().index.unwrap().entries[0].labels,
+        ["1"]
+    );
+    for invalid in [
+        row("B") + &row("Bay, 9"),
+        row("B"),
+        rows.clone() + "<w:p><w:r><w:t>Keep this text.</w:t></w:r></w:p>",
+        rows + "<w:tbl/>",
+    ] {
+        assert!(Document::from_indexed_docx(&attach(&invalid)).is_err());
+    }
+}

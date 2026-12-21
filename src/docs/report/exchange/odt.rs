@@ -34,7 +34,7 @@ pub(super) fn write(docs: &Docs) -> Result<Vec<u8>, String> {
     let source = docs
         .report
         .as_ref()
-        .map(|_| ReportSource::new(docs))
+        .map(|_| ReportSource::new(docs, false))
         .transpose()?;
     let namespaces = format!(
         "xmlns:office=\"{OFFICE}\" xmlns:style=\"{STYLE}\" xmlns:text=\"{TEXT}\" xmlns:table=\"{TABLE}\" xmlns:fo=\"{FO}\" office:version=\"1.3\""

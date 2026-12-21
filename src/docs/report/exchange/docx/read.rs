@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use roxmltree::Node;
 
-use super::{CAPTION, CONTENT, OFFICE, RELS, TYPES, WORD, contents, notes, watermark};
+use super::{CAPTION, CONTENT, OFFICE, RELS, TYPES, WORD, contents, index, notes, watermark};
 use crate::docs::{
     Docs, ParagraphStyle,
     docx::{import_run, import_run_after_leading_page_break},
@@ -20,7 +20,7 @@ use crate::docs::{
 const STRICT_WORD: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 const STRICT_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
-pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
+pub(in crate::docs) fn read_docx(bytes: &[u8], index_fields: bool) -> Result<Option<Docs>, String> {
     let mut archive = Archive::read(bytes, allowed)?;
     let body = archive.part("word/document.xml")?;
     let doc = xml(&body)?;
@@ -32,7 +32,8 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
     let body = child(doc.root_element(), ns, "body").ok_or("missing DOCX main body")?;
     let imported_contents = contents::scan(body, ns)?;
     let has_contents = imported_contents.is_some();
-    if !has_contents
+    if !index_fields
+        && !has_contents
         && !body.descendants().any(|node| {
             node.is_element()
                 && node.tag_name().namespace() == Some(ns)
@@ -168,6 +169,8 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
     let mut geometries = geometries.into_iter();
     report.section(geometries.next().expect("main section").section, None)?;
     let mut start_section = false;
+    let mut has_index = false;
+    let mut external_index_cache = Vec::new();
     let mut place_contents = false;
     let mut contents_before = None;
     let mut contents_bookmarks = BTreeMap::new();
@@ -185,10 +188,56 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
         }
         match block.tag_name().name() {
             "p" => {
-                let parsed = parse_paragraph(block, ns, &mut styles, &mut report)?;
+                let parsed = parse_paragraph(block, ns, &mut styles, &mut report, index_fields)?;
                 let boundary =
                     child(block, ns, "pPr").is_some_and(|node| child(node, ns, "sectPr").is_some());
+                if parsed.index_title {
+                    if parsed.caption
+                        || boundary
+                        || start_section
+                        || place_contents
+                        || report.previous().is_none()
+                    {
+                        return Err(
+                            "Only one final DOCX INDEX paragraph with a title is supported".into(),
+                        );
+                    }
+                    // Some writers put the generated index in separate list paragraphs.
+                    // Consume only the recognized structure and verify every row after pagination.
+                    while blocks
+                        .peek()
+                        .is_some_and(|node| node.has_tag_name((ns, "p")))
+                    {
+                        let node = blocks.next().expect("index cache paragraph");
+                        if elements(node).next().is_none()
+                            && blocks
+                                .peek()
+                                .is_none_or(|next| next.has_tag_name((ns, "sectPr")))
+                            && !external_index_cache.is_empty()
+                        {
+                            break;
+                        }
+                        if external_index_cache.len() == 2 * crate::docs::report::index::MAX_MARKS {
+                            return Err("DOCX index cache exceeds the supported row count".into());
+                        }
+                        external_index_cache.push(index_cache_paragraph(node, ns)?);
+                    }
+                    if blocks
+                        .peek()
+                        .is_some_and(|node| !node.has_tag_name((ns, "sectPr")))
+                    {
+                        return Err(
+                            "DOCX INDEX must follow the last authored body paragraph".into()
+                        );
+                    }
+                    report.index_title(parsed.content.text);
+                    has_index = true;
+                    continue;
+                }
                 if parsed.caption {
+                    if !parsed.index_terms.is_empty() {
+                        return Err("DOCX XE markers in table captions are unsupported".into());
+                    }
                     if !parsed.notes.is_empty() {
                         return Err("DOCX note anchors in table captions are unsupported".into());
                     }
@@ -213,6 +262,7 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
                     && parsed.content.fields.is_empty()
                     && parsed.content.bookmarks.is_empty()
                     && parsed.notes.is_empty()
+                    && parsed.index_terms.is_empty()
                 {
                     if place_contents {
                         return Err(
@@ -257,6 +307,10 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
                         contents_before = Some(id.clone());
                     }
                     place_contents = false;
+                }
+                for term in parsed.index_terms {
+                    report.index_mark(&id, term)?;
+                    has_index = true;
                 }
                 for (offset, kind, number) in parsed.notes {
                     let text = note_bodies
@@ -308,7 +362,24 @@ pub(in crate::docs) fn read_docx(bytes: &[u8]) -> Result<Option<Docs>, String> {
         contents.settings.before = contents_before;
         report.contents(contents.settings);
     }
-    Ok(Some(report.finish(true)?))
+    if index_fields && !has_index {
+        return Err("The DOCX has no supported XE or INDEX fields".into());
+    }
+    let docs = report.finish(true)?;
+    if !external_index_cache.is_empty() {
+        let report = docs.report()?;
+        let layout =
+            crate::docs::report::layout::paginate(report, &docs.paragraphs)?.read(report, None)?;
+        let expected = layout
+            .index
+            .as_ref()
+            .map(index::cache_lines)
+            .unwrap_or_default();
+        if external_index_cache != expected {
+            return Err("Trailing DOCX index cache differs from the regenerated native rows; no authored paragraphs were discarded".into());
+        }
+    }
+    Ok(Some(docs))
 }
 
 fn allowed(name: &str) -> bool {
@@ -553,7 +624,7 @@ fn read_running(source: &str, ns: &str, kind: &str) -> Result<RunningStory, Stri
                 continue;
             }
             if let Some(instruction) = field_instruction(node, ns, &mut nodes)? {
-                if instruction.trim() != "PAGE" {
+                if instruction.code.trim() != "PAGE" {
                     return Err("DOCX running text supports the PAGE field".into());
                 }
                 value.push_str("{page}");
@@ -699,6 +770,8 @@ struct Parsed {
     page_before: bool,
     notes: Vec<(usize, ReportNoteKind, i32)>,
     contents_bookmarks: Vec<String>,
+    index_title: bool,
+    index_terms: Vec<String>,
 }
 
 fn parse_paragraph(
@@ -706,17 +779,56 @@ fn parse_paragraph(
     ns: &str,
     styles: &mut Styles<'_>,
     report: &mut ImportedReport,
+    index_fields: bool,
 ) -> Result<Parsed, String> {
     let mut content = ImportedParagraph::default();
     let mut caption = false;
     let mut page_before = false;
     let mut note_refs = Vec::new();
+    let mut index_title = false;
+    let mut index_terms: Vec<String> = Vec::new();
     let mut starts = BTreeMap::new();
     let mut ends = HashSet::new();
     let mut nodes = elements(node);
     while let Some(item) = nodes.next() {
+        if index_title {
+            return Err("The DOCX INDEX field must end its title paragraph".into());
+        }
         if let Some(instruction) = field_instruction(item, ns, &mut nodes)? {
-            let parts = instruction.split_whitespace().collect::<Vec<_>>();
+            let keyword = instruction.code.split_whitespace().next();
+            if matches!(keyword, Some("XE" | "INDEX")) {
+                if !index_fields {
+                    return Err(
+                        "Use explicit editable index DOCX import to preserve XE and INDEX fields"
+                            .into(),
+                    );
+                }
+                if keyword == Some("XE") {
+                    if instruction.visible_result
+                        || content.page_break
+                        || index_terms.len() == crate::docs::report::index::MAX_MARKS
+                    {
+                        return Err("Unsupported visible XE result, anchor after a page break, or too many markers".into());
+                    }
+                    index_terms.push(index::parse_xe(&instruction.code)?.into());
+                } else {
+                    if !index::supported_index(&instruction.code)
+                        || content.text.is_empty()
+                        || !content.fields.is_empty()
+                        || !content.marks.is_empty()
+                        || !starts.is_empty()
+                        || !ends.is_empty()
+                        || !index_terms.is_empty()
+                        || !note_refs.is_empty()
+                        || content.page_break
+                    {
+                        return Err("Only a plain title and a standard final DOCX INDEX field are supported".into());
+                    }
+                    index_title = true;
+                }
+                continue;
+            }
+            let parts = instruction.code.split_whitespace().collect::<Vec<_>>();
             let (format, target) = match parts.as_slice() {
                 ["PAGEREF", target] | ["PAGEREF", target, "\\h"] => {
                     (ReportReferenceFormat::Page, *target)
@@ -850,19 +962,82 @@ fn parse_paragraph(
         page_before,
         notes: note_refs,
         contents_bookmarks,
+        index_title,
+        index_terms,
     })
+}
+
+struct FieldInstruction {
+    code: String,
+    visible_result: bool,
+}
+
+fn index_cache_paragraph(node: Node<'_, '_>, ns: &str) -> Result<String, String> {
+    let unsupported = || "Unsupported authored content follows the DOCX INDEX field".to_owned();
+    let mut elements = elements(node);
+    let properties = elements
+        .next()
+        .filter(|item| item.has_tag_name((ns, "pPr")))
+        .ok_or_else(unsupported)?;
+    let properties = properties
+        .children()
+        .filter(|item| item.is_element())
+        .collect::<Vec<_>>();
+    let [style, indent] = properties.as_slice() else {
+        return Err(unsupported());
+    };
+    if !style.has_tag_name((ns, "pStyle"))
+        || style.attribute((ns, "val")) != Some("ListEntry")
+        || !indent.has_tag_name((ns, "ind"))
+        || indent.attribute((ns, "left")) != Some("360")
+        || indent.attribute((ns, "hanging")) != Some("360")
+        || style.attributes().len() != 1
+        || indent.attributes().len() != 2
+        || properties
+            .iter()
+            .any(|property| property.children().any(|child| child.is_element()))
+    {
+        return Err(unsupported());
+    }
+    let mut text = String::new();
+    for run in elements {
+        if !run.has_tag_name((ns, "r"))
+            || run
+                .children()
+                .any(|item| item.is_element() && !item.has_tag_name((ns, "t")))
+        {
+            return Err(unsupported());
+        }
+        let mut breaks = false;
+        let marks = import_run(run, ns, &mut text, &mut breaks)?;
+        if breaks || !marks.is_empty() {
+            return Err(unsupported());
+        }
+    }
+    if text.is_empty() || text.len() > 4096 {
+        return Err(unsupported());
+    }
+    Ok(text)
 }
 
 fn field_instruction<'a, 'b>(
     first: Node<'a, 'b>,
     ns: &str,
     following: &mut impl Iterator<Item = Node<'a, 'b>>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<FieldInstruction>, String> {
     if first.has_tag_name((ns, "fldSimple")) {
+        let mut visible_result = false;
         for cached in elements(first) {
-            validate_cached_field_run(cached, ns)?;
+            visible_result |= validate_cached_field_run(cached, ns)?;
         }
-        return Ok(Some(attr(first, ns, "instr")?.into()));
+        let code = attr(first, ns, "instr")?;
+        if code.len() > 512 {
+            return Err("DOCX field instruction exceeds its limit".into());
+        }
+        return Ok(Some(FieldInstruction {
+            code: code.into(),
+            visible_result,
+        }));
     }
     if !first.has_tag_name((ns, "r")) {
         return Ok(None);
@@ -875,6 +1050,7 @@ fn field_instruction<'a, 'b>(
     }
     let mut instruction = String::new();
     let mut cached = false;
+    let mut visible_result = false;
     for run in following {
         if !run.has_tag_name((ns, "r")) {
             return Err("unsupported DOCX field content".into());
@@ -888,12 +1064,17 @@ fn field_instruction<'a, 'b>(
                     cached = true;
                     continue;
                 }
-                "end" if !instruction.trim().is_empty() => return Ok(Some(instruction)),
+                "end" if !instruction.trim().is_empty() => {
+                    return Ok(Some(FieldInstruction {
+                        code: instruction,
+                        visible_result,
+                    }));
+                }
                 _ => return Err("unsupported nested or malformed DOCX fields".into()),
             }
         }
         if cached {
-            validate_cached_field_run(run, ns)?;
+            visible_result |= validate_cached_field_run(run, ns)?;
         } else {
             for item in payload {
                 if !item.has_tag_name((ns, "instrText")) || elements(item).next().is_some() {
@@ -919,16 +1100,17 @@ fn run_payload<'a, 'b>(run: Node<'a, 'b>, ns: &str) -> Result<Vec<Node<'a, 'b>>,
     Ok(payload)
 }
 
-fn validate_cached_field_run(run: Node<'_, '_>, ns: &str) -> Result<(), String> {
+fn validate_cached_field_run(run: Node<'_, '_>, ns: &str) -> Result<bool, String> {
     if !run.has_tag_name((ns, "r")) {
         return Err("unsupported DOCX cached field result".into());
     }
     let mut page_break = false;
-    import_run(run, ns, &mut String::new(), &mut page_break)?;
+    let mut text = String::new();
+    import_run(run, ns, &mut text, &mut page_break)?;
     if page_break {
         return Err("DOCX field result contains a page break".into());
     }
-    Ok(())
+    Ok(!text.is_empty())
 }
 
 fn parse_table(

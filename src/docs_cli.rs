@@ -79,6 +79,8 @@ pub(super) const VERBS: &[&str] = &[
     "export-redacted-pdf",
     "start-report",
     "read-report",
+    "import-index-docx",
+    "export-index-docx",
     "read-report-structure",
     "preview-report-structure",
     "apply-report-structure",

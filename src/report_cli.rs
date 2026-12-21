@@ -10,6 +10,8 @@ use crate::{Result, argument, option, write_binary_stdout};
 pub(super) const VERBS: &[&str] = &[
     "start-report",
     "read-report",
+    "import-index-docx",
+    "export-index-docx",
     "preview-report-sources",
     "edit-report-sources",
     "render-report-page",
@@ -54,7 +56,7 @@ pub(super) fn help() -> Value {
         "tables":"Tables appear after stable paragraph anchors in insertion order at the same anchor. Cells accept UTF-8 text with optional U+2028 soft breaks. Row height is a minimum in points. Rows stay intact across page boundaries. Header rows repeat when requested. A row or group too tall for the page is reported.",
         "references":"References append text to a paragraph in insertion order. Set a stable paragraph or table target. Choose text for target prose or the table caption. Choose page for the live logical label or number for the table ordinal. The target paragraph’s own references stay out of its text label. Prefix and suffix are literal and include any desired spaces. Read-report gives the resolved value and its physical destination. Studio can jump to the destination. References print as text.",
         "notes":"Notes use stable IDs and zero-based Unicode scalar offsets in the paragraph. Footnotes use continuous decimal numbering and endnotes use continuous lower-Roman numbering. Use DOCX for editable note interchange. Moving or removing a note is required before deleting its anchor.",
-        "index":"Mark explicit terms on stable paragraphs and enable an alphabetical appendix. The index recalculates from laid-out paragraph starts. Identical normalized terms and duplicate printed page labels are grouped in physical page order. Use the searchable report PDF for output. DOCX and ODT refuse live indexes or saved marks.",
+        "index":"Mark explicit terms on stable paragraphs and enable an alphabetical appendix. The index recalculates from laid-out paragraph starts. Identical normalized terms and duplicate printed page labels are grouped in physical page order. Use the searchable report PDF for output. Default DOCX and ODT refuse live indexes or saved marks. Explicit import-index-docx and export-index-docx support flat XE and a final titled INDEX field.",
         "contents":"A generated table of contents uses built-in heading styles up to the chosen level. Place it at the start or before a stable paragraph ID. It recomputes after every edit. Preview and PDF use final page labels, and PDF entries link to their headings. Use the print PDF to preserve the live table.",
         "sources":"Save named sources with author, title, year, optional short title and HTTPS URL. Citations append to a stable paragraph in citation-ID order. An optional live bibliography lists only cited sources, sorted by case-insensitive author, year, title and source ID. It can go after a paragraph or at the end. PDF and SVG support bibliography links. DOCX and ODT refuse a saved registry.",
         "source_edits":{
@@ -73,6 +75,24 @@ pub(super) fn help() -> Value {
 }
 
 pub(super) fn describe(verb: &str) -> Option<Value> {
+    if matches!(verb, "import-index-docx" | "export-index-docx") {
+        let exporting = verb == "export-index-docx";
+        return Some(json!({
+            "verb":verb,
+            "syntax":if exporting {"PROJECT OUTPUT.docx|- --if-revision N"} else {"NEW_PROJECT SOURCE.docx|-"},
+            "arguments":if exporting {
+                vec![argument("project","project-file",true),argument("output","new-docx-file-or-stdout",true)]
+            } else {
+                vec![argument("project","new-project-file",true),argument("source","docx-file-or-stdin",true)]
+            },
+            "options":if exporting {vec![option("if-revision","nonnegative-integer",true)]} else {vec![]},
+            "requires_revision":exporting,
+            "examples":[if exporting {"liris docs export-index-docx report.json marked.docx --if-revision 7"}
+                else {"liris docs import-index-docx reopened.json marked.docx"}],
+            "scope":"Explicit editable DOCX exchange for flat XE index terms on body paragraphs and a final titled INDEX field. Source paragraph positions and index entries reopen as native report data with regenerated IDs. Cached page labels are regenerated after import. Other readers can paginate differently.",
+            "limits":"Up to 256 marks. Terms with colon, backslash or double quote are refused. Subentries, switches on XE, page ranges, inline formatting on the index title and nested or nonfinal INDEX fields are unsupported. Keep the native report or PDF for layout fidelity."
+        }));
+    }
     let file = argument("file", "project-file", true);
     let id = || argument("id", "stable-id", true);
     let out = || argument("output", "new-output-file-or-stdout", true);
@@ -284,6 +304,56 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
 type Flags<'a> = BTreeMap<&'a str, &'a str>;
 
 pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if verb == "import-index-docx" {
+        let [file, source] = args else {
+            return Err("Expected docs import-index-docx NEW_PROJECT SOURCE.docx|-".into());
+        };
+        let bytes = crate::read_source(source, liris::DOCX_IMPORT_MAX_BYTES, "index DOCX")?;
+        let doc = liris::Document::from_indexed_docx(&bytes)?;
+        let saved = ProjectFile::new(file)
+            .create(doc)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(
+            json!({"revision":saved.revision,"format":"index-docx","project":file}),
+        ));
+    }
+    if verb == "export-index-docx" {
+        let [file, output, flag, revision] = args else {
+            return Err(
+                "Expected docs export-index-docx PROJECT OUTPUT.docx|- --if-revision N".into(),
+            );
+        };
+        if flag != "--if-revision" {
+            return Err("Index DOCX export requires --if-revision".into());
+        }
+        let revision = revision.parse::<u64>().map_err(|_| "Invalid revision")?;
+        let snapshot = ProjectFile::new(file)
+            .read()
+            .map_err(|error| error.to_string())?;
+        if revision != snapshot.revision {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            }
+            .to_string());
+        }
+        if output == "-" {
+            return write_binary_stdout(&snapshot.document.export_indexed_docx()?);
+        }
+        let output = Path::new(output);
+        if !output
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
+        {
+            return Err("Index DOCX output requires a new .docx file or stdout".into());
+        }
+        let count = snapshot
+            .write_indexed_docx(output)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(
+            json!({"revision":revision,"format":"index-docx","output":output,"bytes":count}),
+        ));
+    }
+
     let positional = if matches!(
         verb,
         "start-report"

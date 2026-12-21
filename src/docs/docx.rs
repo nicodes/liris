@@ -35,7 +35,7 @@ impl Document {
         };
         let docs = match attempt() {
             Ok(docs) => docs,
-            Err(error) => match super::report::exchange::read_docx(bytes) {
+            Err(error) => match super::report::exchange::read_docx(bytes, false) {
                 Ok(Some(docs)) => docs,
                 Ok(None) => return Err(error),
                 Err(report_error) => {
@@ -48,11 +48,25 @@ impl Document {
         Ok(document)
     }
 
+    /// Imports the supported editable paragraph-index profile from a DOCX.
+    pub fn from_indexed_docx(bytes: &[u8]) -> Result<Self, String> {
+        let docs = super::report::exchange::read_docx(bytes, true)?
+            .ok_or("DOCX does not have a supported report index")?;
+        let mut document = Self::new_docs()?;
+        document.docs = Some(docs);
+        Ok(document)
+    }
+
+    /// Explicitly exports supported report index terms and a live INDEX field.
+    pub fn export_indexed_docx(&self) -> Result<Vec<u8>, String> {
+        super::report::exchange::write_docx(self.docs()?, true)
+    }
+
     /// Writes a standalone DOCX package containing text and paragraph styles.
     pub fn export_docx(&self) -> Result<Vec<u8>, String> {
         let docs = self.docs()?;
         if docs.report.is_some() {
-            return super::report::exchange::write_docx(docs);
+            return super::report::exchange::write_docx(docs, false);
         }
         if docs.review.changes.is_empty()
             && docs

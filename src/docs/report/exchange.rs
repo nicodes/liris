@@ -77,13 +77,17 @@ struct ReportSource<'a> {
     table_marks: BTreeMap<&'a str, String>,
     reference_values: BTreeMap<String, super::ReportResolution>,
     contents: Option<super::ContentsRead>,
+    index: Option<super::IndexRead>,
 }
 
 impl<'a> ReportSource<'a> {
-    fn new(docs: &'a Docs) -> Result<Self, String> {
+    fn new(docs: &'a Docs, index_fields: bool) -> Result<Self, String> {
         let report = docs.report()?;
-        if report.index.is_some() || !report.index_marks.is_empty() {
+        if !index_fields && (report.index.is_some() || !report.index_marks.is_empty()) {
             return Err("editable DOCX and ODT cannot preserve the live report index or its marks. Keep the native report or export a print PDF.".into());
+        }
+        if index_fields && report.index.is_none() && report.index_marks.is_empty() {
+            return Err("The report has no saved index or index marks to exchange".into());
         }
         if !report.source_registry.is_empty() {
             return Err("editable DOCX and ODT cannot preserve the source registry, live citations or bibliography. Export a print PDF instead.".into());
@@ -122,13 +126,14 @@ impl<'a> ReportSource<'a> {
         }) {
             return Err("editable report exchange cannot put a page field in a section with hidden page labels".into());
         }
-        let resolved = if report.references.is_empty() && report.contents.is_none() {
+        let resolved = if report.references.is_empty() && report.contents.is_none() && !index_fields
+        {
             None
         } else {
             Some(super::layout::paginate(report, &docs.paragraphs)?.read(report, None)?)
         };
-        let (reference_values, contents) = resolved
-            .map(|report| (report.references, report.contents))
+        let (reference_values, contents, index) = resolved
+            .map(|report| (report.references, report.contents, report.index))
             .unwrap_or_default();
         let paragraph_marks = docs
             .paragraphs
@@ -149,6 +154,7 @@ impl<'a> ReportSource<'a> {
             table_marks,
             reference_values,
             contents,
+            index,
         })
     }
 

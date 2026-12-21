@@ -506,6 +506,7 @@ function mount() {
         <button type="button" data-action="audio-open" title="WAV, Broadcast Wave, AIFF, AIFF-C or FLAC">${icon('waves')}Open audio as project…</button>
         <button type="button" data-action="audio-place" title="WAV, Broadcast Wave, AIFF, AIFF-C or FLAC">${icon('plus')}Place audio…</button>
         <button type="button" data-action="docs-open" title="Open a TXT, DOCX, ODT, RTF or DOC file as a new project">${icon('folder-open')}Open text document…</button>
+        <button type="button" data-action="docs-open-indexed" title="Open supported XE and INDEX fields as a new editable report">Open indexed DOCX…</button>
         <button type="button" id="project-open-pptx" data-action="slides-open-pptx">${icon('monitor')}Open PowerPoint as project…</button>
         <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV, XLSX, XLSM or ODS…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
@@ -530,6 +531,7 @@ function mount() {
     <input id="open-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="place-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="open-pptx-file" type="file" accept=".pptx,.potx,.ppsx,${slidesPptxType}" hidden>
+    <input id="open-index-doc-file" type="file" accept=".docx,${docxMime}" hidden>
     <input id="open-doc-file" type="file" accept=".txt,.docx,.odt,.rtf,.doc,text/plain,${docxMime}" hidden>
     <input id="open-delimited-file" type="file" accept=".csv,.tsv,.xlsx,.xlsm,.ods,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <div class="spacer"></div>
@@ -1298,6 +1300,7 @@ function mount() {
   $('#open-wav-file').addEventListener('change', event => loadAudioFile(event, false))
   $('#place-wav-file').addEventListener('change', event => loadAudioFile(event, true))
   $('#open-doc-file').addEventListener('change', importDocs)
+  $('#open-index-doc-file').addEventListener('change', importDocs)
   $('#open-delimited-file').addEventListener('change', importDelimited)
   setupDocsMerge()
   PdfEditor.mount({
@@ -25881,11 +25884,11 @@ async function saveDocsParagraph(insert = false) {
 }
 
 async function docsAction(action, value, control) {
-  if (action === 'docs-open') {
+  if (action === 'docs-open' || action === 'docs-open-indexed') {
     if (!busy && !importing && !drag) {
       const menu = $('#project-menu')
       if (menu.matches(':popover-open')) menu.hidePopover()
-      $('#open-doc-file').click()
+      $(action==='docs-open-indexed'?'#open-index-doc-file':'#open-doc-file').click()
     }
     return
   }
@@ -25959,6 +25962,8 @@ async function importDocs(event) {
   if (!file || busy || importing) return
   const format = file.name.match(/\.(txt|docx|odt|rtf|doc)$/i)?.[1].toLowerCase()
   if (!format) { say('Choose a .txt, .docx, .odt, .rtf or .doc file'); return }
+  const indexed=input.id==='open-index-doc-file'
+  if (indexed && format!=='docx') {say('Choose an indexed .docx file');return}
   const isText = format === 'txt'
   if (file.size > (isText ? docsMaxBytes : docxMaxBytes)) {
     say(isText ? 'Choose a TXT file of at most 1 MiB' : 'Choose a document of at most 16 MiB')
@@ -25966,7 +25971,7 @@ async function importDocs(event) {
   }
   importing = true
   try {
-    const created = await request('/import-' + format, {method: 'POST',
+    const created = await request(indexed?'/import-index-docx':'/import-' + format, {method: 'POST',
       headers: {'Content-Type': docsImportMime[format], 'X-Liris-Filename': encodeURIComponent(file.name)},
       body: file})
     if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')

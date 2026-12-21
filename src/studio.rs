@@ -557,6 +557,8 @@ pub(super) fn help() -> Value {
         "inspection":"GET [PROJECT_PREFIX]/report?revision=N[&page=N]",
         "preview":"GET [PROJECT_PREFIX]/report-page.svg?revision=N&page=N",
         "export":"GET [PROJECT_PREFIX]/report.pdf?revision=N",
+        "index_docx_export":"GET [PROJECT_PREFIX]/export-index.docx?revision=N",
+        "index_docx_import":"POST /import-index-docx",
         "index_review":"POST [PROJECT_PREFIX]/preview-edit with revision and an edit_report index change. Apply the same reviewed change with the same saved revision.",
         "scope":crate::report_cli::help()
     });
@@ -1875,6 +1877,7 @@ impl Studio {
                 | "export.txt"
                 | "export.md"
                 | "export.docx"
+                | "export-index.docx"
                 | "export.odt"
                 | "export.rtf"
                 | "slide-masters"
@@ -3143,8 +3146,8 @@ impl Studio {
                     crate::video::navigation::resolve(&snapshot, &options).map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, position))
             }
-            "export.txt" | "export.md" | "export.docx" | "export.odt" | "export.rtf"
-            | "export.xlsx" | "export.xlsm" => {
+            "export.txt" | "export.md" | "export.docx" | "export-index.docx" | "export.odt"
+            | "export.rtf" | "export.xlsx" | "export.xlsm" => {
                 let (revision, preserve_vba) = if endpoint == "export.xlsm" {
                     let (revision, mut fields) = revision_query_fields(query, "XLSM export")?;
                     let preserve = match fields.remove("preserve_vba").as_deref() {
@@ -3169,7 +3172,8 @@ impl Studio {
                 }
                 let document = &snapshot.document;
                 let (body, media, extension) = match endpoint {
-                    "export.docx" | "export.odt" | "export.rtf" | "export.xlsx" | "export.xlsm" => {
+                    "export.docx" | "export-index.docx" | "export.odt" | "export.rtf"
+                    | "export.xlsx" | "export.xlsm" => {
                         let slot = docx_slot.ok_or_else(|| {
                             ApiError::unavailable("Document export slot unavailable")
                         })?;
@@ -3180,6 +3184,9 @@ impl Studio {
                                 crate::workbook_cli::XLSM_MEDIA_TYPE,
                                 ".xlsm",
                             ),
+                            "export-index.docx" => {
+                                (document.export_indexed_docx(), DOCX, "-index.docx")
+                            }
                             "export.odt" => (
                                 document.export_odt(),
                                 crate::docs_cli::ODT_MEDIA_TYPE,
@@ -5378,6 +5385,7 @@ enum Post {
     ImportTimeline(bool),
     ImportTxt,
     ImportDocx,
+    ImportIndexedDocx,
     ImportOdt,
     ImportRtf,
     ImportLegacyDoc,
@@ -6160,6 +6168,7 @@ impl Post {
                 "PowerPoint import does not take query options",
             )),
             "/import-docx" if query.is_none() => Ok(Self::ImportDocx),
+            "/import-index-docx" if query.is_none() => Ok(Self::ImportIndexedDocx),
             "/import-odt" if query.is_none() => Ok(Self::ImportOdt),
             "/import-rtf" if query.is_none() => Ok(Self::ImportRtf),
             "/import-doc" if query.is_none() => Ok(Self::ImportLegacyDoc),
@@ -9563,7 +9572,7 @@ where
             DOCX_IMPORT_MAX_BYTES,
             "Choose a binary DOC file of at most 16 MiB",
         ),
-        Post::ImportDocx => (
+        Post::ImportDocx | Post::ImportIndexedDocx => (
             DOCX,
             DOCX_IMPORT_MAX_BYTES,
             "Choose a DOCX file of at most 16 MiB",
@@ -11214,7 +11223,12 @@ where
             }
             let docx_slot = if matches!(
                 endpoint,
-                "export.docx" | "export.odt" | "export.rtf" | "export.xlsx" | "export.xlsm"
+                "export.docx"
+                    | "export-index.docx"
+                    | "export.odt"
+                    | "export.rtf"
+                    | "export.xlsx"
+                    | "export.xlsm"
             ) {
                 Some(
                     Arc::clone(&studio.docs_exports)

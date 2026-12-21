@@ -429,3 +429,68 @@ fn report_index_groups_stable_anchors_and_updates_page_references() {
     assert_eq!(index.physical, None);
     assert_eq!(index.entries.len(), 2);
 }
+
+#[test]
+fn index_docx_is_opt_in_and_regenerates_pages_from_editable_marks() {
+    let mut doc = report(&[
+        json!({"op":"add_paragraph","id":"a","text":"Café and field station."}),
+        json!({"op":"add_paragraph","id":"b","after":"a","text":"Second station."}),
+        edit(
+            "set-paper",
+            json!({"paper":{"width":360,"height":300,"margin":30}}),
+        ),
+        edit(
+            "set-section",
+            json!({"id":"second","section":{"start":"b","start_number":6,"numbering":"upper-roman"}}),
+        ),
+        edit("set-index", json!({"index":{"title":"Stations & wells"}})),
+        edit(
+            "set-index-mark",
+            json!({"id":"a","mark":{"paragraph":"a","term":"Café & <well>"}}),
+        ),
+        edit(
+            "set-index-mark",
+            json!({"id":"b","mark":{"paragraph":"b","term":"Café & <well>"}}),
+        ),
+    ]);
+    assert!(doc.export_docx().unwrap_err().contains("index"));
+    assert!(doc.export_odt().unwrap_err().contains("index"));
+    let bytes = doc.export_indexed_docx().unwrap();
+    assert_eq!(doc.export_indexed_docx().unwrap(), bytes);
+    assert!(Document::from_docx(&bytes).is_err());
+    let mut reopened = Document::from_indexed_docx(&bytes).unwrap();
+    let report = reopened.read_report(None).unwrap();
+    assert_eq!(
+        report.report.index.as_ref().unwrap().title,
+        "Stations & wells"
+    );
+    assert_eq!(report.report.index_marks.len(), 2);
+    let entry = &report.index.as_ref().unwrap().entries[0];
+    assert_eq!(entry.term, "Café & <well>");
+    assert_eq!(
+        entry
+            .pages
+            .iter()
+            .map(|page| page.physical)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(entry.labels, ["1", "VI"]);
+    assert_eq!(report.index.as_ref().unwrap().physical, Some(3));
+    reopened
+        .edit(&[edit(
+            "set-index-mark",
+            json!({"id":"index-002","mark":{"paragraph":"p-1","term":"Café & <well>"}}),
+        )])
+        .unwrap();
+    assert_eq!(
+        reopened.read_report(None).unwrap().index.unwrap().entries[0].labels,
+        ["1"]
+    );
+    doc.edit(&[edit(
+        "set-index-mark",
+        json!({"id":"a","mark":{"paragraph":"a","term":"Sub:entry"}}),
+    )])
+    .unwrap();
+    assert!(doc.export_indexed_docx().unwrap_err().contains("colon"));
+}

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 93f56c3677ab6855c29fb2a8f1b8c3d7d7c2d60f23cde094e63d2d3d78f1521e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 76180f49ab31c90d2a98f6d907f376ee6edf35583027e04577324f0a42412bf2 -->
 
 # Liris
 
@@ -7191,6 +7191,18 @@ liris docs export-report field.json field.pdf --if-revision 7
 ```
 
 An anchor points to the first laid-out page of its paragraph. Entries group by normalized spelling, ignoring capitalization, and repeated printed labels appear once. Hiding the index keeps its marks. Remove a mark before deleting its anchor. Keep the editable project and use the searchable PDF for sharing. DOCX and ODT exchange with index marks or a configured index requires removing them first.
+
+### Exchange editable report indexes in DOCX
+
+Use **Docs → Report → Download indexed DOCX** to include editable flat XE terms and a titled INDEX field. Each mark is placed at its anchor paragraph start. Open through **Projects → Open indexed DOCX…** to create a separate editable report. The reopened project assigns its own paragraph IDs and recalculates page labels from its layout.
+
+```text
+liris docs export-index-docx field.json marked.docx --if-revision 7
+liris docs import-index-docx reopened.json marked.docx
+liris docs read-report-index reopened.json --if-revision 0
+```
+
+Review page references after importing or updating fields in another editor. Report pagination can differ between editors. Supported fields are flat terms and a final titled alphabetical index. Terms containing quotes, backslashes or colons and unsupported field switches require separate review. Standard DOCX and ODT continue to refuse live indexes or saved marks.
 
 ### Add editable text and checkbox fields to a PDF
 

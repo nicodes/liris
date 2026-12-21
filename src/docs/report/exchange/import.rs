@@ -126,6 +126,25 @@ impl ImportedReport {
         Ok(())
     }
 
+    pub fn index_mark(&mut self, paragraph: &str, term: String) -> Result<(), String> {
+        let ordinal = self.report.index_marks.len() + 1;
+        if ordinal > super::super::index::MAX_MARKS {
+            return Err("editable DOCX report exceeds 256 index marks".into());
+        }
+        self.report.index_marks.insert(
+            format!("index-{ordinal:03}"),
+            super::super::ReportIndexMark {
+                paragraph: paragraph.into(),
+                term,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn index_title(&mut self, title: String) {
+        self.report.index = Some(super::super::ReportIndex { title });
+    }
+
     pub fn contents(&mut self, contents: crate::docs::report::ReportContents) {
         self.report.contents = Some(contents);
     }
