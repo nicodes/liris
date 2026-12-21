@@ -11,6 +11,7 @@ mod project_handoff;
 mod punch;
 mod revisions;
 mod roundtrip;
+mod stereo_review;
 mod vector_pdf;
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
 use crate::photo::{LayeredFormat, PHOTOSHOP_MEDIA, RasterInput};
@@ -1196,6 +1197,12 @@ pub(super) fn help() -> Value {
     });
     help["canvas_penpot"] = crate::canvas::penpot::help();
 
+    help["audio_stereo_review"] = json!({
+        "read":"GET [PROJECT_PREFIX]/stereo-mix-review?revision=N&start=SAMPLE&end=SAMPLE[&window_ms=N]",
+        "mono":"GET [PROJECT_PREFIX]/stereo-mix-review.wav?revision=N&start=SAMPLE&end=SAMPLE",
+        "studio":"Audio mixer → Stereo compatibility",
+        "scope":"Read the rendered stereo mix or audition its average-folded mono WAV without writing the project."
+    });
     help["audio_split_mono"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and a split_audio_track_mono change",
         "apply":"POST [PROJECT_PREFIX]/apply with the reviewed revision and change",
@@ -8932,6 +8939,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/audio-punch.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/audio-stereo-review.js" => (
+            include_bytes!("../studio/audio-stereo-review.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/audio-roundtrip.js" => (
             include_bytes!("../studio/audio-roundtrip.js"),
             "text/javascript; charset=utf-8",
@@ -11242,6 +11253,20 @@ where
                     audition.run(&studio, project.as_deref(), slot, &cancelled)
                 })
                 .await;
+            }
+            if matches!(endpoint, "stereo-mix-review" | "stereo-mix-review.wav") {
+                let review =
+                    stereo_review::Request::parse(parts.uri.query(), endpoint.ends_with(".wav"))?;
+                let project = project.map(str::to_owned);
+                let slot = Arc::clone(&studio.wav_bounces)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another mix. Try again.")
+                    })?;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
+                return blocking(move || review.run(&studio, project.as_deref(), slot, &cancelled))
+                    .await;
             }
             if endpoint == "mix-audition.wav" {
                 let (revision, mut fields) =

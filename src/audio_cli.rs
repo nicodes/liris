@@ -25,6 +25,7 @@ pub(crate) mod recording;
 pub(crate) mod repeat;
 pub(crate) mod sample_browser;
 pub(crate) mod split_mono;
+pub(crate) mod stereo_review;
 pub(crate) mod strip_preset;
 pub(crate) mod strip_silence;
 pub(crate) mod track_print;
@@ -71,6 +72,7 @@ pub(super) const VERBS: &[&str] = &[
     "preview-render-clip-gain",
     "render-clip-gain",
     range_audition::VERB,
+    stereo_review::VERB,
     "export-mix-strip",
     "inspect-mix-strip",
     "preview-mix-strip",

@@ -6365,3 +6365,9 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   white-space: nowrap;
 }
 #viewport-options [data-action^="board-navigation:"][hidden] { display: none; }
+#audio-stereo-review .mix-section,#audio-stereo-results{display:grid;gap:.45rem;overflow-wrap:anywhere}
+#audio-stereo-results label{display:grid;gap:.25rem;min-width:0}
+#audio-stereo-results select{min-width:0;width:100%}
+#audio-stereo-results table{width:100%;text-align:left;font-variant-numeric:tabular-nums}
+#audio-stereo-results :is(th,td){padding:.16rem .28rem}
+#audio-stereo-warnings{padding-inline-start:1.25rem}

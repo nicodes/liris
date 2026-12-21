@@ -205,6 +205,7 @@ function audioMixerDialog() {
       </div>
       <button type="button" id="audio-mixer-remove-bus" hidden>Remove selected bus</button>
     </details>
+    ${AudioStereoReview.markup()}
     <details id="audio-mixer-audition">
       <summary>Audition saved sample range</summary>
       <div class="mix-section">
@@ -230,6 +231,7 @@ function audioMixerDialog() {
 function createAudioMixer(hooks) {
   const node = key => document.getElementById('audio-mixer-' + key)
   const dialog = node('dialog'), form = node('form'), drafts = new Map()
+  const stereoReview = AudioStereoReview.mount(hooks)
   let state, busy = false, epoch = 0, editedFrame, stripPreview, printPreview, printInput = 0
   let writePreview, writeInput = 0, thinPreview, thinInput = 0
   let transferPreview, transferInput = 0, splitPreview, splitInput = 0
@@ -259,6 +261,7 @@ function createAudioMixer(hooks) {
 
   function sync() {
     if (!dialog.open) return
+    stereoReview.sync()
     const channel = chosen(), draft = pending()
     const stale = state && (state.revision !== hooks.revision() || draft && draft.revision !== hooks.revision())
     const disabled = busy || !channel || channel.locked || Boolean(stale)
@@ -1144,6 +1147,7 @@ function createAudioMixer(hooks) {
   })
   node('close').addEventListener('click',()=>dialog.close())
   dialog.addEventListener('close',()=>{
+    stereoReview.close()
     hooks.stopRange()
     node('audition-status').textContent=''
     epoch++;busy=false;clearStrip();clearPrint();clearWrite();clearThin();clearTransfer();clearSplit();node('split-left').value='';node('strip-file').value=''

@@ -17914,6 +17914,10 @@ function setupAudioMixer() {
     play: toggleAudio,
     playRange: range => playSavedAudio(range),
     rangeActive: () => Boolean(audioAudition),
+    monoReviewActive: () => Boolean(audioAudition?.monoReview),
+    sampleRate: audioRate,
+    projectScope: () => projectPrefix,
+    readStereoReview: (fields,signal) => request(projectPrefix+'/stereo-mix-review?'+new URLSearchParams(fields),{signal}),
     stopRange: () => { if (audioAudition) stopAudio() },
     extent: audioLength,
     canPlay: () => Boolean(doc && audioLength()),
@@ -20273,9 +20277,10 @@ async function playSavedAudio(range) {
     let buffer
     if (range) {
       const query = new URLSearchParams({revision,start:range.start,end:range.end})
-      buffer = await decodeMix(await readWav('/mix-audition.wav?' + query,controller.signal))
+      const endpoint = range.monoReview ? '/stereo-mix-review.wav' : '/mix-audition.wav'
+      buffer = await decodeMix(await readWav(endpoint+'?'+query,controller.signal))
       if (!current()) return
-      if (buffer.length !== range.end-range.start || buffer.numberOfChannels !== 2 ||
+      if (buffer.length !== range.end-range.start || buffer.numberOfChannels !== (range.monoReview ? 1 : 2) ||
           buffer.sampleRate !== audioRate()) throw new Error('Studio received an unexpected audition range.')
       await request(project+'/mixer?revision='+revision,{signal:controller.signal,cache:'no-store'})
     } else {

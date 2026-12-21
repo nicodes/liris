@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bb560d6bbf96a4044c4f9d9416de589869cf69bf86229774561e7a2ae3ad1398 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5a4f451e2d8ce20c98af2fd188ccd6afbc5607745bf33c7bac09ade2366fb695 -->
 
 # Liris
 
@@ -4238,6 +4238,17 @@ liris audio undo session.json --if-revision 5
 ```
 
 Each occurrence remains editable and keeps the media, source offset, clip gain and fade shapes. A shorter final piece clamps each fade to its duration. Clips may end exactly next to a neighbor. Liris refuses overlap on the source track, locked edits and lengths that would shorten the original. Linked, retimed and provenance-bearing clips and Video timelines are outside this workflow. Applying to automatic Audio lanes saves their current layout to keep all repeats together.
+
+### Review stereo and mono compatibility
+
+In **Audio → Mixer → Stereo compatibility**, enter a range of absolute sample positions and choose **Review saved stereo mix**. Choose a reported window to review its peaks, RMS, phase correlation and mono fold level. **Select first flagged window** takes you to the first flagged window. **Play mono window** auditions the selected window through the saved mixer transport.
+
+```sh
+liris audio review-stereo-mix session.json --from 48000 --to 96000 --if-revision 4 --window-ms 100
+liris audio review-stereo-mix session.json --from 48000 --to 96000 --if-revision 4 --output mono > fold.wav
+```
+
+The range includes its first sample and excludes its end. The review uses the saved stereo master mix, including routing, processing and automation. A request covers up to eight seconds and reports windows of 50 to 1000 milliseconds. The mono signal is the arithmetic mean of the left and right samples. Correlation is a normalized zero-lag comparison and is unavailable in a window with a digitally silent channel. Sample peaks above full scale describe the rendered samples. Metering and audition leave the saved project untouched.
 
 ### Listen to a saved mixer range
 

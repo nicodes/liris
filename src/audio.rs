@@ -44,6 +44,7 @@ pub mod plugin_bounce;
 mod pool;
 mod sequence;
 mod stems;
+pub mod stereo_review;
 pub mod strip_silence;
 use sequence::Sequence;
 pub(crate) use sequence::SequenceEdit;
