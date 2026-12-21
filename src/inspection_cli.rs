@@ -20,6 +20,7 @@ const VERBS: &[&str] = &[
     "edit-hypothesis",
     "handoff",
     "verify",
+    "compare-images",
 ];
 
 pub(crate) fn help() -> Value {
@@ -59,6 +60,11 @@ fn describe(verb: &str) -> Result<Value> {
             "liris inspect-app handoff project.json review.zip --if-revision 1",
             "Package a task manifest and referenced PNGs for an external agent.",
         ),
+        "compare-images" => (
+            "compare-images PROJECT BASELINE COMPARISON --if-revision N [--channel-tolerance N] [--pixel-tolerance N] [--output json|png]",
+            "liris inspect-app compare-images project.json open review --if-revision 1 --channel-tolerance 2",
+            "Compare two saved screenshots from explicitly approved observations in the same local capture.",
+        ),
         "verify" => (
             "verify PROJECT CANDIDATE.json|- [--if-revision N] [--channel-tolerance N] [--pixel-tolerance N]",
             "liris inspect-app verify project.json candidate.json --if-revision 1",
@@ -67,6 +73,26 @@ fn describe(verb: &str) -> Result<Value> {
         _ => return Err(format!("unknown inspect-app verb {verb:?}")),
     };
     let mut description = json!({"verb":verb,"usage":format!("liris inspect-app {syntax}"),"examples":[example],"scope":note});
+    if verb == "compare-images" {
+        description["arguments"] = json!([
+            crate::argument("project", "project-file", true),
+            crate::argument("baseline", "saved-screenshot-observation-id", true),
+            crate::argument("comparison", "saved-screenshot-observation-id", true)
+        ]);
+        description["options"] = json!([
+            crate::option("if-revision", "nonnegative-integer", true),
+            crate::option("channel-tolerance", "integer-0-to-255", false),
+            crate::option("pixel-tolerance", "integer-0-to-2073600", false),
+            crate::option("output", "json|png", false)
+        ]);
+        description["read_only"] = json!(true);
+        description["pixel_rule"] = json!(
+            "Premultiply sRGB byte values with alpha and round to the nearest byte. Include alpha in maximum channel error. Count pixels strictly exceeding the channel tolerance. A comparable image passes when this count is at most the pixel budget. Bounds are [left,top,right,bottom) in screenshot pixels."
+        );
+        description["image_output"] = json!(
+            "PNG on stdout. The mask is transparent except for over-threshold pixels. Identical images produce a fully transparent mask. Unequal dimensions return JSON diagnostics and have no mask."
+        );
+    }
     if verb == "edit-hypothesis" {
         description["arguments"] = json!([
             {"name":"project","type":"project-file","required":true},
@@ -97,6 +123,9 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
     let [verb, path, args @ ..] = args else {
         return Err("run liris inspect-app help".into());
     };
+    if verb == "compare-images" {
+        return compare_images(path, args);
+    }
     let uses_file = matches!(
         verb.as_str(),
         "capture" | "edit-hypothesis" | "handoff" | "verify"
@@ -112,16 +141,7 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
     } else {
         ("", args)
     };
-    let mut flags = BTreeMap::new();
-    let mut pairs = args.chunks_exact(2);
-    for pair in &mut pairs {
-        if flags.insert(pair[0].as_str(), pair[1].as_str()).is_some() {
-            return Err(format!("duplicate inspection flag {:?}", pair[0]));
-        }
-    }
-    if !pairs.remainder().is_empty() {
-        return Err("inspection flags require values".into());
-    }
+    let mut flags = parse_flags(args)?;
     let expected = parse::<u64>(flags.remove("--if-revision"), "revision")?;
     let project = ProjectFile::new(path);
     if verb == "capture" {
@@ -213,6 +233,59 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         }
         _ => Err("run liris inspect-app help".into()),
     }
+}
+
+fn compare_images(path: &str, args: &[String]) -> Result<Option<Value>> {
+    let [baseline, comparison, args @ ..] = args else {
+        return Err("Choose two saved screenshot observation IDs".into());
+    };
+    let mut flags = parse_flags(args)?;
+    let revision = parse::<u64>(flags.remove("--if-revision"), "revision")?
+        .ok_or("Comparing screenshots requires --if-revision")?;
+    let output = flags.remove("--output").unwrap_or("json");
+    if !matches!(output, "json" | "png") {
+        return Err("Choose json or png output".into());
+    }
+    let tolerance = tolerance(&mut flags)?;
+    no_leftover(flags)?;
+    let snapshot = ProjectFile::new(path)
+        .read()
+        .map_err(|error| error.to_string())?;
+    if snapshot.revision != revision {
+        return Err(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let evidence = snapshot
+        .document
+        .inspection()
+        .ok_or("no inspection evidence is saved")?;
+    let result = evidence.compare_saved_images(baseline, comparison, tolerance, output == "png")?;
+    if output == "png" {
+        let png = result
+            .png
+            .ok_or("No difference mask for screenshots with unequal dimensions")?;
+        crate::write_binary_stdout(&png)
+    } else {
+        Ok(Some(
+            json!({"revision":revision,"comparison":result.report}),
+        ))
+    }
+}
+
+fn parse_flags(args: &[String]) -> Result<BTreeMap<&str, &str>> {
+    let mut flags = BTreeMap::new();
+    let mut pairs = args.chunks_exact(2);
+    for pair in &mut pairs {
+        if flags.insert(pair[0].as_str(), pair[1].as_str()).is_some() {
+            return Err(format!("duplicate inspection flag {:?}", pair[0]));
+        }
+    }
+    if !pairs.remainder().is_empty() {
+        return Err("inspection flags require values".into());
+    }
+    Ok(flags)
 }
 
 fn tolerance(flags: &mut BTreeMap<&str, &str>) -> Result<Tolerance> {

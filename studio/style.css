@@ -6091,3 +6091,10 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .font-labels-match{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 #font-labels-dialog p,#font-labels-dialog li{margin:0;overflow-wrap:anywhere}
 #font-labels-results{margin:0;padding-inline-start:20px}
+
+#inspection-image-compare { min-width:0; margin:.55rem 0; }
+#inspection-image-compare :is(select,input) { max-width:100%; min-width:0; }
+#inspection-image-previews { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap:.45rem; }
+#inspection-image-previews[hidden] { display:none; }
+#inspection-image-previews figure { min-width:0; margin:0; }
+#inspection-image-previews img { display:block; max-width:100%; height:auto; background:#202a32; }

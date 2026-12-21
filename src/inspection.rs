@@ -9,7 +9,9 @@ use sha2::{Digest, Sha256};
 use crate::{Document, interchange::PackageWriter, raster};
 
 mod hypotheses;
+mod images;
 pub use hypotheses::{HypothesisEdit, HypothesisStatus, MAX_EDIT_BYTES};
+pub use images::{Comparison, Report as ComparisonReport};
 
 pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PNG_BYTES: usize = 1024 * 1024;
@@ -377,20 +379,11 @@ fn compare_screenshot(
             json!({"passed":false,"status":"different_dimensions","expected":[wa,ha],"actual":[wb,hb]}),
         );
     }
-    let mut different = 0;
-    let mut peak = 0;
-    for (a, b) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
-        let mut delta = a[3].abs_diff(b[3]);
-        for i in 0..3 {
-            delta = delta.max(premultiply(a[i], a[3]).abs_diff(premultiply(b[i], b[3])));
-        }
-        peak = peak.max(delta);
-        different += u32::from(delta > tolerance.channel);
-    }
-    let passed = different <= tolerance.pixels;
+    let stats = images::statistics(wa, &a, &b, tolerance.channel, None);
+    let passed = stats.differing_pixels <= tolerance.pixels;
     Ok(
         json!({"passed":passed,"status":if passed {"matched"} else {"pixel_difference"},
-        "width":wa,"height":ha,"differing_pixels":different,"peak_channel_difference":peak}),
+        "width":wa,"height":ha,"differing_pixels":stats.differing_pixels,"peak_channel_difference":stats.peak_channel_difference}),
     )
 }
 

@@ -190,3 +190,52 @@ pub(super) fn read(
         .ok_or_else(|| ApiError::not_found("No screenshot for the requested observation"))?;
     Ok(response(StatusCode::OK, PNG, bytes))
 }
+
+pub(super) fn compare(
+    studio: &Studio,
+    id: Option<&str>,
+    query: Option<&str>,
+    png: bool,
+    slot: OwnedSemaphorePermit,
+) -> ApiResult<Reply> {
+    let (revision, mut fields) = revision_query_fields(query, "screenshot comparison")?;
+    let baseline = fields
+        .remove("baseline")
+        .ok_or_else(|| ApiError::invalid("Choose a baseline screenshot observation"))?;
+    let comparison = fields
+        .remove("comparison")
+        .ok_or_else(|| ApiError::invalid("Choose a comparison screenshot observation"))?;
+    let tolerance = Tolerance {
+        channel: optional(&mut fields, "channel")?.unwrap_or(0),
+        pixels: optional(&mut fields, "pixels")?.unwrap_or(0),
+    };
+    if !fields.is_empty() {
+        return Err(ApiError::invalid(
+            "Unexpected screenshot comparison options",
+        ));
+    }
+    let (_, path) = studio.map_project(id)?;
+    let snapshot = pinned(&ProjectFile::new(path), revision)?;
+    let evidence = snapshot
+        .document
+        .inspection()
+        .ok_or_else(|| ApiError::not_found("No inspection evidence is saved"))?;
+    let result = evidence
+        .compare_saved_images(&baseline, &comparison, tolerance, png)
+        .map_err(ApiError::invalid)?;
+    if png {
+        let bytes = result.png.ok_or_else(|| {
+            ApiError::invalid("No difference mask for screenshots with unequal dimensions")
+        })?;
+        Ok(response(
+            StatusCode::OK,
+            PNG,
+            Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+        ))
+    } else {
+        Ok(json_reply(
+            StatusCode::OK,
+            json!({"revision":revision,"comparison":result.report}),
+        ))
+    }
+}

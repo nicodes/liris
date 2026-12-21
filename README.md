@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a370e65b38bfed628fb9a352871e205de97bbf2a96aa7808bc0830daf74aafa9 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5f0af2e64aa542a670d9f43163eb5c0a2bb91da17fe19164810ae42fef7f9134 -->
 
 # Liris
 
@@ -1168,6 +1168,20 @@ liris inspect-app edit-hypothesis project.json '{"action":"update","id":"first-c
 ```
 
 Reopen the project to see the latest ledger. The local handoff includes predictions, outcomes, notes, links and the saved observations.
+
+### Compare two saved screenshots
+
+Open **Inspect app → Compare saved screenshots**. Select two screenshot observations from the existing approved local capture. Review how many pixels exceed the channel tolerance, the largest channel difference and the changed bounds. The downloads contain the difference mask. The saved observations, project data and revision stay unchanged.
+
+```sh
+liris inspect-app compare-images observations.json open review --if-revision 1
+liris inspect-app compare-images observations.json open review --if-revision 1 --channel-tolerance 2 --pixel-tolerance 15
+liris inspect-app compare-images observations.json open review --if-revision 1 --output png > difference.png
+```
+
+Compare equal-size PNGs up to 2,048 pixels per side and 2,073,600 total pixels. RGB is weighted by alpha and rounded to a byte. Alpha is also compared, so hidden RGB in fully transparent pixels does not affect the result. A pixel counts when its largest channel difference exceeds the selected tolerance. The result passes when the count is within the pixel budget. Bounds use zero-based coordinates with exclusive right and bottom edges.
+
+The PNG mask is transparent outside the marked pink pixels. Identical images produce a transparent mask. Unequal sizes appear in the JSON report and have no mask. This command reads saved images from one local capture and performs no new collection.
 
 ### Give an external agent a local inspection task
 

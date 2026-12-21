@@ -6,6 +6,26 @@ function inspectionMarkup() {
       <div id="inspection-saved" hidden>
         <h3>Saved observations</h3><ul id="inspection-saved-steps"></ul>
         <button type="button" id="inspection-handoff">Download handoff ZIP</button>
+        <details id="inspection-image-compare" hidden>
+          <summary>Compare saved screenshots</summary>
+          <label>Baseline observation<select id="inspection-image-baseline"></select></label>
+          <label>Comparison observation<select id="inspection-image-comparison"></select></label>
+          <div class="inspection-actions">
+            <label>Channel tolerance<input id="inspection-image-channel" type="number" min="0" max="255" step="1" value="0" required></label>
+            <label>Pixel tolerance<input id="inspection-image-pixels" type="number" min="0" max="2073600" step="1" value="0" required></label>
+          </div>
+          <p class="muted">Requires equal image sizes. Color is weighted by alpha. Transparent hidden color is ignored.</p>
+          <div class="inspection-actions">
+            <button type="button" id="inspection-image-run">Compare images</button>
+            <button type="button" id="inspection-image-download" disabled>Download difference PNG</button>
+          </div>
+          <p id="inspection-image-result" role="status"></p>
+          <div id="inspection-image-previews" hidden>
+            <figure><img id="inspection-image-first" alt="Baseline screenshot"><figcaption>Baseline</figcaption></figure>
+            <figure><img id="inspection-image-second" alt="Comparison screenshot"><figcaption>Comparison</figcaption></figure>
+            <figure id="inspection-image-mask" hidden><img id="inspection-image-png" alt="Over-threshold pixels marked in pink"><figcaption>Difference mask</figcaption></figure>
+          </div>
+        </details>
         <details id="inspection-hypotheses">
           <summary>Predictions and outcomes</summary>
           <label>Hypothesis<select id="inspection-hypothesis-choice"></select></label>
@@ -75,6 +95,7 @@ function setupInspection(context) {
     ['open', 'Open sample', 'Waiting'], ['review', 'Mark reviewed', 'Reviewed'], ['send', 'Send item', 'Sent']
   ]
   let pin, saved, draft, trace, phase, reviewed, working, stale, opener
+  let difference, differenceUrl
   const hypothesisFields = ['id','prediction','status','outcome','notes']
   const hypothesisField = field => element('hypothesis-' + field)
 
@@ -88,6 +109,10 @@ function setupInspection(context) {
     hypothesisField('choice').disabled = working
     for (const field of hypothesisFields) hypothesisField(field).disabled = working
     for (const id of ['file', 'mode', 'approve', 'candidate']) element(id).disabled = working
+    const imageIds = ['image-baseline','image-comparison','image-channel','image-pixels']
+    for (const id of imageIds) element(id).disabled = stale || working
+    element('image-run').disabled = stale || working || !element('image-baseline').value || !element('image-comparison').value
+    element('image-download').disabled = stale || working || !difference
   }
 
   async function request(endpoint, fields = {}, body) {
@@ -133,6 +158,77 @@ function setupInspection(context) {
     }
   }
 
+  function clearComparison() {
+    difference = undefined
+    if (differenceUrl) URL.revokeObjectURL(differenceUrl)
+    differenceUrl = undefined
+    for (const id of ['image-first','image-second','image-png']) element(id).removeAttribute('src')
+    element('image-mask').hidden = element('image-previews').hidden = true
+    element('image-result').textContent = ''
+  }
+
+  function loadComparisonChoices() {
+    clearComparison()
+    const images = (saved?.steps || []).filter(step => step.screenshot)
+    for (const id of ['image-baseline','image-comparison']) {
+      const picker = element(id), previous = picker.value
+      picker.replaceChildren(...images.map(step => new Option(`${step.id} · ${step.action}`, step.id)))
+      if (images.some(step=>step.id===previous)) picker.value = previous
+      else if (id==='image-comparison' && images.length>1) picker.selectedIndex = 1
+    }
+    element('image-compare').hidden = images.length<2
+  }
+
+  for (const id of ['image-baseline','image-comparison','image-channel','image-pixels']) {
+    element(id).addEventListener('input', () => { clearComparison(); sync() })
+  }
+  element('image-run').addEventListener('click', () => perform(async () => {
+    clearComparison()
+    if (!element('image-channel').reportValidity() || !element('image-pixels').reportValidity()) return
+    if (pin !== context.revision()) {
+      stale = true
+      throw Error('The project changed. Review latest evidence before comparing.')
+    }
+    const fields = {baseline:element('image-baseline').value,comparison:element('image-comparison').value,
+      channel:element('image-channel').value,pixels:element('image-pixels').value}
+    const result = await context.jsonReply(await request('inspection-image-comparison',fields))
+    const report = result.comparison
+    let status
+    if (!report.comparable) {
+      status = `Different dimensions · ${report.baseline.width} × ${report.baseline.height} and ${report.comparison.width} × ${report.comparison.height}. No difference mask.`
+    } else {
+      const count = report.counts
+      status = count.strict_differing_pixels===0 ? 'Zero pixel difference.' :
+        `${count.differing_pixels} of ${count.total_pixels} pixels exceed channel tolerance. ${report.passed?'Within':'Over'} the pixel budget. Peak channel difference ${count.peak_channel_difference}.` +
+        (count.bounds ? ` Bounds [${count.bounds[0]}, ${count.bounds[1]}] to [${count.bounds[2]}, ${count.bounds[3]}), exclusive.` : '')
+      const response = await request('inspection-image-difference.png',fields)
+      if (!response.ok) await context.jsonReply(response)
+      const png = await response.blob()
+      if (pin!==context.revision()) {
+        stale = true
+        throw Error('The project changed. Review latest evidence before comparing.')
+      }
+      difference = png
+      differenceUrl = URL.createObjectURL(png)
+      element('image-png').src = differenceUrl
+      element('image-mask').hidden = false
+    }
+    for (const [field,id] of [['baseline','image-first'],['comparison','image-second']]) {
+      element(id).src = `${context.prefix}/inspection-screenshot/${encodeURIComponent(fields[field])}.png?revision=${pin}`
+    }
+    element('image-previews').hidden = false
+    element('image-result').textContent = status
+  }))
+  element('image-download').addEventListener('click', () => perform(async () => {
+    if (difference && await context.downloadCurrent(pin, () => dialog.open)) {
+      context.download(difference,'inspection-difference.png')
+    } else {
+      stale = true
+      clearComparison()
+      throw Error('The project changed. Review latest evidence before downloading.')
+    }
+  }))
+
   function showError(error) {
     element('error').textContent = error?.message || ''
     element('error').hidden = !error
@@ -161,6 +257,7 @@ function setupInspection(context) {
     mode.querySelector('[value="append"]').disabled = !saved
     mode.querySelector('[value="replace"]').disabled = !saved
     showEvidence('saved-steps', saved)
+    loadComparisonChoices()
     renderHypotheses(preserveHypothesis)
     element('status').textContent = saved ? `${saved.project_label} · ${saved.scope.local_boundary}` : ''
   }
@@ -311,7 +408,7 @@ function setupInspection(context) {
   }))
   element('close').addEventListener('click', () => dialog.close())
   dialog.addEventListener('cancel', event => { if (working) event.preventDefault() })
-  dialog.addEventListener('close', () => context.focus(opener))
+  dialog.addEventListener('close', () => { clearComparison(); context.focus(opener) })
   dialog.querySelector('form').addEventListener('submit', event => event.preventDefault())
 
   return async control => {
@@ -321,6 +418,9 @@ function setupInspection(context) {
     saved = null
     hypothesisField('choice').replaceChildren()
     element('hypotheses').open = false
+    element('image-compare').open = false
+    element('image-channel').value = element('image-pixels').value = '0'
+    clearComparison()
     draft = null
     trace = new Map()
     phase = 0

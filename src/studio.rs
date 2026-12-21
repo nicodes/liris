@@ -1150,6 +1150,9 @@ pub(super) fn help() -> Value {
         "preflight":"POST [PROJECT_PREFIX]/inspection-preflight?revision=N",
         "capture":"POST [PROJECT_PREFIX]/inspection-capture?revision=N&mode=new|append|replace&approve_owned=true",
         "handoff":"GET [PROJECT_PREFIX]/inspection-handoff.zip?revision=N",
+        "compare_images":"GET [PROJECT_PREFIX]/inspection-image-comparison?revision=N&baseline=ID&comparison=ID&channel=N&pixels=N",
+        "image_difference":"GET [PROJECT_PREFIX]/inspection-image-difference.png with the same options",
+        "cli":"liris inspect-app describe compare-images",
         "hypothesis":"POST [PROJECT_PREFIX]/inspection-hypothesis?revision=N with an inspection hypothesis edit",
         "verify":"POST [PROJECT_PREFIX]/inspection-verify?revision=N[&channel=N&pixels=N]"
     });
@@ -9815,6 +9818,23 @@ where
                         .map_err(render_error)?;
                     let file = queue.delivery_download(&id).map_err(render_error)?;
                     download_episode(file, slot)
+                })
+                .await;
+            }
+            if matches!(
+                endpoint,
+                "inspection-image-comparison" | "inspection-image-difference.png"
+            ) {
+                let png = endpoint == "inspection-image-difference.png";
+                let project = project.map(str::to_owned);
+                let query = parts.uri.query().map(str::to_owned);
+                let slot = Arc::clone(&studio.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is preparing another image. Try again.")
+                    })?;
+                return blocking(move || {
+                    inspection::compare(&studio, project.as_deref(), query.as_deref(), png, slot)
                 })
                 .await;
             }
