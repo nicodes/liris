@@ -22,6 +22,7 @@ pub(crate) mod movie_import;
 pub(crate) mod multicam;
 pub(crate) mod navigation;
 pub(crate) mod onion;
+pub(crate) mod paste_keys;
 pub(crate) mod product_insert;
 pub(crate) mod proxy;
 pub(crate) mod quicktime;
@@ -222,6 +223,8 @@ pub(super) const VERBS: &[&str] = &[
     "set-keep-area",
     "onion",
     "set-key",
+    "preview-paste-keys",
+    "paste-keys",
     "preview-reverse-keys",
     "reverse-keys",
     "place-sequence",

@@ -572,6 +572,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| video::multicam::describe(verb))
             .or_else(|| video::window_link::describe(verb))
             .or_else(|| video::reverse_keys::describe(verb))
+            .or_else(|| video::paste_keys::describe(verb))
             .or_else(|| video::caption_gestures::describe(verb))
             .or_else(|| video::source_frames::describe(verb))
             .or_else(|| video::through_edits::describe(verb))
@@ -6484,6 +6485,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && video::caption_gestures::VERBS.contains(&op.as_str()) {
         return video::caption_gestures::run(&project, &op, &input);
+    }
+    if workspace == Workspace::Video && video::paste_keys::VERBS.contains(&op.as_str()) {
+        return video::paste_keys::run(&project, &op, &input);
     }
     if workspace == Workspace::Video && video::reverse_keys::VERBS.contains(&op.as_str()) {
         return video::reverse_keys::run(&project, &op, &input);

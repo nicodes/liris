@@ -153,6 +153,10 @@ impl Document {
                 return serde_json::to_value(self.preview_caption_gesture(input)?)
                     .map_err(|error| error.to_string());
             }
+            Change::PasteVideoKeys(edit) => {
+                return serde_json::to_value(self.preview_video_key_paste(edit)?)
+                    .map_err(|error| error.to_string());
+            }
             Change::ReverseVideoKeys(edit) => {
                 return serde_json::to_value(self.preview_video_key_reverse(edit)?)
                     .map_err(|error| error.to_string());

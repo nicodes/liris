@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 89a8864b8723954b0abd55b9449bcae97f1a4eae7e3e8acfb005ad82932a4f4a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 22d33f39d7585dac772fe942caabf18f7418b79731ec4307f6448d41cc61ee87 -->
 
 # Liris
 
@@ -3345,6 +3345,17 @@ liris video render scene.json timed.png --format apng
 Use `--ease` for all values supplied by the same command. Use `--easing` instead for a map of specific channels. A map can also update an existing key without resending its value. Use the same `easing` object in a `set_key` batch edit. Omitting a curve preserves its current setting. Setting `linear` clears it. Removing a key removes its outgoing curve.
 
 Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]` between 0 and 1. The horizontal axis represents elapsed time and the vertical axis represents progress toward the next value.
+
+### Paste selected Video animation keys
+
+Select a Video layer and open **Layer keyframes → Paste keys**. Choose the source and destination, select exact scalar keys by frame and property, and enter the destination frame for the earliest selected key. Preview lists each add, replacement, or unchanged key, including saved values and outgoing easing. Allow replacement explicitly if a destination property already has a different key on the same frame.
+
+```text
+liris video preview-paste-keys motion.json lead echo --at 14 --keys '[{"frame":2,"property":"x"},{"frame":5,"property":"x"},{"frame":6,"property":"opacity"}]' --if-revision 4
+liris video paste-keys motion.json lead echo --at 14 --keys '[{"frame":2,"property":"x"},{"frame":5,"property":"x"},{"frame":6,"property":"opacity"}]' --if-revision 4
+```
+
+All selected properties share one relative time origin. Other keys keep their authored values. A new key can change interpolation between surrounding keys. Add `--replace true` to allow the reviewed replacements. Pasting to a later part of the source layer repeats the selected motion with one Undo. Copied values remain on the same scalar properties. Choose ordinary top-level layers, an unlocked destination and frames inside its visible span. This operation has no clipboard state. Shape, controller and expression edits, motion-path position keys and Keep area scale keys require their own tools.
 
 ### Reverse selected animation keys
 

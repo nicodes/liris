@@ -6051,3 +6051,10 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #audio-roundtrip-dialog .roundtrip-field{display:grid;gap:.25rem}
 #audio-roundtrip-dialog input:not([type=checkbox]){width:100%;min-width:0}
 #audio-roundtrip-dialog :is(p,li){overflow-wrap:anywhere}
+
+#video-paste-keys-dialog{width:min(580px,calc(100vw - 2rem));max-height:calc(100dvh - 2rem);overflow:auto;overflow-wrap:anywhere}
+#video-paste-keys-fields{display:grid;min-width:0;gap:.45rem;margin:.7rem 0}
+#video-paste-keys-fields > label:not(.paste-allow-replace){display:grid;gap:.25rem}
+#video-paste-keys-fields :is(select,input[type=number]){width:100%;min-width:0}
+#video-paste-keys-options,#video-paste-keys-result{max-height:30vh;overflow:auto}
+#video-paste-keys-options label,.paste-allow-replace{display:flex;gap:.45rem;align-items:center;padding:.25rem}

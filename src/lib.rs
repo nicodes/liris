@@ -401,7 +401,8 @@ pub use timeline::{
     AudioKeyProperty, AudioKeyRequest,
 };
 pub use timeline::{
-    DrawKeyShift, DrawKeyShiftReport, MAX_SHIFT_DRAW_KEYS, VideoKeyReverse, VideoKeyReverseReport,
+    DrawKeyShift, DrawKeyShiftReport, MAX_SHIFT_DRAW_KEYS, VideoKeyPaste, VideoKeyPasteReport,
+    VideoKeyReverse, VideoKeyReverseReport,
 };
 use timeline::{KeyEasing, KeyProperty, Keyframe, Timeline};
 pub use timeline::{
@@ -1809,6 +1810,7 @@ enum Change {
     },
     ShiftDrawKeys(timeline::DrawKeyShift),
     ReverseVideoKeys(timeline::VideoKeyReverse),
+    PasteVideoKeys(timeline::VideoKeyPaste),
     RemoveKey {
         id: String,
         frame: u32,
@@ -2228,6 +2230,9 @@ impl Change {
             | Self::RemoveKey { id, .. }
             | Self::ShiftDrawKeys(timeline::DrawKeyShift { id, .. })
             | Self::ReverseVideoKeys(timeline::VideoKeyReverse { id, .. })
+            | Self::PasteVideoKeys(timeline::VideoKeyPaste {
+                destination: id, ..
+            })
             | Self::SetMotionPath(timeline::MotionPathEdit { id, .. })
             | Self::SetGuide { id, .. }
             | Self::DetachMotionGuide { id, .. }
@@ -3937,6 +3942,7 @@ impl Document {
             }
             Change::ShiftDrawKeys(edit) => self.shift_draw_keys(edit)?,
             Change::ReverseVideoKeys(edit) => self.reverse_video_keys(&edit)?,
+            Change::PasteVideoKeys(edit) => self.paste_video_keys(&edit)?,
             Change::RemoveKey {
                 id,
                 frame,

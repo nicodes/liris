@@ -1432,6 +1432,22 @@ function mount() {
       body:JSON.stringify({revision,change}),
     }),
   })
+  VideoPasteKeys.mount({
+    scope:()=>mode==='video' && doc?.timeline
+      ? {prefix:projectPrefix,revision:doc.revision,frames:doc.timeline.frames,frame:videoFrame,selected:videoLayer()?.id}
+      : null,
+    items:()=>[...layers.values()].filter(layer=>!layer.guide && !layer.adjustment && !layer.instance),
+    label:layer=>`${title(layer)} [${layer.id}]`, locked:itemLocked,
+    draft:id=>{
+      const layer=layers.get(id)
+      return Boolean(layer && (videoSpanDrafts.has(id) || videoSpanHasKeyDraft(layer)))
+    },
+    reload:reloadState,apply,
+    preview:(change,revision,signal)=>request(projectPrefix+'/preview-edit',{
+      method:'POST',signal,headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({revision,change}),
+    }),
+  })
   const throughEdits=VideoThroughEdits.mount({
     revision:()=>doc?.revision, prefix:()=>projectPrefix, reload:reloadState, request, apply,
     canOpen:()=>mode==='video' && Boolean(doc?.timeline) && !busy && !drag, pause:stopVideo,
@@ -11263,6 +11279,7 @@ function videoTransport() {
     ${moviePlacementDialog()}
     ${videoCutDialog()}
     ${VideoReverseKeys.markup()}
+    ${VideoPasteKeys.markup()}
     ${VideoSourceFrames.markup()}
     ${VideoThroughEdits.markup()}
     ${videoSpeedDialog()}
@@ -17459,6 +17476,7 @@ function videoKeyInspector() {
     <h3>${escape(title(layer))}</h3>
     <p class="muted">Frame ${videoFrame} · ${keyframe ? 'Keyframe' : 'No key on this frame'}</p>
     ${layer.track_locked ? '<p class="muted">Unlock this video track to edit keys.</p>' : layer.locked ? '<p class="muted">Unlock this layer in Draw or Photo to edit keys.</p>' : ''}
+    <button type="button" id="video-paste-keys-open" aria-haspopup="dialog">Paste keys…</button>
     ${layer.keyframes?.length>1 ? `<button type="button" id="video-reverse-keys-open" aria-haspopup="dialog" ${itemLocked(layer)?'disabled':''}>Reverse keys</button>` : ''}
     ${videoShapeInspector(layer, keyframe)}
     ${videoHintsInspector(layer)}
