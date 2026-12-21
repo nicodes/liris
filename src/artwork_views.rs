@@ -9,6 +9,10 @@ const MAX_VIEWS: usize = 25;
 const MAX_COORDINATE: f64 = 1_000_000.0;
 const MAX_PROOF_EDGE: f64 = 1536.0;
 
+pub(super) fn proof_scale(width: f64, height: f64) -> f64 {
+    (MAX_PROOF_EDGE / width.max(height)).min(1.0)
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArtworkView {
@@ -19,7 +23,7 @@ pub struct ArtworkView {
 
 impl ArtworkView {
     fn proof_scale(&self) -> f64 {
-        (MAX_PROOF_EDGE / self.bounds.width.max(self.bounds.height)).min(1.0)
+        proof_scale(self.bounds.width, self.bounds.height)
     }
 
     pub fn inspect(&self) -> Value {

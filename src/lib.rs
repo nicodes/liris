@@ -26,7 +26,9 @@ pub use layer_comps::{
     LAYER_COMP_EXPORT_MAX_BYTES, LAYER_COMP_EXPORT_MAX_PIXELS, LayerCompExportEntry,
     LayerCompExportOptions, LayerCompImageFormat, LayerCompReport,
 };
+mod artboard_navigation;
 mod artwork_views;
+pub use artboard_navigation::{ArtboardDestination, Proof as ArtboardProof};
 pub use artwork_views::{ArtworkView, ArtworkViewArea, ArtworkViewEdit};
 mod artwork_guides;
 use artwork_guides::ArtworkGuides;

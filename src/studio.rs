@@ -1153,6 +1153,11 @@ pub(super) fn help() -> Value {
     help["sketch_corners"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-corner","apply":"POST [PROJECT_PREFIX]/apply-sketch-corner","payload":"{revision,request}"});
     help["command_finder"] = json!({"search":"GET /commands?workspace=NAME&query=TEXT&offset=N","cli":"liris commands --workspace NAME --query TEXT","behavior":"Searches registered commands. Studio can open specific existing controls; searches and usage examples make no edits."});
     help["artwork_views"] = json!({"list":"GET [PROJECT_PREFIX]/artwork-views?revision=N","proof":"GET [PROJECT_PREFIX]/artwork-view.png?revision=N&name=NAME","edit":"POST [PROJECT_PREFIX]/edit-artwork-view","payload":{"edit":"{revision,edit}"},"cli_describe":"liris draw describe edit-artwork-view"});
+    help["artboard_navigation"] = json!({
+        "resolve":"GET [PROJECT_PREFIX]/artboard-navigation?revision=N&target=TARGET[&from=SELECTOR]",
+        "proof":"GET [PROJECT_PREFIX]/artboard-proof.png?revision=N&target=TARGET[&from=SELECTOR]",
+        "cli":"liris draw describe navigate-artboard"
+    });
     help["artwork_guides"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-guide-snap","edit":"POST [PROJECT_PREFIX]/edit-layout-guides","payload":{"preview":"{revision,request}","edit":"{revision,edit}"},"cli_describe":"liris canvas describe edit-layout-guides"});
     help["draw_perspective"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-draw-perspective","edit":"POST [PROJECT_PREFIX]/edit-draw-perspective","payload":"{revision,edit}","cli_describe":"liris draw describe edit-perspective"});
     help["draw_scene_frame_time"] = json!({
@@ -1708,6 +1713,36 @@ impl Studio {
                 StatusCode::OK,
                 json!({"revision":revision,"views":snapshot.document.inspect_artwork_views()}),
             ));
+        }
+        if matches!(endpoint, "artboard-navigation" | "artboard-proof.png") {
+            let (revision, mut fields) = revision_query_fields(query, "Artboard navigation")?;
+            let target = fields
+                .remove("target")
+                .ok_or_else(|| ApiError::invalid("Choose an artboard target"))?;
+            let from = fields.remove("from");
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unexpected artboard navigation options"));
+            }
+            let (_, path) = self.map_project(id)?;
+            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
+            if snapshot.revision != revision {
+                return Err(ApiError::edit(ProjectError::Conflict {
+                    current_revision: snapshot.revision,
+                }));
+            }
+            if endpoint == "artboard-proof.png" {
+                let _slot = self.png_exports.try_acquire().map_err(|_| {
+                    ApiError::unavailable("Studio is rendering another export. Try again.")
+                })?;
+                let bytes = snapshot
+                    .render_artboard_proof(&target, from.as_deref())
+                    .map_err(ApiError::invalid)?;
+                return Ok(response(StatusCode::OK, PNG, bytes));
+            }
+            let destination = snapshot
+                .navigate_artboard(&target, from.as_deref())
+                .map_err(ApiError::invalid)?;
+            return Ok(json_reply(StatusCode::OK, json!(destination)));
         }
         if endpoint == "view-bounds" {
             let (revision, mut fields) = revision_query_fields(query, "Viewport bounds")?;

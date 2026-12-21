@@ -6355,3 +6355,13 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   height: auto;
   margin-top: .3rem;
 }
+
+#board-navigation-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+#viewport-options [data-action^="board-navigation:"][hidden] { display: none; }

@@ -857,6 +857,7 @@ function mount() {
   <footer class="foot"><div class="cluster">${icon('hard-drive')}<span id="rev"></span></div>${separator}
     <span class="cluster location">${icon('layers')}<span id="count"></span></span>
     <label id="board-switcher" class="cluster" hidden>${icon('frame')}<select aria-label="Active artboard" id="active-board"></select></label>
+    <span id="board-navigation-status" class="sr-only" role="status"></span>
     <span class="spacer"></span>
     <span class="keys"><button data-action="guide">${icon('terminal')} CLI setup</button></span>${separator}
     <div class="ctrl" id="artwork-zoom">${button('minus', 'minus', 'Zoom out')}
@@ -870,6 +871,10 @@ function mount() {
       <button type="button" data-action="view-fit:artboard"><span>Fit artboard</span><kbd>0</kbd></button>
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
+      <button type="button" data-action="board-navigation:first"><span>First artboard</span><kbd>Home</kbd></button>
+      <button type="button" data-action="board-navigation:previous"><span>Previous artboard</span><kbd>PgUp</kbd></button>
+      <button type="button" data-action="board-navigation:next"><span>Next artboard</span><kbd>PgDn</kbd></button>
+      <button type="button" data-action="board-navigation:last"><span>Last artboard</span><kbd>End</kbd></button>
     </div>
   </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationNativeBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${DrawColorEdits.markup()}${VideoLabelPresets.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${VideoGapsStudio.markup()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
@@ -1648,7 +1653,16 @@ function mount() {
     if (dispatchStudioShortcut(event,true)) event.stopPropagation()
   })
   $('#active-board').addEventListener('change', event => {
-    changeView(mode, event.target.value, 'pushState')
+    if (hasArtworkViewport()) navigateArtworkBoard('id:' + event.target.value)
+    else changeView(mode, event.target.value, 'pushState')
+  })
+  $('#active-board').addEventListener('keydown', event => {
+    if (!hasArtworkViewport() || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+    const target = {Home:'first',PageUp:'previous',PageDown:'next',End:'last'}[event.key]
+    if (!target) return
+    event.preventDefault()
+    event.stopPropagation()
+    navigateArtworkBoard(target)
   })
   new ResizeObserver(() => { if (doc) { drawPathOverlay();updateFixedStrokes() } }).observe($('#sheet'))
 }
@@ -10645,6 +10659,11 @@ function syncBoard() {
     return option.value !== item.id || option.text !== item.name
   })) select.replaceChildren(...boards.map(item => new Option(item.name, item.id)))
   select.value = board.id
+  const current = boards.findIndex(item => item.id === board.id) + 1
+  select.title = hasArtworkViewport() ? `Artboard ${current} of ${boards.length}. On this chooser, use Home, Page Up, Page Down or End.` : board.name
+  if (hasArtworkViewport()) select.setAttribute('aria-keyshortcuts','Home PageUp PageDown End')
+  else select.removeAttribute('aria-keyshortcuts')
+  for (const button of document.querySelectorAll('[data-action^="board-navigation:"]')) button.hidden = !hasArtworkViewport()
   $('#board-switcher').hidden = mode === 'sculpt' || mode === 'docs' || mode === 'audio' || mode === 'draw' && !doc.artboards
   $('#editor').classList.toggle('board-scoped', Boolean(doc.artboards))
   const exportURL = svgExportURL(board)
@@ -36840,6 +36859,33 @@ function viewportZoom(factor, point) {
   setViewport({scale, x: camera.x + x * keep, y: camera.y + y * keep})
 }
 
+async function navigateArtworkBoard(target) {
+  if (!hasArtworkViewport()) return
+  const select = $('#active-board')
+  const from = activeBoard().id
+  select.value = from
+  if (busy || drag || viewportGesture || canvasFrameGesture || envelopeDrag) return
+  const focus = $('#viewport-options').matches(':popover-open')
+  const workspace = mode, revision = doc.revision, epoch = ++viewportRequest
+  const current = () => epoch === viewportRequest && mode === workspace
+    && doc.revision === revision && activeBoard().id === from && !busy && !drag
+  try {
+    const query = new URLSearchParams({revision,target,from:'id:' + from})
+    const destination = await request(projectPrefix + '/artboard-navigation?' + query)
+    if (!current()) return
+    if (destination.board.id !== from) changeView(workspace, destination.board.id, 'pushState')
+    resetViewport()
+    $('#board-navigation-status').textContent = `Artboard ${destination.number} of ${destination.total}, ${destination.board.name}`
+    if (focus) {
+      const menu = $('#viewport-options')
+      if (menu.matches(':popover-open')) menu.hidePopover()
+      focusControl($('#viewport-zoom'))
+    }
+  } catch (error) {
+    if (current()) say(error.message,true)
+  }
+}
+
 async function fitArtworkViewport(target) {
   if (!hasArtworkViewport() || drag || viewportGesture || canvasFrameGesture || envelopeDrag) return
   const menu = $('#viewport-options')
@@ -40115,7 +40161,8 @@ document.addEventListener('click', async event => {
     $('.tools').innerHTML = toolbar()
     if (restoreFocus) focusControl($(`.tools [data-action="${action}"]`))
     draw()
-  } else if (action === 'view-fit') fitArtworkViewport(value)
+  } else if (action === 'board-navigation') navigateArtworkBoard(value)
+  else if (action === 'view-fit') fitArtworkViewport(value)
   else if (action === 'view-actual') {
     $('#viewport-options').hidePopover()
     focusControl($('#viewport-zoom'))

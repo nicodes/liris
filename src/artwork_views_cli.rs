@@ -9,9 +9,34 @@ pub(crate) const VERBS: &[&str] = &[
     "list-artwork-views",
     "edit-artwork-view",
     "proof-artwork-view",
+    "navigate-artboard",
+    "proof-artboard",
 ];
 
 pub(crate) fn describe(workspace: &str, verb: &str) -> Option<Value> {
+    if matches!(verb, "navigate-artboard" | "proof-artboard") {
+        let proof = verb == "proof-artboard";
+        let mut arguments = vec![
+            argument("project", "project-file", true),
+            argument("target", "artboard-selector", true),
+        ];
+        if proof {
+            arguments.push(argument("output", "new-png-file-or-stdout", true));
+        }
+        let destination = if proof { " OUTPUT.png|-" } else { "" };
+        let example = if proof { " detail.png" } else { "" };
+        return Some(json!({
+            "verb":verb,
+            "syntax":format!("liris {workspace} {verb} PROJECT TARGET{destination} [--from SELECTOR] --if-revision N"),
+            "arguments":arguments,
+            "options":[option("from","artboard-selector",false),option("if-revision","nonnegative-integer",true)],
+            "behavior":if proof { "Render the resolved saved artboard as a bounded transparent still PNG. Existing files are protected." }
+                else { "Resolve an artboard in saved order and report its number, ID, name, position, bounds, adjacent IDs and proof size." },
+            "selectors":"Use a one-based board number, ID or exact name. Use explicit id:, name: or number: to disambiguate. first, previous, next and last require --from. At an end, previous/next stay on the starting board.",
+            "limits":"Read-only. Navigation does not save a camera, change selection or add history. PNG uses at most 1536 pixels per edge and follows the artboard display colors.",
+            "examples":[format!("liris {workspace} {verb} design.json next{example} --from id:main --if-revision 4")],
+        }));
+    }
     let (syntax, behavior, extra, example) = match verb {
         "list-artwork-views" => (
             "",
@@ -85,6 +110,33 @@ pub(crate) fn run(workspace: &str, verb: &str, args: &[String]) -> Result<Option
         }
         Ok(snapshot)
     };
+    if matches!(verb, "navigate-artboard" | "proof-artboard") {
+        let (target, output, tail) = match (verb, values) {
+            ("navigate-artboard", [target, tail @ ..]) => (target, None, tail),
+            ("proof-artboard", [target, output, tail @ ..]) => (target, Some(output), tail),
+            _ => return Err(syntax()),
+        };
+        let from = match tail {
+            [] => None,
+            [name, from] if name == "--from" => Some(from.as_str()),
+            _ => return Err(syntax()),
+        };
+        let snap = read()?;
+        return match output {
+            None => Ok(Some(json!(snap.navigate_artboard(target, from)?))),
+            Some(output) if output == "-" => {
+                crate::write_binary_stdout(&snap.render_artboard_proof(target, from)?)
+            }
+            Some(output) => {
+                let bytes = snap
+                    .write_artboard_proof(Path::new(output), target, from)
+                    .map_err(|error| error.to_string())?;
+                Ok(Some(
+                    json!({"revision":revision,"path":output,"bytes":bytes}),
+                ))
+            }
+        };
+    }
     let data = match (verb, values) {
         ("list-artwork-views", []) => {
             json!({"revision":revision,"views":read()?.document.inspect_artwork_views()})

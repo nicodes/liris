@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5b62075834659857bbbb7feb70dd8e9e4061ff67fba3b5d45bc275a23c42525c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bb560d6bbf96a4044c4f9d9416de589869cf69bf86229774561e7a2ae3ad1398 -->
 
 # Liris
 
@@ -7700,3 +7700,15 @@ liris docs restore-sheet-view inventory.json sheet-1 north --if-revision 6
 ```
 
 Saved views belong to a single worksheet in the native project. XLSX carries the active supported freeze boundary and filter. Saved names, zoom and cell selection are outside XLSX exchange. Restoring a view leaves cell inputs, formatting, charts and manually hidden rows in place.
+
+### Find and fit an artboard
+
+Use **Active artboard** in Draw or Canvas to select a board and fit it in the viewport. With that chooser focused, use **Home**, **Page Up**, **Page Down** and **End** to navigate the saved order. The same actions are in **Zoom options**.
+
+```text
+liris draw navigate-artboard drawing.json 2 --if-revision 4
+liris canvas navigate-artboard drawing.json 'name:Detail view' --if-revision 4
+liris draw proof-artboard drawing.json next detail.png --from id:main --if-revision 4
+```
+
+Board numbers start at one. Use an exact name or ID, or prefix a selector with `name:`, `id:` or `number:`. Relative commands require a starting board, and previous or next stops at the ends. Navigation reads the saved revision and fits locally without saving a camera. The transparent PNG proof fits within 1536 pixels per edge and protects existing destinations. Use `-` for PNG bytes on stdout.
