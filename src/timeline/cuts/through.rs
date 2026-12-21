@@ -64,6 +64,12 @@ impl Document {
             return Err("Choose two distinct clips that are consecutive in paint order".into());
         }
         let (first, second) = (&self.layers[left_index], &self.layers[right_index]);
+        if [first, second]
+            .into_iter()
+            .any(|layer| layer_sequence(layer).is_some_and(|source| source.frame_hold.is_some()))
+        {
+            return Err("Disable frame holds before joining a through edit".into());
+        }
         let (source, a, b) = touching(first, second).ok_or(
             "Choose earlier and later clips that touch in timeline and continuous source time",
         )?;

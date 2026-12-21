@@ -165,6 +165,9 @@ impl Document {
             .as_ref()
             .and_then(|raster| raster.sequence.as_ref())
             .ok_or("Scene detection requires embedded MOV or image-sequence footage")?;
+        if sequence.frame_hold.is_some() {
+            return Err("Disable the frame hold before detecting source cuts".into());
+        }
         if sequence.retime.is_some() || self.multicam.is_some() {
             return Err("Scene detection currently requires ordinary forward footage at its original playback rate".into());
         }

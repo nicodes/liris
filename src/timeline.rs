@@ -16,6 +16,7 @@ pub use point_track::{
 };
 pub(crate) mod captions;
 pub(crate) mod cuts;
+pub(crate) mod frame_hold;
 mod source_frames;
 pub use audio_keys::{
     AUDIO_KEY_MAX_FRAMES, AudioKeyChannel, AudioKeyFrame, AudioKeyOptions, AudioKeyPlan,

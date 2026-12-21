@@ -373,6 +373,7 @@ pub use timeline::controller::{
 pub use timeline::cuts::gaps::{
     CloseVideoGap, VideoGap, VideoGapMove, VideoGapPlan, VideoGapScope, VideoGaps,
 };
+pub use timeline::frame_hold::{VideoFrameHold, VideoFrameHoldAudio, VideoFrameHoldReview};
 pub use timeline::markers::{
     MAX_TIMELINE_MARKERS, TimelineMarker, TimelineMarkerEdit, TimelineMarkerKind,
     TimelineMarkerPatch,
@@ -1883,6 +1884,10 @@ enum Change {
         id: String,
         start: u32,
     },
+    SetFrameHold {
+        id: String,
+        hold: VideoFrameHold,
+    },
     RetimeClip {
         id: String,
         rate: f64,
@@ -2226,6 +2231,7 @@ impl Change {
             | Self::ClearSpan { id }
             | Self::MoveSpan { id, .. }
             | Self::RetimeClip { id, .. }
+            | Self::SetFrameHold { id, .. }
             | Self::RenderClipGain { id }
             | Self::SplitLayer { id, .. }
             | Self::SetKeepArea { id, .. }
@@ -4030,6 +4036,7 @@ impl Document {
             }
             Change::ClearSpan { id } => self.clear_span(&id)?,
             Change::MoveSpan { id, start } => self.move_span(&id, start)?,
+            Change::SetFrameHold { id, hold } => self.set_frame_hold(&id, hold)?,
             Change::RetimeClip {
                 id,
                 rate,

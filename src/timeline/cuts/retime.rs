@@ -28,6 +28,9 @@ impl Document {
             .as_ref()
             .and_then(|raster| raster.sequence.as_ref())
             .ok_or("clip speed requires a movie or PNG image sequence")?;
+        if old.frame_hold.is_some() {
+            return Err("Disable the frame hold before changing clip speed".into());
+        }
         if preserve_pitch && !self.has_linked_audio(id) {
             return Err("preserving pitch requires a linked soundtrack".into());
         }

@@ -12,6 +12,7 @@ pub(crate) mod episode_package;
 pub(crate) mod episode_publication;
 pub(crate) mod episode_render;
 pub(crate) mod expression;
+pub(crate) mod frame_hold;
 pub(crate) mod gaps;
 pub(crate) mod lottie;
 pub(crate) mod mask_stack;
@@ -60,6 +61,9 @@ pub(super) const VERBS: &[&str] = &[
     "find-video-gaps",
     "preview-close-gap",
     "close-gap",
+    "read-frame-hold",
+    "preview-frame-hold",
+    "set-frame-hold",
     "set-clip-label",
     "preview-scene-detection",
     "apply-scene-detection",

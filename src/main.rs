@@ -551,6 +551,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| video::episode::describe(verb))
             .or_else(|| video::clip_labels::describe(verb))
             .or_else(|| video::gaps::describe(verb))
+            .or_else(|| video::frame_hold::describe(verb))
             .or_else(|| video::episode_audio::describe(verb))
             .or_else(|| video::speech::describe(verb))
             .or_else(|| video::episode_render::describe(verb))
@@ -6271,6 +6272,9 @@ fn run() -> Result<Option<Value>> {
             return Err("Provide a project path".into());
         };
         return video::gaps::run(&ProjectFile::new(path), verb, args);
+    }
+    if workspace == Workspace::Video && video::frame_hold::VERBS.contains(&input[0].as_str()) {
+        return video::frame_hold::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && video::clip_labels::VERBS.contains(&input[0].as_str()) {
         return video::clip_labels::run(&input[0], &input[1..]);

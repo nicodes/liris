@@ -3470,6 +3470,15 @@ impl ProjectFile {
                         "Changing track output requires the expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::SetFrameHold { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Frame hold requires an expected revision".into(),
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::EditSlideTiming { .. }))

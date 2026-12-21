@@ -627,7 +627,12 @@ impl Raster {
 
     pub(super) fn display_asset(&self) -> &str {
         self.sampled_frame
-            .and_then(|index| self.sequence.as_ref()?.frames.get(index))
+            .and_then(|index| {
+                let sequence = self.sequence.as_ref()?;
+                sequence
+                    .frames
+                    .get(sequence.picture_ordinal_at_output(index))
+            })
             .map_or(self.asset.as_str(), String::as_str)
     }
 

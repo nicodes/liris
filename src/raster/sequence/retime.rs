@@ -226,6 +226,7 @@ impl Sequence {
                     .collect(),
             ),
             retime: Some(retime),
+            frame_hold: None,
         })
     }
 }
@@ -240,6 +241,7 @@ mod tests {
             start: -1,
             frames: Arc::new((0..24).map(|index| index.to_string()).collect()),
             retime: None,
+            frame_hold: None,
         };
         let span = LayerSpan { start: 3, end: 15 };
         let fast = source

@@ -31,6 +31,8 @@ pub(crate) struct Sequence {
     pub(crate) frames: Arc<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) retime: Option<Retime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) frame_hold: Option<u32>,
 }
 
 fn serialize_frames<S: Serializer>(frames: &[String], serializer: S) -> Result<S::Ok, S::Error> {
@@ -74,6 +76,12 @@ impl Sequence {
         if !limits.contains(&self.frames.len()) {
             return Err("invalid PNG sequence frame count".into());
         }
+        if self
+            .frame_hold
+            .is_some_and(|ordinal| self.retime.is_some() || ordinal as usize >= self.frames.len())
+        {
+            return Err("invalid stored frame hold mapping".into());
+        }
         if let Some(retime) = &self.retime {
             retime.validate(&self.frames)?;
         }
@@ -116,11 +124,18 @@ impl Sequence {
 
     pub(crate) fn source_ordinal_at(&self, frame: u32) -> Option<usize> {
         let output = self.index_at(frame)?;
+        if self.frame_hold.is_some() {
+            return Some(self.picture_ordinal_at_output(output));
+        }
         Some(
             self.retime
                 .as_ref()
                 .map_or(output, |retime| retime.source_ordinal(output as u32)),
         )
+    }
+
+    pub(crate) fn picture_ordinal_at_output(&self, output: usize) -> usize {
+        self.frame_hold.map_or(output, |source| source as usize)
     }
 
     pub(crate) fn index_at(&self, frame: u32) -> Option<usize> {
@@ -303,6 +318,7 @@ impl SequencePlacement {
                 start: i64::from(start),
                 frames: Arc::new(digests),
                 retime: None,
+                frame_hold: None,
             }),
             sampled_frame: None,
             smart: None,

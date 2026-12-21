@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f4f2404e876601c300c768eea19f67806381a4aef6e6559cece7f9ee8a087c8a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e9b06b9d095dd06c2eba367df6a7171d62d03006b6e134f9878a42144348a084 -->
 
 # Liris
 
@@ -592,6 +592,19 @@ liris docs clear-freeze-panes budget.json sheet-1 --if-revision 9
 ```
 
 Workbook notes and cell inputs stay unchanged. Each sheet saves its own boundary, and A1 clears both axes. XLSX exchanges ordinary frozen panes. If an imported worksheet has a split, combined split and frozen, or ambiguous pane layout, the cells open with a diagnostic and the unsupported view is omitted.
+
+### Hold a single picture across a Video clip
+
+Select an ordinary timed image sequence or embedded movie clip and open **Animation → Layer timing → Frame hold**. Choose the first or last visible frame, an absolute timeline frame within the visible clip, or any zero-based original source frame. **Review hold** shows the stored picture before effects and reports linked audio positions. **Apply frame hold**, **Undo** and **Turn off hold** use the existing project history.
+
+```text
+liris video read-frame-hold edit.json shot --if-revision 7
+liris video preview-frame-hold edit.json shot --at source --frame 1 --if-revision 7
+liris video set-frame-hold edit.json shot --at source --frame 1 --if-revision 7
+liris video set-frame-hold edit.json shot --at off --if-revision 8
+```
+
+Add `--preview-png true` to write the original picture to standard output. A hold covers the clip’s existing half-open range. Your source frames, trim, linked audio and timed effects stay editable and retain their values. Retimed and multicam clips, inserting a hold segment, and editable OTIO, FCPXML or AAF export with a hold are outside this workflow. Render the timeline when you need the visible result.
 
 ### Find and close Video timeline gaps
 

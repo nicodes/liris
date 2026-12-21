@@ -845,6 +845,7 @@ mod tests {
             start: 0,
             frames: std::sync::Arc::new((0..3).map(|i| i.to_string()).collect()),
             retime: None,
+            frame_hold: None,
         };
         let span = LayerSpan { start: 1, end: 2 };
         let sample_rate = 48_000;
@@ -907,6 +908,7 @@ mod tests {
             start: 0,
             frames: std::sync::Arc::new((0..20).map(|i| i.to_string()).collect()),
             retime: None,
+            frame_hold: None,
         };
         let format = Format {
             channels: 2,

@@ -157,6 +157,10 @@ impl Document {
                 return serde_json::to_value(self.preview_close_video_gap(edit)?)
                     .map_err(|error| error.to_string());
             }
+            Change::SetFrameHold { id, hold } => {
+                return serde_json::to_value(self.preview_frame_hold(id, *hold)?)
+                    .map_err(|error| error.to_string());
+            }
             Change::EditPathEndpoints { edit } => return self.preview_path_endpoints(edit),
             Change::InsertPathAnchors { edit } => {
                 return serde_json::to_value(self.preview_insert_path_anchors(edit)?)

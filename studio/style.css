@@ -6004,3 +6004,8 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #source-frames-ranges button { white-space:normal; text-align:left; }
 .video-source-reuse { position:absolute; height:4px; bottom:1px; background:repeating-linear-gradient(110deg,#ffe49a 0 4px,#694900 4px 7px); pointer-events:none; }
 #video-lanes-view[data-stale] .video-source-reuse { display:none; }
+#video-frame-hold-dialog{width:min(35rem,calc(100vw - 1.5rem));max-height:calc(100dvh - 1.5rem);overflow:auto}
+#video-frame-hold-dialog label:not([hidden]){display:grid;gap:.25rem;margin:.4rem 0;min-width:0}
+#video-frame-hold-dialog .video-frame-hold-actions{display:flex;flex-wrap:wrap;gap:.45rem}
+#video-frame-hold-image{margin:.6rem 0}
+#video-frame-hold-sample{display:block;max-width:100%;max-height:30dvh;object-fit:contain}

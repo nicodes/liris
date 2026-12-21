@@ -208,6 +208,11 @@ impl Document {
             .sequence
             .as_ref()
             .ok_or_else(|| format!("camera {id:?} must be a timed raster source"))?;
+        if sequence.frame_hold.is_some() {
+            return Err(format!(
+                "Disable the frame hold before using camera {id:?} in multicam"
+            ));
+        }
         if raster.pixels() > MULTICAM_MAX_PIXELS || raster.mask.is_some() || raster.is_smart() {
             return Err(format!(
                 "camera {id:?} requires an unmasked SDR raster up to {MULTICAM_MAX_PIXELS} pixels"

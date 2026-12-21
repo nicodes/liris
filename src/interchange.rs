@@ -249,6 +249,16 @@ fn check_layer(layer: &Layer, viewport: (u32, u32), format: &str) -> Result<(), 
                 layer.id
             )
         })?;
+    if raster
+        .sequence
+        .as_ref()
+        .is_some_and(|sequence| sequence.frame_hold.is_some())
+    {
+        return Err(format!(
+            "{format} cannot represent the editable frame hold on layer {:?}; disable it before exchange",
+            layer.id
+        ));
+    }
     if (raster.width, raster.height) != viewport {
         return Err(format!(
             "{format} layer {:?} must match the project viewport dimensions",

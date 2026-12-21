@@ -1436,6 +1436,11 @@ function mount() {
     if (event.target.closest('#video-through-edits-open')) throughEdits.open()
   })
   setupVideoSpeed()
+  VideoFrameHoldStudio.mount({
+    scope: () => mode === 'video' && doc.timeline ? {prefix:projectPrefix,revision:doc.revision,frame:videoPosition()} : null,
+    request,reload:reloadState,apply,
+    undo:(revision,report)=>edit('undo',undefined,revision,report),
+  })
   setupMoviePlacement()
   setupVideoLanes()
   VideoSourceFrames.mount({
@@ -11196,6 +11201,7 @@ function videoTransport() {
     ${VideoSourceFrames.markup()}
     ${VideoThroughEdits.markup()}
     ${videoSpeedDialog()}
+    ${VideoFrameHoldStudio.markup()}
     <div id="video-span-row" hidden>
       <button type="button" id="video-span-shortcut" data-action="video-span-controls" aria-label="Edit selected layer timing">
         ${icon('clock-3')}Layer timing <strong id="video-span-details"></strong>
@@ -14941,6 +14947,7 @@ function videoAction(action, value, control, event) {
   else if (action.startsWith('video-place-mov-')) moviePlacementAction(action)
   else if (action.startsWith('video-cut-')) videoCutAction(action, value)
   else if (action==='video-speed-open') openVideoSpeed()
+  else if (action==='video-frame-hold-open') VideoFrameHoldStudio.open(control,videoLayer()?.id)
   else if (action === 'video-sequence-open') openVideoSequence()
   else if (action === 'video-sequence-cancel' && !sequencePlacing) $('#video-sequence-dialog').close()
   else if (action === 'video-sequence-review') reviewVideoSequence()
@@ -15414,6 +15421,7 @@ function videoSpanInspector() {
     </div>
     ${source ? `<button type="button" id="video-speed-open" data-action="video-speed-open" aria-haspopup="dialog"
       ${itemLocked(layer)||itemLocked(linkedAudioForLayer(layer.id))?'disabled':''}>Speed and duration…</button>` : ''}
+    ${source && !source.retime ? `<button type="button" data-action="video-frame-hold-open" aria-haspopup="dialog" ${itemLocked(layer)?'disabled':''}>Frame hold…</button>` : ''}
     ${source ? `<p id="video-sequence-info" class="muted">Image sequence · ${source.frames.length} source frames · ${layer.raster.width} × ${layer.raster.height} px</p>` : ''}
     <p id="video-span-summary" class="muted"></p>
     ${source ? videoLinkInspector(layer) : ''}
