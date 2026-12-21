@@ -136,6 +136,7 @@ impl Document {
                 return serde_json::to_value(self.preview_draw_color_edit(edit)?)
                     .map_err(|error| error.to_string());
             }
+            Change::EditLabelPreset { edit } => return self.preview_label_preset(edit.clone()),
             Change::SetTrack(edit) if edit.changes_output() => {
                 return self.preview_track_output(edit);
             }

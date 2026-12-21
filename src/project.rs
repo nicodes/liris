@@ -3475,6 +3475,15 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::EditLabelPreset { .. }))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Label preset changes require one standalone revision-guarded edit".into(),
+                    ));
+                }
                 if (expected_revision.is_none() || changes.len() != 1)
                     && changes
                         .iter()

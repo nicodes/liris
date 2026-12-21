@@ -6138,3 +6138,8 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #draw-colors-dialog .cluster { flex-wrap: wrap; }
 #draw-colors-dialog form > .cluster > button { max-width: 100%; white-space: normal; }
 #draw-colors-operation { display: block; width: 100%; min-width: 0; }
+#video-label-presets-dialog{width:min(36rem,calc(100vw - 1.5rem));max-height:calc(100dvh - 1.5rem);overflow:auto;overflow-wrap:anywhere}
+#video-label-presets-dialog :is(form,label){display:grid;grid-template-columns:minmax(0,1fr);gap:.35rem;min-width:0;margin-block:.45rem}
+#video-label-presets-dialog [hidden]{display:none}
+#video-label-presets-dialog :is(input,select){max-width:100%;min-width:0}
+#video-label-presets-dialog .editorial-swatch{display:inline-block;width:.8rem;height:.8rem;border:1px solid currentColor}

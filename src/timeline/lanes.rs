@@ -34,7 +34,7 @@ impl Document {
         let mut value = json!({
             "frames":timeline.frames,"fps":timeline.fps,
             "sample_rate":self.audio.as_ref().map(|audio| audio.sample_rate),
-            "video":video,"audio":audio,"label_palette":super::clip_labels::palette(),
+            "video":video,"audio":audio,"label_palette":self.clip_label_palette(),
         });
         if let Some(tracks) = &self.tracks {
             value["tracks"] = tracks.view(self);

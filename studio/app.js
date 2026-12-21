@@ -865,7 +865,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${DrawColorEdits.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${VideoGapsStudio.markup()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${DrawColorEdits.markup()}${VideoLabelPresets.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${VideoGapsStudio.markup()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   ${pathAnchorsDialog()}
   ${DrawSplitGrid.markup()}
@@ -1423,6 +1423,14 @@ function mount() {
   })
   setupPngExport()
   setupVideoCut()
+  VideoLabelPresets.mount({
+    scope:()=>mode==='video' && doc?.timeline ? {prefix:projectPrefix,revision:doc.revision} : null,
+    request,apply,reload:reloadState,download:saveDownload,downloadCurrent:downloadIsCurrent,
+    refreshLabels:()=>{
+      const entry=videoClipLabelSession
+      if (entry && entry.result?.revision!==doc.revision) void readVideoClipLabels(entry,entry.cursor)
+    },
+  })
   VideoReverseKeys.mount({
     active:()=>mode==='video' && Boolean(doc?.timeline), project:()=>projectPrefix, revision:()=>doc?.revision,
     frames:()=>doc.timeline.frames, selected:videoLayer, layer:id=>layers.get(id),
@@ -12476,6 +12484,7 @@ function videoClipLabelsDialog() {
       <label>Find label <select name="label" autofocus></select></label>
       <label>Clip kind <select name="kind"><option value="">Picture and sound</option><option value="video">Picture</option><option value="audio">Sound</option></select></label>
       <button type="submit">Find clips</button>
+      <button type="button" id="video-clip-label-presets-open" aria-haspopup="dialog">Label presets…</button>
     </form>
     <p id="video-clip-labels-status" role="status"></p>
     <div class="video-label-actions">
@@ -12573,6 +12582,15 @@ async function readVideoClipLabels(session, picked) {
     if (session!==videoClipLabelSession) return
     if (revision!==doc.revision || result.revision!==revision) throw Error('The timeline changed. Find clips again.')
     session.result = result
+    session.palette = result.palette
+    const label = form.elements.label, patch = $('#video-clip-labels-edit').elements.label
+    const filter = label.value, choice = patch.value
+    const options = () => session.palette.map(row=>new Option(row.name,row.id))
+    label.replaceChildren(new Option('All clips',''),new Option('Unlabelled','none'),...options())
+    patch.replaceChildren(...options(),new Option('Clear label','none'))
+    label.value = filter
+    patch.value = choice
+
     session.page = Math.max(0,Math.floor(result.clips.findIndex(clip=>clip.ref===session.cursor)/videoClipLabelPageSize))
     if (picked && result.clips.some(clip=>clip.ref===picked && !clip.locked)) session.picks.add(picked)
     session.pending = false
@@ -12587,6 +12605,7 @@ async function readVideoClipLabels(session, picked) {
 
 function setupVideoClipLabels() {
   const dialog = $('#video-clip-labels-dialog'), query = $('#video-clip-labels-query'), edit = $('#video-clip-labels-edit')
+  $('#video-clip-label-presets-open').addEventListener('click',event=>VideoLabelPresets.open(event.currentTarget))
   $('#video-clip-labels-open').addEventListener('click',()=>{
     if (mode!=='video' || busy || videoLanes.projection?.revision!==doc.revision) return
     const palette = videoLanes.projection.label_palette ?? []

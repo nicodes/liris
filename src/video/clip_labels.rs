@@ -14,13 +14,13 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     let mut options = vec![option("if-revision", "nonnegative-integer", true)];
     let syntax = if writing {
         arguments.extend([
-            argument("label", "named-color-or-none", true),
+            argument("label", "editorial-slot-id-or-none", true),
             argument("clips", "one-or-more-prefixed-clip-ids", true),
         ]);
         "LABEL|none VIDEO_OR_AUDIO_ID..."
     } else {
         options.extend([
-            option("label", "named-color-or-none", false),
+            option("label", "editorial-slot-id-or-none", false),
             option("kind", "video|audio", false),
         ]);
         "[--label LABEL|none] [--kind video|audio]"
@@ -33,7 +33,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     Some(json!({
         "verb":verb,"syntax":format!("liris video {verb} PROJECT {syntax} --if-revision N"),
         "arguments":arguments,"options":options,
-        "behavior":"Review or edit editorial timeline labels without changing the source, color grade, sound or clip timing. Timed picture layers and audio clips have independent labels, including linked pairs.",
+        "behavior":"Review or edit editorial timeline labels without changing the source, color grade, sound or clip timing. Timed picture layers and audio clips have independent labels, including linked pairs. Use the stable slot ID even when an active preset shows a custom swatch name.",
         "limits":"Only the current Video timeline. Episode choices, untimed artwork, guides and adjustment layers are outside the label workflow. Set or clear up to 128 unlocked clips as one edit.",
         "examples":[format!("liris video {verb} edit.json {example} --if-revision 4")],
         "batch_example":[{"op":"set_clip_label","clips":["video:cutaway","audio:ambience"],"label":"rose"}],

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9f6b6f54637899d487bba2841d5027bc7403e48c8805b9a9e86f4d23ab68cb68 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 93f56c3677ab6855c29fb2a8f1b8c3d7d7c2d60f23cde094e63d2d3d78f1521e -->
 
 # Liris
 
@@ -640,6 +640,22 @@ liris video close-gap cut.json --track video-1 --start 8 --end 13 --scope sync -
 ```
 
 Intervals include their start and exclude their end. The trailing blank range remains visible for review; a gap can close only when a clip follows it. Save explicit video tracks before editing. The default synchronized scope keeps locked or sync-disabled tracks fixed and refuses a close over intervening synchronized material. Choose **Selected track and its linked audio only** to keep unrelated clips, captions, markers and timeline duration fixed. The selected picture and its linked audio stay together. Cases requiring changes to protected samples, mixed timeline models, retiming, compositions or grouped picture are refused.
+
+### Save and exchange timeline label presets
+
+Choose **Video → Timeline lanes → Clip labels → Label presets**. Create a named preset, choose a stable swatch slot, and enter a display name and RGB color. Review and save it, then review activation. The preview lists changed swatches and counts the clips using those slots. Select **Default** to restore the original display palette. Activate another palette before deleting an active preset. Each applied change has one Undo step.
+
+```sh
+liris video read-label-presets edit.json --if-revision 4
+liris video edit-label-preset edit.json '{"kind":"save","preset":{"version":1,"id":"pickup","name":"Pickup notes","swatches":[{"id":"rose","name":"Needs review","color":"#397dcb"}]}}' --if-revision 4
+liris video preview-label-preset edit.json '{"kind":"activate","id":"pickup"}' --if-revision 5
+liris video edit-label-preset edit.json '{"kind":"activate","id":"pickup"}' --if-revision 5
+liris video export-label-preset edit.json pickup --if-revision 6 > pickup.json
+liris video preview-import-label-preset other.json pickup.json --if-revision 3
+liris video import-label-preset other.json pickup.json --if-revision 3
+```
+
+The native version 1 preset contains names and colors for up to 16 stable slots. Unspecified slots keep their default display. Import adds an inactive preset and refuses an existing ID or name. Export does not include clip IDs or media. Commands still select and query clips by their original stable label IDs, such as `rose`. Activation updates timeline display without changing picture, sound, or stored clip labels.
 
 ### Label and find timeline clips
 

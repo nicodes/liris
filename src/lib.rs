@@ -373,6 +373,7 @@ pub use timeline::captions::{
     CaptionFormat, CaptionGesture, CaptionGestureKind, CaptionGesturePlan, MAX_CAPTION_BYTES,
     MAX_CAPTION_CUES, MAX_CAPTION_TEXT, MAX_CAPTION_TRACKS,
 };
+pub use timeline::clip_labels::presets as clip_label_presets;
 pub use timeline::controller::{
     MAX_CONTROLLER_COORDINATE, MAX_CONTROLLER_KEYS, MAX_CONTROLLER_LINKS, MAX_MOTION_CONTROLLERS,
 };
@@ -506,6 +507,7 @@ pub struct Document {
     project_preferences: preferences::ProjectPreferences,
     photo_actions: Arc<photo_action::Library>,
     draw_selection_sets: Arc<draw_selection_sets::Library>,
+    clip_label_presets: Arc<timeline::clip_labels::presets::LabelPresets>,
 }
 
 #[derive(Deserialize)]
@@ -639,6 +641,8 @@ struct DocumentData {
     photo_actions: photo_action::Library,
     #[serde(default)]
     draw_selection_sets: draw_selection_sets::Library,
+    #[serde(default)]
+    clip_label_presets: timeline::clip_labels::presets::LabelPresets,
 }
 
 struct AssetStores<'a> {
@@ -853,6 +857,7 @@ impl DocumentData {
             project_preferences: data.project_preferences,
             photo_actions: Arc::new(data.photo_actions),
             draw_selection_sets: Arc::new(data.draw_selection_sets),
+            clip_label_presets: Arc::new(data.clip_label_presets),
         };
         document.refresh_loaded_compounds()?;
         document.reconcile_layer_comps();
@@ -999,6 +1004,8 @@ struct DocumentView<'a> {
     photo_actions: &'a photo_action::Library,
     #[serde(skip_serializing_if = "draw_selection_sets::Library::is_empty")]
     draw_selection_sets: &'a draw_selection_sets::Library,
+    #[serde(skip_serializing_if = "timeline::clip_labels::presets::LabelPresets::is_empty")]
+    clip_label_presets: &'a timeline::clip_labels::presets::LabelPresets,
 }
 
 impl Serialize for Document {
@@ -1900,6 +1907,9 @@ enum Change {
         track: String,
     },
     SetClipLabel(timeline::clip_labels::SetClipLabel),
+    EditLabelPreset {
+        edit: timeline::clip_labels::presets::Edit,
+    },
     SetSpan {
         id: String,
         start: u32,
@@ -2398,6 +2408,7 @@ impl Change {
             | Self::SetFreezePanes(_)
             | Self::SetRangeFilter(_)
             | Self::SetClipLabel(_)
+            | Self::EditLabelPreset { .. }
             | Self::ClearListValidation { .. }
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
@@ -2629,6 +2640,7 @@ impl Document {
             project_preferences: preferences::ProjectPreferences::default(),
             photo_actions: photo_action::Library::default(),
             draw_selection_sets: Default::default(),
+            clip_label_presets: Default::default(),
         })
     }
 
@@ -3068,6 +3080,7 @@ impl Document {
             project_preferences: self.project_preferences,
             photo_actions: &self.photo_actions,
             draw_selection_sets: &self.draw_selection_sets,
+            clip_label_presets: &self.clip_label_presets,
         }
     }
 
@@ -4084,6 +4097,7 @@ impl Document {
             Change::RemoveTrack { id } => self.remove_video_track(&id)?,
             Change::MoveToTrack { id, track } => self.move_to_video_track(&id, &track)?,
             Change::SetClipLabel(edit) => self.set_clip_label(edit)?,
+            Change::EditLabelPreset { edit } => self.edit_label_preset(edit)?,
             Change::SetSpan { id, start, end } => {
                 self.set_span(&id, timeline::LayerSpan { start, end })?
             }
@@ -4354,6 +4368,7 @@ impl Document {
         self.validate_depth_photo()?;
         self.photo_actions.validate()?;
         self.validate_draw_selection_sets()?;
+        self.clip_label_presets.validate()?;
         self.smart_assets.referenced_by(&self.layers)?;
         if !self.assets.within_limits() {
             return Err("document exceeds the embedded PNG asset limit".into());

@@ -1155,6 +1155,12 @@ pub(super) fn help() -> Value {
     });
     help["canvas_penpot"] = crate::canvas::penpot::help();
 
+    help["video_label_presets"] = json!({
+        "read":"GET [PROJECT_PREFIX]/video-label-presets?revision=N",
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and edit_label_preset change",
+        "apply":"POST [PROJECT_PREFIX]/apply with one reviewed edit",
+        "cli":"liris video describe read-label-presets"
+    });
     help["inspection_routes"] = json!({
         "sample":"GET [PROJECT_PREFIX]/inspection-sample.json",
         "inspect":"GET [PROJECT_PREFIX]/inspection?revision=N",
@@ -1827,6 +1833,7 @@ impl Studio {
                 | "video-clip-picture-replacement"
                 | "through-edits"
                 | "video-gaps"
+                | "video-label-presets"
                 | "video-clip-labels"
                 | "video-seek"
                 | "symbols"
@@ -2847,6 +2854,24 @@ impl Studio {
                     text,
                     &export_filename(&info.filename, Some(track), extension),
                 )
+            }
+            "video-label-presets" => {
+                let (revision, fields) = revision_query_fields(query, "label presets")?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected label presets query options"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":revision,"library":snapshot.document.read_label_presets()}),
+                ))
             }
             "video-clip-labels" => {
                 let (revision, mut fields) = revision_query_fields(query, "Video clip labels")?;
@@ -8883,6 +8908,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/video-paste-keys.js" => (
             include_bytes!("../studio/video-paste-keys.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/video-label-presets.js" => (
+            include_bytes!("../studio/video-label-presets.js"),
             "text/javascript; charset=utf-8",
         ),
         "/video-reverse-keys.js" => (

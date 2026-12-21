@@ -15,6 +15,7 @@ pub(crate) mod episode_render;
 pub(crate) mod expression;
 pub(crate) mod frame_hold;
 pub(crate) mod gaps;
+pub(crate) mod label_presets;
 pub(crate) mod lottie;
 pub(crate) mod mask_stack;
 pub(crate) mod motion_scene;
@@ -62,6 +63,12 @@ pub(super) const VERBS: &[&str] = &[
     "read-aaf",
     "read-timeline",
     "read-clip-labels",
+    "read-label-presets",
+    "preview-label-preset",
+    "edit-label-preset",
+    "export-label-preset",
+    "preview-import-label-preset",
+    "import-label-preset",
     "find-video-gaps",
     "preview-close-gap",
     "close-gap",

@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 
 use crate::{Document, valid_layer_id};
 
+pub mod presets;
+
 const MAX_LABEL_EDIT: usize = 128;
 
 macro_rules! label_colors {
@@ -192,7 +194,7 @@ impl Document {
             .collect::<Vec<_>>();
         Ok(json!({
             "order":"start frame, picture before sound, lane, ID", "ids":ids,"clips":clips,
-            "matched":clips.len(),"palette":palette(),
+            "matched":clips.len(),"palette":self.clip_label_palette(),
         }))
     }
 }
