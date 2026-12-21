@@ -173,9 +173,15 @@ dialog button{background:#ffffff0d}
   #stage{--pad:24px}
 }
 #editor[data-workspace="draw"] .bar .brand{flex:none}
-@container (max-width:1120px){
+@container (max-width:1200px){
   #editor[data-workspace="draw"] .bar .progress span{display:none}
-  #editor[data-workspace="draw"] .export-actions > :is(#draw-shift-open,#draw-scenes-open,#symbols-open){font-size:11px;padding-inline:6px}
+  #editor[data-workspace="draw"] .export-actions > :is(#draw-shift-open,#draw-camera-open,#draw-scenes-open,#symbols-open){font-size:11px;padding-inline:6px}
+}
+#draw-camera-open .i{display:none}
+@container (max-width:360px) or ((min-width:601px) and (max-width:920px)){
+  #draw-camera-open .i{display:block}
+  #draw-camera-open span{display:none}
+  #editor[data-workspace="draw"] .bar .progress{padding-inline:6px}
 }
 @container (max-width:760px){
   #editor[data-workspace="draw"] .bar .brand-suite{display:none}
@@ -6178,3 +6184,26 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 
 .photo-stroke-area-graphic { position: relative; }
 #photo-stroke-corner-rays:not([hidden]) { position: absolute; inset: 1px; width: calc(100% - 2px); height: calc(100% - 2px); pointer-events: none; }
+
+#draw-camera-dialog {
+  box-sizing: border-box;
+  width: min(37rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+}
+#draw-camera-dialog .motion-scene-actions {
+  flex-wrap: wrap;
+}
+#draw-camera-dialog fieldset {
+  min-width: 0;
+}
+#draw-camera-dialog input, #draw-camera-dialog select {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+#draw-camera-preview {
+  width: 100%;
+  max-height: 15rem;
+  object-fit: contain;
+  margin: .6rem 0;
+}

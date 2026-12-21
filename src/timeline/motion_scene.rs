@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::{Document, Layer};
 
 pub(crate) mod stack;
+mod stage_camera;
 pub(crate) mod svg;
 
 #[cfg(test)]
@@ -243,6 +244,8 @@ impl Effects {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct MotionScene {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stage_camera: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     camera: Vec<Key<CameraPose>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -280,6 +283,18 @@ pub(crate) enum MotionEdit {
     SetDepthKey {
         layer: String,
         key: Key<f64>,
+    },
+    AddStageCamera {},
+    SetStageCamera {
+        frame: u32,
+        x: f64,
+        y: f64,
+        zoom: f64,
+        #[serde(default)]
+        interpolation: Ease,
+    },
+    RemoveStageCamera {
+        frame: Option<u32>,
     },
     SetCameraKey {
         key: Key<CameraPose>,
@@ -409,6 +424,7 @@ impl Document {
             ));
         }
         validate_keys(&scene.camera, timeline.frames, "camera")?;
+        scene.validate_stage_camera()?;
         validate_keys(&scene.light, timeline.frames, "ambient light")?;
         let mut mattes = BTreeSet::new();
         for (id, effects) in &scene.layers {
@@ -483,6 +499,8 @@ impl Document {
             self.motion_scene = None;
             return Ok(());
         }
+        let board =
+            matches!(edit, MotionEdit::AddStageCamera {}).then(|| self.artboards()[0].clone());
         let scene = Arc::make_mut(self.motion_scene.get_or_insert_with(Default::default));
         match edit {
             MotionEdit::SetMaskKey { layer, key } => {
@@ -499,7 +517,23 @@ impl Document {
             MotionEdit::SetDepthKey { layer, key } => {
                 put_key(&mut scene.layers.entry(layer).or_default().depth, key)?
             }
-            MotionEdit::SetCameraKey { key } => put_key(&mut scene.camera, key)?,
+            MotionEdit::AddStageCamera {} => {
+                scene.add_stage_camera(board.as_ref().expect("stage board"))?
+            }
+            MotionEdit::SetStageCamera {
+                frame,
+                x,
+                y,
+                zoom,
+                interpolation,
+            } => scene.set_stage_camera(frame, x, y, zoom, interpolation)?,
+            MotionEdit::RemoveStageCamera { frame } => scene.remove_stage_camera(frame)?,
+            MotionEdit::SetCameraKey { key } => {
+                if scene.stage_camera {
+                    return Err("edit the existing whole-stage camera in Draw".into());
+                }
+                put_key(&mut scene.camera, key)?;
+            }
             MotionEdit::SetLightKey { key } => put_key(&mut scene.light, key)?,
             MotionEdit::SetMatte { layer, matte } => {
                 scene.layers.entry(layer).or_default().matte = matte
@@ -515,7 +549,12 @@ impl Document {
                 frame,
             } => {
                 match (channel, layer) {
-                    (Channel::Camera, None) => remove_key(&mut scene.camera, frame)?,
+                    (Channel::Camera, None) => {
+                        if scene.stage_camera {
+                            return Err("remove keys from the whole-stage camera in Draw".into());
+                        }
+                        remove_key(&mut scene.camera, frame)?;
+                    }
                     (Channel::Light, None) => remove_key(&mut scene.light, frame)?,
                     (Channel::Mask | Channel::Depth, Some(layer)) => {
                         let effects = scene

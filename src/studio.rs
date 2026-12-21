@@ -1293,6 +1293,12 @@ pub(super) fn help() -> Value {
         "example":crate::photo::sampled_stamp_example("heal"),
         "cli_describe":"liris photo describe heal"
     });
+    help["draw_scene_camera"] = json!({
+        "read":"GET [PROJECT_PREFIX]/motion?revision=N&frame=N",
+        "png":"GET [PROJECT_PREFIX]/motion.png?revision=N&frame=N",
+        "apply":"POST [PROJECT_PREFIX]/apply",
+        "cli_describe":"liris draw describe set-scene-camera"
+    });
     help["docs_read_aloud"] = json!({
         "endpoint":"GET [PROJECT_PREFIX]/read-aloud-script?revision=N",
         "options":["from","through","rate","include_citations"],
@@ -4706,6 +4712,12 @@ impl Studio {
             .inspect_motion(frame)
             .map_err(render_error)?;
         let mut data = json!({"revision":revision,"motion":motion});
+        if let Some(frame) = frame {
+            data["stage_camera"] = snapshot
+                .document
+                .read_draw_camera(frame)
+                .map_err(render_error)?;
+        }
         if snapshot.document.has_motion_controllers() {
             data["motion_controllers"] = snapshot
                 .document
@@ -9132,6 +9144,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/motion-mask-stack.js" => (
             include_bytes!("../studio/motion-mask-stack.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/draw-scene-camera.js" => (
+            include_bytes!("../studio/draw-scene-camera.js"),
             "text/javascript; charset=utf-8",
         ),
         "/motion-scene.js" => (

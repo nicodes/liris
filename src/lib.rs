@@ -3295,15 +3295,20 @@ impl Document {
             return view.svg_viewport(id, native);
         }
         self.validate()?;
+        let camera = self.draw_camera_viewbox(board);
+        let (viewport, zoom) = camera
+            .as_ref()
+            .map_or((board, 1.0), |(view, scale)| (view, *scale));
         let Artboard {
             x,
             y,
             width,
             height,
             ..
-        } = board;
+        } = viewport;
+        let (output_width, output_height) = (board.width, board.height);
         let mut output = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"{x} {y} {width} {height}\">\n",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{output_width}\" height=\"{output_height}\" viewBox=\"{x} {y} {width} {height}\">\n",
         );
         let visible = self.svg_visible_nodes()?;
         let (raster_grid, native_assets) = match native {
@@ -3311,7 +3316,7 @@ impl Document {
                 Some(png_render::RasterGrid::new(
                     *x,
                     *y,
-                    native.scale,
+                    native.scale * zoom,
                     native.width,
                     native.height,
                 )),
@@ -3325,7 +3330,7 @@ impl Document {
             patterns: self.write_pattern_defs(&mut output, &visible)?,
             effects: self.write_effect_defs(&mut output, &visible)?,
         };
-        self.write_svg_layers(&mut output, &paints, &visible, raster_grid, board)?;
+        self.write_svg_layers(&mut output, &paints, &visible, raster_grid, viewport)?;
         output.push_str("</svg>\n");
         Ok(output)
     }

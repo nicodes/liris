@@ -295,3 +295,49 @@ fn shape_masks_reject_duplicate_ids_and_orphaned_targets() {
     assert!(doc.edit(&[stack("orphan", json!([shape]))]).is_err());
     assert_eq!(doc.inspect(), before);
 }
+
+#[test]
+fn whole_stage_camera_frames_animated_picture_without_editing_layer_keys() {
+    let mut doc = make_scene();
+    doc.edit(&[
+        rect("boat", 50, 28, 10, 12, "#ce7140"),
+        json!({"op":"set_key","id":"boat","frame":0,"x":50}),
+        json!({"op":"set_key","id":"boat","frame":12,"x":70}),
+    ])
+    .unwrap();
+    let original = pixels(&doc, 12);
+    assert_eq!(bounds(&original), [70, 28, 80, 40]);
+    doc.edit(&[edit(json!({"kind":"add_stage_camera"}))])
+        .unwrap();
+    assert_eq!(original, pixels(&doc, 12));
+    doc.edit(&[edit(
+        json!({"kind":"set_stage_camera","frame":12,"x":80,"y":40,"zoom":200}),
+    )])
+    .unwrap();
+    let inspection = doc.read_draw_camera(6).unwrap();
+    assert_eq!(
+        inspection["camera"],
+        json!({"x":70.0,"y":40.0,"zoom_percent":150.0})
+    );
+    assert_eq!(inspection["bounds"]["x"], 30.0);
+    assert_eq!(bounds(&pixels(&doc, 6)), [45, 22, 60, 40]);
+    assert_eq!(bounds(&pixels(&doc, 12)), [40, 16, 60, 40]);
+    assert_eq!(pixel(&pixels(&doc, 12), 48, 22), [206, 113, 64, 255]);
+
+    let saved = doc.read_draw_camera(12).unwrap();
+    assert!(doc.edit(&[edit(json!({"kind":"set_camera_key","key":{"frame":0,"value":{"x":60,"y":40,"zoom":80,"distance":80}}}))]).is_err());
+    assert!(
+        doc.edit(&[edit(
+            json!({"kind":"set_depth_key","layer":"boat","key":{"frame":0,"value":0}})
+        )])
+        .is_err()
+    );
+    assert_eq!(doc.read_draw_camera(12).unwrap(), saved);
+    doc.edit(&[
+        edit(json!({"kind":"remove_stage_camera","frame":12})),
+        edit(json!({"kind":"remove_stage_camera","frame":0})),
+    ])
+    .unwrap();
+    assert_eq!(pixels(&doc, 12), original);
+    assert_eq!(doc.inspect_motion(Some(12)).unwrap()["scene"], Value::Null);
+}

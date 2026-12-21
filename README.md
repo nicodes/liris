@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2c0101c94b074ba89e0e2457a80d1d3fe447fe6792e36970d56c25acc23ca7ba -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fc914c6d4aa1f6446f7792d3e90c49757fac8717a94983546a914590e621c1a8 -->
 
 # Liris
 
@@ -7212,6 +7212,19 @@ liris docs read-aloud-script notes.json --if-revision 4 --include-citations
 ```
 
 The CLI returns JSON without playing audio. Paragraph range endpoints are inclusive stable IDs. Generated citations and the bibliography are optional. Literal body text remains readable. The script omits review drafts, PDF text, report tables, notes and generated page features. Studio does not select remote voices or start speech automatically.
+
+### Frame a Draw animation with a scene camera
+
+Open **Draw → Scene camera** on a project with a timeline. Add a camera at rest, review a global frame and save an absolute camera center and zoom percentage. Choose Linear for a smooth move or Hold for a cut at the following key. The camera preview uses the native frame renderer and shows its bounds in stage pixels. Remove one key or the entire camera with Undo.
+
+```text
+liris draw add-scene-camera story.json --if-revision 3
+liris draw set-scene-camera story.json --frame 12 --x 80 --y 40 --zoom 200 --if-revision 4
+liris draw read-scene-camera story.json --frame 6 --if-revision 5
+liris draw render story.json framed.png --frame 6 --if-revision 5
+```
+
+The camera follows the global timeline as scenes and layer keys are edited. Time-sampled stills and animated exports include framing. The ordinary artwork canvas and untimed exports retain the full stage. Whole-stage framing supports one artboard and 5% to 2000% zoom. It supports pan and zoom.
 
 ### Build a live alphabetical report index
 

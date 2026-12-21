@@ -85,7 +85,7 @@ async page => {
   }
   const origin = new URL(page.url()).origin
   // Keep the project menu usable at both edges of the single-row header.
-  for (const width of [601, 641, 856]) {
+  for (const width of [601, 641, 761, 856, 921, 1121, 1201]) {
     await page.setViewportSize({width, height: 840})
     await page.goto(origin + '/#workspace=draw')
     await page.locator('#editor[data-workspace="draw"] .progress').waitFor()
@@ -106,6 +106,23 @@ async page => {
     await page.locator('#command-finder').waitFor()
     await key('Escape')
     await page.locator('#command-finder').waitFor({state: 'hidden'})
+  }
+  // Animated projects add a camera control next to the export settings.
+  for (const width of [320, 360, 361, 601, 920, 921]) {
+    await page.setViewportSize({width, height: 840})
+    const camera = page.getByRole('button', {name: 'Scene camera', exact: true})
+    const settings = page.locator('#png-settings')
+    for (const control of [camera, settings]) {
+      const box = await control.boundingBox()
+      check(box && box.width >= 24 && box.x >= 0 && box.x + box.width <= width, width + ' Draw camera and export controls')
+    }
+    check(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth), width + ' Draw header fits')
+    await settings.focus()
+    await enter()
+    await page.locator('#png-export:popover-open').waitFor()
+    check(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth && !scrollX), width + ' export settings fit')
+    await key('Escape')
+    await page.locator('#png-export:popover-open').waitFor({state: 'hidden'})
   }
   const results = []
   for (const width of [1240, 320]) {

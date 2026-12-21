@@ -614,4 +614,8 @@
 <symbol viewBox="0 0 24 24" id="art-text">
   <path d="M4 7V4h16v3M12 4v16M8 20h8"/>
 </symbol>
+<symbol viewBox="0 0 24 24" id="scene-camera">
+  <path d="M4 6h3l2-3h6l2 3h3a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/>
+  <circle cx="12" cy="13" r="4"/>
+</symbol>
 </svg>

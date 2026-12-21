@@ -654,6 +654,7 @@ function mount() {
         </form>
       </section>
       <button type="button" id="draw-shift-open" aria-haspopup="dialog" hidden>Shift keys</button>
+      <button type="button" id="draw-camera-open" aria-label="Scene camera" title="Scene camera" aria-haspopup="dialog" hidden>${icon('scene-camera')}<span>Scene camera</span></button>
       <button type="button" id="draw-scenes-open" aria-haspopup="dialog" hidden>Scenes</button>
       <button type="button" id="symbols-open" aria-haspopup="dialog" hidden>Symbols</button>
       <a class="cta" aria-label="Export SVG" title="Download SVG" data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Export SVG</a>
@@ -850,7 +851,7 @@ function mount() {
     ${StencilEditor.markup()}
     <aside id="inspector" aria-label="Inspector" tabindex="-1"></aside>
   </div>
-  ${videoTransport()}${drawScenesMarkup()}${drawShiftKeysMarkup()}${symbolLibraryMarkup()}${DrawSymbolDetach.markup()}${videoCompositionDialog()}${layoutSuggestionDialog()}
+  ${videoTransport()}${drawScenesMarkup()}${DrawSceneCamera.markup()}${drawShiftKeysMarkup()}${symbolLibraryMarkup()}${DrawSymbolDetach.markup()}${videoCompositionDialog()}${layoutSuggestionDialog()}
   <footer class="foot"><div class="cluster">${icon('hard-drive')}<span id="rev"></span></div>${separator}
     <span class="cluster location">${icon('layers')}<span id="count"></span></span>
     <label id="board-switcher" class="cluster" hidden>${icon('frame')}<select aria-label="Active artboard" id="active-board"></select></label>
@@ -1530,6 +1531,7 @@ function mount() {
   setupVideoCaptions()
   MulticamStudio.bind()
   MotionStudio.bind()
+  DrawSceneCamera.bind()
   ExpressionStudio.bind()
   setupSymbolStudio()
   DrawSymbolDetach.setup({
@@ -35895,6 +35897,7 @@ function panels() {
   VideoRecordings.sync()
   EpisodeStudio.sync()
   MotionStudio.sync()
+  DrawSceneCamera.sync()
   MotionMaskStack.sync()
   ExpressionStudio.sync()
   symbolStudio?.sync()

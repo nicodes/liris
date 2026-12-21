@@ -13,6 +13,7 @@ mod compound_cli;
 mod discovery_cli;
 mod docs_cli;
 mod draw_animation_import_cli;
+mod draw_camera_cli;
 mod draw_color_edits_cli;
 mod draw_detach_cli;
 mod draw_grid_cli;
@@ -497,6 +498,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| vector_pdf_cli::describe(verb))
             .or_else(|| draw_animation_import_cli::describe(verb))
             .or_else(|| draw_scenes_cli::describe(verb))
+            .or_else(|| draw_camera_cli::describe(verb))
             .or_else(|| draw_shift_keys_cli::describe(verb))
     {
         return Ok(description);
@@ -4659,6 +4661,7 @@ fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
                 .chain(vector_pdf_cli::VERBS.iter().copied())
                 .chain(draw_animation_import_cli::VERBS.iter().copied())
                 .chain(draw_scenes_cli::VERBS.iter().copied())
+                .chain(draw_camera_cli::VERBS.iter().copied())
                 .chain(draw_shift_keys_cli::VERBS.iter().copied())
                 .chain(draw_similar_cli::VERBS.iter().copied())
                 .chain(draw_color_edits_cli::VERBS.iter().copied())
@@ -6061,6 +6064,7 @@ fn run() -> Result<Option<Value>> {
                         .chain(vector_pdf_cli::VERBS.iter().copied())
                         .chain(draw_animation_import_cli::VERBS.iter().copied())
                         .chain(draw_scenes_cli::VERBS.iter().copied())
+                        .chain(draw_camera_cli::VERBS.iter().copied())
                         .chain(draw_shift_keys_cli::VERBS.iter().copied())
                         .chain(draw_similar_cli::VERBS.iter().copied())
                         .chain(draw_color_edits_cli::VERBS.iter().copied())
@@ -6160,6 +6164,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Draw && draw_shift_keys_cli::VERBS.contains(&input[0].as_str()) {
         return draw_shift_keys_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Draw && draw_camera_cli::VERBS.contains(&input[0].as_str()) {
+        return draw_camera_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Draw && draw_scenes_cli::VERBS.contains(&input[0].as_str()) {
         return draw_scenes_cli::run(&input[0], &input[1..]);
