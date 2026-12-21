@@ -273,6 +273,22 @@ impl SmartPool {
         self.0.len()
     }
 
+    /// Revision copies exclude all unrelated project history, including inside
+    /// retained Smart Objects. Exact canonical bytes preserve source digests and
+    /// linked instances. An older accepted record may contain private history or
+    /// unrelated asset records, so decline instead of silently copying it.
+    pub(crate) fn require_standalone_revision_sources(&self) -> Result<(), String> {
+        const REFUSAL: &str = "This saved revision contains a Smart Object whose embedded project is not a standalone snapshot. Open its contents and re-embed a clean copy before copying this revision.";
+        for source in self.0.values() {
+            let canonical =
+                project::write_embedded_photo(&source.document).map_err(|_| REFUSAL.to_owned())?;
+            if canonical.as_slice() != source.bytes.as_slice() {
+                return Err(REFUSAL.into());
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn contains_local_sync_data(&self) -> bool {
         #[derive(Deserialize)]
         struct LocalState {
@@ -771,5 +787,106 @@ impl Document {
             return Err("this editable export cannot preserve Smart Objects; rasterize them explicitly or render PNG/JPEG".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod revision_copy_tests {
+    use std::fs;
+
+    use crate::{
+        EditBatch, ProjectEdit, ProjectFile, RevisionLayer, project::tests::TestDirectory,
+    };
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn copied_revision_refuses_nested_history_without_touching_clean_smart_sources() {
+        let lab = TestDirectory::new();
+        let nested_path = lab.0.join("nested.json");
+        let nested = ProjectFile::new(&nested_path);
+        let mut child = Document::new(8, 8).unwrap();
+        child
+            .edit(&[
+                json!({"op":"create","id":"shape","kind":"rectangle","x":1,"y":1,
+            "width":3,"height":3,"fill":"#245365"}),
+            ])
+            .unwrap();
+        nested.create(child).unwrap();
+        let moved =
+            EditBatch::try_from(vec![json!({"op":"move","id":"shape","x":2,"y":1})]).unwrap();
+        nested.update(Some(0), ProjectEdit::Batch(moved)).unwrap();
+        nested
+            .update(
+                Some(1),
+                ProjectEdit::CommentRevision(
+                    RevisionLayer {
+                        from: 0,
+                        to: 1,
+                        layer: "shape".into(),
+                    },
+                    "Private embedded revision comment".into(),
+                ),
+            )
+            .unwrap();
+        let nested_bytes = fs::read(&nested_path).unwrap();
+        let embedded: serde_json::Value = serde_json::from_slice(&nested_bytes).unwrap();
+        assert!(
+            !embedded["review"]["comments"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!embedded["past"].as_array().unwrap().is_empty());
+
+        let clean = nested.read().unwrap().document;
+        let mut parent = Document::new(18, 8).unwrap();
+        let canonical = PreparedSmart::prepare(clean.clone(), SmartStackMode::None).unwrap();
+        let embedded_clean = canonical.source.bytes.clone();
+        parent
+            .place_smart_object(canonical, "clean".into(), 0.0, 0.0)
+            .unwrap();
+        let mut legacy = PreparedSmart::prepare(clean, SmartStackMode::None).unwrap();
+        legacy.id = source_id(&nested_bytes, &legacy.source.preview, None);
+        legacy.source.bytes = Arc::new(nested_bytes.clone());
+        parent
+            .place_smart_object(legacy, "legacy".into(), 9.0, 0.0)
+            .unwrap();
+
+        let path = lab.0.join("parent.json");
+        let source = ProjectFile::new(&path);
+        source.create(parent).unwrap();
+        let opened = source.read().unwrap();
+        assert_eq!(
+            opened.document.smart_object_project("legacy").unwrap(),
+            nested_bytes
+        );
+        let batch = EditBatch::try_from(vec![json!({"op":"delete","id":"legacy"})]).unwrap();
+        let safe = source.update(Some(0), ProjectEdit::Batch(batch)).unwrap();
+        let original = fs::read(&path).unwrap();
+        let output = lab.0.join("copy.json");
+        let refusal = source
+            .write_revision_copy(0, 1, &output)
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains("not a standalone snapshot"), "{refusal}");
+        assert!(!output.exists());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&nested_path).unwrap(), nested_bytes);
+
+        source.write_revision_copy(1, 1, &output).unwrap();
+        let reopened = ProjectFile::new(&output).read().unwrap();
+        assert_eq!(reopened.revision, 0);
+        assert_eq!(
+            reopened.document.smart_object_project("clean").unwrap(),
+            embedded_clean.as_slice()
+        );
+        assert_eq!(
+            reopened.document.render_png(None, 1, None).unwrap(),
+            safe.document.render_png(None, 1, None).unwrap()
+        );
+        assert!(reopened.document.smart_object_project("legacy").is_err());
+        assert_eq!(fs::read(path).unwrap(), original);
     }
 }

@@ -1,4 +1,4 @@
-/* global $, request, reloadState, projectPrefix, focusControl, doc, busy, importing, drag, jsonReply */
+/* global $, request, reloadState, projectPrefix, focusControl, doc, busy, importing, drag, jsonReply, saveDownload */
 const RevisionReviewStudio = (() => {
   const element = name => $('#revision-'+name)
   let active
@@ -30,6 +30,16 @@ const RevisionReviewStudio = (() => {
           <ul id="revision-jump-changes"></ul>
           <button id="revision-jump-apply" type="button">Jump to revision</button>
         </div>
+      </section>
+      <section id="revision-copy" aria-labelledby="revision-copy-heading">
+        <h3 id="revision-copy-heading">Copy a saved revision</h3>
+        <p>Download an editable project at revision zero. It includes the selected revision’s hidden layers. History, review notes and sync settings stay with the original.</p>
+        <div class="revision-controls">
+          <label>Revision to copy<select id="revision-copy-target"></select></label>
+          <button id="revision-copy-preview" type="button">Preview artwork</button>
+          <button id="revision-copy-download" type="button">Download editable copy</button>
+        </div>
+        <figure><img id="revision-copy-image" alt="Artwork in the saved revision" hidden></figure>
       </section>
       <section id="revision-result" hidden>
         <div class="revision-pair">
@@ -90,6 +100,12 @@ const RevisionReviewStudio = (() => {
     element('jump-preview').disabled = pending || stale() || !jumpTarget.value
     element('jump-apply').disabled = pending || stale() || !active.jump || busy || importing || drag
     if (stale() && active.jump) clearJump(active)
+    const copy = element('copy-target')
+    copy.disabled = pending || active.prefix !== projectPrefix || !active.history.length
+    for (const name of ['copy-preview','copy-download']) {
+      element(name).disabled = copy.disabled || stale() || !copy.value
+    }
+    if (stale() && active.copyUrl) clearCopy(active)
     element('refresh').disabled = active.writing
     element('close').disabled = active.writing
     for (const name of ['from','to','layer']) element(name).disabled = pending || active.history.length < 2
@@ -100,6 +116,55 @@ const RevisionReviewStudio = (() => {
       active.result.layers.find(layer=>layer.id===selected.layer)?.revertible ? '' :
       'This change is unavailable for selective revert.'
     if (stale() && !pending) element('status').textContent = 'The project changed. Refresh history to review the saved revisions.'
+  }
+
+  function clearCopy(session) {
+    if (session.copyUrl) URL.revokeObjectURL(session.copyUrl)
+    session.copyUrl = null
+    element('copy-image').hidden = true
+    element('copy-image').removeAttribute('src')
+  }
+
+  async function copyRevision(download) {
+    const session = active
+    const control = element(download ? 'copy-download' : 'copy-preview')
+    if (!session || control.disabled || projectPrefix !== session.prefix) return
+    const saved = element('copy-target').value
+    const controller = startRead(session)
+    if (!download) clearCopy(session)
+    element('status').textContent = download ? 'Preparing the editable copy…' : 'Rendering saved artwork…'
+    try {
+      const query = new URLSearchParams({revision:session.revision,saved})
+      const endpoint = download ? 'revision-copy.json' : 'revision-preview.png'
+      const response = await fetch(`${session.prefix}/${endpoint}?${query}`,{signal:controller.signal})
+      if (response.status === 409 && active === session) {
+        await refresh()
+        if (active === session) element('status').textContent = 'The project changed. Review the revision before copying again.'
+        return
+      }
+      if (!response.ok) await jsonReply(response)
+      const blob = await response.blob()
+      if (active !== session || controller.signal.aborted || projectPrefix !== session.prefix || stale()) return
+      if (blob.type.split(';')[0] !== (download ? 'application/json' : 'image/png')) throw Error('Studio returned an unexpected file format.')
+      if (download) {
+        saveDownload(blob,`revision-${saved}-copy.json`)
+      } else {
+        session.copyUrl = URL.createObjectURL(blob)
+        element('copy-image').src = session.copyUrl
+        element('copy-image').hidden = false
+      }
+      element('status').textContent = download ? `Editable copy of revision ${saved} downloaded.` : `Artwork at revision ${saved}.`
+    } catch (error) {
+      if (active === session && !controller.signal.aborted) {
+        element('status').textContent = ''
+        element('error').textContent = error.message
+      }
+    } finally {
+      if (active === session && controller === session.controller) {
+        session.reading = false
+        sync()
+      }
+    }
   }
 
   function clearJump(session) {
@@ -285,6 +350,8 @@ const RevisionReviewStudio = (() => {
     if (!session || session.writing || session.prefix!==projectPrefix) return
     const previous = [element('from').value,element('to').value,element('layer').value]
     const previousJump = element('jump-target').value
+    const previousCopy = element('copy-target').value
+    clearCopy(session)
     clearJump(session)
     const controller = startRead(session)
     element('status').textContent = 'Loading history…'
@@ -295,6 +362,9 @@ const RevisionReviewStudio = (() => {
       session.revision = doc.revision
       const result = await request(`${projectPrefix}/revision-history?revision=${session.revision}`,{signal:controller.signal})
       if (active!==session || controller.signal.aborted || session.prefix!==projectPrefix) return
+      if (result.entries.some(entry=>!Number.isSafeInteger(entry.id))) {
+        throw Error('These saved revision numbers require the CLI.')
+      }
       session.history = result.entries
       session.result = null
       element('result').hidden = true
@@ -302,6 +372,10 @@ const RevisionReviewStudio = (() => {
       const entries = result.entries
       for (const name of ['from','to']) element(name).replaceChildren(...entries.map(entry=>
         option(entry.id,`Revision ${entry.id}${entry.location==='current' ? ' · Current' : entry.location==='redo' ? ' · Redo' : ''}`)))
+      const copies = element('copy-target')
+      copies.replaceChildren(...entries.map(entry=>option(entry.id,
+        `Revision ${entry.id} · ${entry.location==='current'?'Current':entry.location==='redo'?'Redo':'Undo'}`)))
+      copies.value = entries.some(entry=>String(entry.id)===previousCopy) ? previousCopy : String(result.current)
       const choices = entries.filter(entry=>entry.location!=='current')
       element('jump-target').replaceChildren(...choices.map(entry=>
         option(entry.id,`Revision ${entry.id} · ${entry.location==='redo'?'Redo':'Undo'}`)))
@@ -365,6 +439,14 @@ const RevisionReviewStudio = (() => {
     element('close').addEventListener('click',()=>dialog.close())
     element('compare').addEventListener('click',()=>compare())
     element('jump-preview').addEventListener('click',previewJump)
+    element('copy-target').addEventListener('change',()=>{
+      clearCopy(active)
+      element('status').textContent = ''
+      element('error').textContent = ''
+      sync()
+    })
+    element('copy-preview').addEventListener('click',()=>copyRevision(false))
+    element('copy-download').addEventListener('click',()=>copyRevision(true))
     element('jump-apply').addEventListener('click',applyJump)
     element('jump-target').addEventListener('change',()=>{clearJump(active);sync()})
     element('refresh').addEventListener('click',()=>refresh())
@@ -386,6 +468,7 @@ const RevisionReviewStudio = (() => {
       if (!active) return
       active.controller?.abort()
       clearPreviews(active)
+      clearCopy(active)
       active = null
       focusControl($('.project-name'))
     })
@@ -397,7 +480,7 @@ const RevisionReviewStudio = (() => {
     if (menu.matches(':popover-open')) menu.hidePopover()
     active = {prefix:projectPrefix,revision:doc.revision,history:[],urls:[],drafts:new Map()}
     clearJump(active)
-    for (const name of ['from','to']) element(name).replaceChildren()
+    for (const name of ['from','to','copy-target']) element(name).replaceChildren()
     element('result').hidden = true
     element('review').showModal()
     focusControl(element('title'))

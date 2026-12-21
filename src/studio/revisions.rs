@@ -2,7 +2,7 @@ use liris::{ProjectVersionEdit, RevisionLayer};
 
 use super::{
     ApiError, ApiResult, Bytes, PNG, ProjectEdit, ProjectFile, Reply, SlottedBody, StatusCode,
-    Studio, decode, json, json_reply, response, revision_query_fields,
+    Studio, attachment, decode, json, json_reply, response, revision_query_fields,
 };
 
 pub(super) fn matches(endpoint: &str) -> bool {
@@ -11,6 +11,7 @@ pub(super) fn matches(endpoint: &str) -> bool {
         "revision-history"
             | "revision-diff"
             | "revision-preview.png"
+            | "revision-copy.json"
             | "project-versions"
             | "preview-revision-jump"
     )
@@ -71,6 +72,22 @@ pub(super) fn get(
                 file.compare_revisions(from, to, Some(revision))
                     .map_err(ApiError::edit)?
             )
+        }
+        "revision-copy.json" => {
+            let saved = take("saved")?;
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unexpected revision copy options"));
+            }
+            let slot = studio
+                .png_exports
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| ApiError::unavailable("Studio is preparing a download. Try again."))?;
+            let bytes = file
+                .copy_revision(saved, revision)
+                .map_err(ApiError::edit)?;
+            let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+            return attachment(super::JSON, body, &format!("revision-{saved}-copy.json"));
         }
         "revision-preview.png" => {
             let saved = take("saved")?;

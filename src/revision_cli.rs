@@ -9,6 +9,7 @@ pub(crate) const VERBS: &[&str] = &[
     "preview-revision-jump",
     "jump-revision",
     "render-revision",
+    "copy-revision",
     "comment-revision",
     "revert-revision-layer",
 ];
@@ -35,6 +36,10 @@ pub(crate) fn describe(namespace: &str, verb: &str) -> Option<Value> {
             " SAVED",
             "Writes the first artwork board as PNG to stdout using the native renderer.",
         ),
+        "copy-revision" => (
+            " SAVED OUTPUT",
+            "Copies a retained Undo, current or Redo document into a new editable revision-zero project. Use a new .json path or - for stdout. Local review, handoff, sync and history metadata and assets used only by other revisions are excluded. Layers, including hidden layers and their assets, are retained in the copy. An embedded Smart Object must already be a canonical standalone snapshot. Original referenced media bytes can contain their own metadata.",
+        ),
         "comment-revision" => (
             " FROM TO LAYER TEXT",
             "Stores a local comment of up to 512 characters on a changed layer. The note remains available while both revisions are retained.",
@@ -47,7 +52,7 @@ pub(crate) fn describe(namespace: &str, verb: &str) -> Option<Value> {
     };
     let writes = matches!(
         verb,
-        "comment-revision" | "revert-revision-layer" | "jump-revision"
+        "comment-revision" | "revert-revision-layer" | "jump-revision" | "copy-revision"
     );
     let args = std::iter::once(argument("file", "project-file", true))
         .chain(positions.split_whitespace().map(|word| {
@@ -56,6 +61,7 @@ pub(crate) fn describe(namespace: &str, verb: &str) -> Option<Value> {
                 match word {
                     "LAYER" => "layer-id",
                     "TEXT" => "text",
+                    "OUTPUT" => "new-project-file-or-stdout",
                     _ => "saved-revision-id",
                 },
                 true,
@@ -67,6 +73,7 @@ pub(crate) fn describe(namespace: &str, verb: &str) -> Option<Value> {
         "compare-revisions" => " 1 2",
         "preview-revision-jump" | "jump-revision" => " 1 --if-revision 2",
         "render-revision" => " 1 > before.png",
+        "copy-revision" => " 1 edit-copy.json --if-revision 2",
         "comment-revision" => " 1 2 emblem 'Review the fill' --if-revision 2",
         _ => " 1 2 emblem --if-revision 2",
     };
@@ -123,6 +130,20 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, input: &[String]) -> Result
                 .render_revision(revision(id)?, expected)
                 .map_err(|error| error.to_string())?;
             return crate::write_binary_stdout(&data);
+        }
+        ("copy-revision", [id, output]) => {
+            let expected = expected.ok_or("copy-revision requires --if-revision")?;
+            let saved = revision(id)?;
+            if output == "-" {
+                let data = project
+                    .copy_revision(saved, expected)
+                    .map_err(|error| error.to_string())?;
+                return crate::write_binary_stdout(&data);
+            }
+            let bytes = project
+                .write_revision_copy(saved, expected, std::path::Path::new(output))
+                .map_err(|error| error.to_string())?;
+            json!({"source_revision":expected,"saved":saved,"revision":0,"bytes":bytes})
         }
         ("comment-revision", [from, to, layer, _])
         | ("revert-revision-layer", [from, to, layer]) => {

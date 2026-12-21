@@ -2340,6 +2340,10 @@ pub(crate) fn write_publication_package_project(
     document: Document,
     limit: usize,
 ) -> Result<Vec<u8>, ProjectError> {
+    encode_standalone_project(document, limit)
+}
+
+fn encode_standalone_project(document: Document, limit: usize) -> Result<Vec<u8>, ProjectError> {
     StoredProject {
         review: None,
         handoff: None,
@@ -5657,6 +5661,164 @@ pub(crate) mod tests {
                 .unwrap()
                 .len(),
             5
+        );
+    }
+
+    #[test]
+    fn retained_revision_copy_reopens_without_other_snapshots_or_pooled_artwork() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("source.json");
+        let file = ProjectFile::new(&path);
+        let a = raster_png();
+        let b = crate::png_render::encode_png(1, 1, vec![32, 200, 16, 255]).unwrap();
+        file.create(Document::new(12, 8).unwrap()).unwrap();
+        file.update(
+            Some(0),
+            ProjectEdit::place_png(&a, "kept", 1.0, 2.0).unwrap(),
+        )
+        .unwrap();
+        let expected = file
+            .read()
+            .unwrap()
+            .document
+            .render_png(None, 1, None)
+            .unwrap();
+        file.update(
+            Some(1),
+            batch(vec![json!({"op":"move","id":"kept","x":4,"y":2})]),
+        )
+        .unwrap();
+        let tip = file
+            .update(
+                Some(2),
+                ProjectEdit::place_png(&b, "later", 2.0, 4.0).unwrap(),
+            )
+            .unwrap();
+        let later_asset = tip.document.inspect()["layers"][1]["raster"]["asset"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        file.update(
+            Some(3),
+            ProjectEdit::NamedVersion(ProjectVersionEdit::Create {
+                id: "later-version".into(),
+                name: "Private later state".into(),
+            }),
+        )
+        .unwrap();
+        file.update(
+            Some(4),
+            ProjectEdit::CommentRevision(
+                RevisionLayer {
+                    from: 1,
+                    to: 2,
+                    layer: "kept".into(),
+                },
+                "Private review note".into(),
+            ),
+        )
+        .unwrap();
+        file.update(Some(5), ProjectEdit::Undo).unwrap();
+
+        let guard = file
+            .edit_handoff(6, Some("Private handoff".into()))
+            .unwrap()
+            .revision;
+        let original = fs::read(&path).unwrap();
+        let output = workspace.0.join("copy.json");
+        let copy = file.copy_revision(1, guard).unwrap();
+        assert_eq!(
+            file.write_revision_copy(1, guard, &output).unwrap(),
+            copy.len()
+        );
+        assert_eq!(fs::read(&output).unwrap(), copy);
+        let record: Value = serde_json::from_slice(&copy).unwrap();
+        assert_eq!(record["revision"], 0);
+        assert_eq!(record["assets"].as_array().unwrap().len(), 1);
+        for field in ["review", "sync", "handoff", "versions"] {
+            assert!(record.get(field).is_none(), "{field} in standalone copy");
+        }
+        assert_eq!(record["past"], json!([]));
+        assert_eq!(record["future"], json!([]));
+        let copied = ProjectFile::new(&output);
+        let document = copied.read().unwrap().document;
+        assert_eq!(document.layers[0].id, "kept");
+        assert_eq!(document.layers[0].x, 1.0);
+        assert!(document.asset_png(&later_asset).is_none());
+        assert_eq!(document.render_png(None, 1, None).unwrap(), expected);
+        assert!(matches!(
+            copied.update(Some(0), ProjectEdit::Undo),
+            Err(ProjectError::NothingToUndo)
+        ));
+        assert!(matches!(
+            copied.update(Some(0), ProjectEdit::Redo),
+            Err(ProjectError::NothingToRedo)
+        ));
+        copied
+            .update(
+                Some(0),
+                batch(vec![json!({"op":"move","id":"kept","x":5,"y":2})]),
+            )
+            .unwrap();
+        let edited = fs::read(&output).unwrap();
+        assert!(matches!(
+            file.write_revision_copy(1, guard, &output),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+        assert_eq!(fs::read(&output).unwrap(), edited);
+        assert!(matches!(
+            file.copy_revision(1, 5),
+            Err(ProjectError::Conflict {
+                current_revision: 7
+            })
+        ));
+        let current = file.copy_revision(2, guard).unwrap();
+        assert_eq!(
+            read_project_document(&current)
+                .unwrap()
+                .render_png(None, 1, None)
+                .unwrap(),
+            file.read()
+                .unwrap()
+                .document
+                .render_png(None, 1, None)
+                .unwrap()
+        );
+        let redo = file.copy_revision(3, guard).unwrap();
+        assert_eq!(
+            read_project_document(&redo)
+                .unwrap()
+                .render_png(None, 1, None)
+                .unwrap(),
+            tip.document.render_png(None, 1, None).unwrap()
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        file.update(
+            Some(guard),
+            batch(vec![json!({"op":"move","id":"kept","x":6,"y":2})]),
+        )
+        .unwrap();
+        assert_eq!(file.named_versions(None).unwrap().versions.len(), 1);
+        assert!(
+            file.copy_revision(3, guard + 1)
+                .unwrap_err()
+                .to_string()
+                .contains("unavailable")
+        );
+        file.update(
+            Some(guard + 1),
+            ProjectEdit::NamedVersion(ProjectVersionEdit::Delete {
+                id: "later-version".into(),
+                confirm: true,
+            }),
+        )
+        .unwrap();
+        assert!(
+            file.copy_revision(3, guard + 2)
+                .unwrap_err()
+                .to_string()
+                .contains("unavailable")
         );
     }
 

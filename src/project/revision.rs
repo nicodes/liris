@@ -349,6 +349,17 @@ impl StoredProject {
         entries
     }
 
+    fn retained_document(&self, id: u64) -> Result<&Document, ProjectError> {
+        self.entries(true)
+            .into_iter()
+            .find_map(|(saved, _, document)| (saved == id).then_some(document))
+            .ok_or_else(|| {
+                invalid(format!(
+                    "saved revision {id} is unavailable in retained history"
+                ))
+            })
+    }
+
     fn pair(
         &self,
         from: u64,
@@ -593,19 +604,46 @@ impl ProjectFile {
         })
     }
 
+    /// Encodes a retained document as a new editable project at revision zero.
+    pub fn copy_revision(&self, saved: u64, expected: u64) -> Result<Vec<u8>, ProjectError> {
+        let project = self.load()?;
+        project.guarded(Some(expected))?;
+        // Loading a project gives each snapshot only the assets it references.
+        let document = project.retained_document(saved)?;
+        document
+            .smart_assets
+            .require_standalone_revision_sources()
+            .map_err(invalid)?;
+        super::encode_standalone_project(document.clone(), super::MAX_FILE_BYTES as usize)
+    }
+
+    /// Writes a retained document copy to a new .json file without changing the source.
+    pub fn write_revision_copy(
+        &self,
+        saved: u64,
+        expected: u64,
+        output: &std::path::Path,
+    ) -> Result<usize, ProjectError> {
+        if !output
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("json"))
+        {
+            return Err(invalid(
+                "Revision copy output requires a new .json file or stdout",
+            ));
+        }
+        ProjectFile::new(output).check_new_destination()?;
+        let bytes = self.copy_revision(saved, expected)?;
+        super::store(output, &bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Renders saved artwork on its first artboard with the normal PNG renderer.
     pub fn render_revision(&self, id: u64, expected: Option<u64>) -> Result<Vec<u8>, ProjectError> {
         let project = self.load()?;
         project.guarded(expected)?;
-        let document = project
-            .entries(true)
-            .into_iter()
-            .find_map(|(revision, _, doc)| (revision == id).then_some(doc))
-            .ok_or_else(|| {
-                invalid(format!(
-                    "saved revision {id} is unavailable in retained history"
-                ))
-            })?;
+        let document = project.retained_document(id)?;
         if document.layers.is_empty()
             && (document.docs.is_some() || document.sculpt.is_some() || document.audio.is_some())
         {

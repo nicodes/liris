@@ -84,6 +84,7 @@ const STUDIO_LINKS: &[StudioLink] = &[
             "compare-revisions",
             "preview-revision-jump",
             "jump-revision",
+            "copy-revision",
         ],
         "revision-history",
         "Revision history",

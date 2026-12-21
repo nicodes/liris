@@ -1114,6 +1114,7 @@ pub(super) fn help() -> Value {
     });
     help["revision_review"] = json!({
         "history":"GET [PROJECT_PREFIX]/revision-history?revision=N",
+        "copy":"GET [PROJECT_PREFIX]/revision-copy.json?revision=N&saved=ID downloads a standalone editable project",
         "compare":"GET [PROJECT_PREFIX]/revision-diff?revision=N&from=ID&to=ID",
         "preview":"GET [PROJECT_PREFIX]/revision-preview.png?revision=N&saved=ID",
         "comment":"POST [PROJECT_PREFIX]/revision-comment",

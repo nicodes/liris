@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a363627c153d4cc99f23230dfdc5b77875557685057a1f7dfd73ca913cac814b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: db38dea46b18a20b36b5a9f08baed941b82d0ef037e1f258115143848e051d20 -->
 
 # Liris
 
@@ -7808,3 +7808,15 @@ liris canvas place-native-cached-artwork book.json imported-graphic-1 brochure.i
 ```
 
 A supported cache uses 8-bit grayscale, RGB or straight RGBA TIFF strips, uncompressed or LZW, in default color and sample order. TIFF placement requires a verified rectangular viewport and a matching frame fully inside the page. A frame that extends below the page can still have an extractable preview. It saves pixels as PNG without the TIFF metadata. Reduced caches can need one row of proxy rounding. The original links stay unopened and complex image clipping remains unsupported.
+
+### Copy a retained revision to an editable project
+
+In **Projects → Revision history**, choose an identified Undo, current or Redo entry under **Copy a saved revision**. Preview its artwork where available, then download an editable project at revision zero. The source file and its history cursor stay as they are.
+
+```text
+liris photo list-revisions photo.json --if-revision 7
+liris photo render-revision photo.json 3 --if-revision 7 > reviewed.png
+liris photo copy-revision photo.json 3 retouch-copy.json --if-revision 7
+```
+
+Use the latest write revision as the guard and the listed saved ID as the target. Pass a new .json destination to have Liris refuse clobbering a file, or use `-` for stdout. Hidden layers and their embedded assets stay editable. Unrelated Undo and Redo content, named versions, local comments, handoff notes and sync settings stay with the original project. The copy may still contain metadata in retained media. Liris refuses embedded Smart Object projects that cannot be verified as standalone snapshots. The destination is a new file and follows local file creation permissions.
