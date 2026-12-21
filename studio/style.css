@@ -6239,3 +6239,31 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   overflow-wrap: anywhere;
 }
 #selection-export select { max-width: 100%; }
+
+#video-paste-attributes-dialog {
+  box-sizing: border-box;
+  width: min(42rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+}
+#video-paste-attributes-dialog fieldset {
+  min-width: 0;
+}
+#video-paste-attributes-dialog select {
+  max-width: 100%;
+}
+#video-paste-attributes-dialog ul {
+  padding-inline-start: 1rem;
+  overflow-wrap: anywhere;
+}
+#video-paste-attributes-frames:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: .75rem;
+}
+#video-paste-attributes-frames figure {
+  margin: 0;
+}
+#video-paste-attributes-frames img {
+  width: 100%;
+}

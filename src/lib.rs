@@ -371,6 +371,7 @@ pub use sculpt::{
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use selection_export::{SelectionExportFormat, SelectionExportRequest, SelectionExportReview};
+pub use timeline::VideoAttributePaste;
 use timeline::captions::CaptionTracks;
 pub use timeline::captions::{
     CaptionFormat, CaptionGesture, CaptionGestureKind, CaptionGesturePlan, MAX_CAPTION_BYTES,

@@ -1511,6 +1511,7 @@ function mount() {
     if (event.target.closest('#video-through-edits-open')) throughEdits.open()
   })
   setupVideoSpeed()
+  VideoPasteAttributes.mount()
   VideoReplacePictureStudio.mount({
     scope:()=> mode==='video' && doc.timeline ? {prefix:projectPrefix,revision:doc.revision} : null,
     request,reload:reloadState,apply,
@@ -11382,7 +11383,7 @@ function videoTransport() {
     ${VideoThroughEdits.markup()}
     ${videoSpeedDialog()}
     ${VideoFrameHoldStudio.markup()}
-    ${VideoReplacePictureStudio.markup()}
+    ${VideoReplacePictureStudio.markup()}${VideoPasteAttributes.markup()}
     <div id="video-span-row" hidden>
       <button type="button" id="video-span-shortcut" data-action="video-span-controls" aria-label="Edit selected layer timing">
         ${icon('clock-3')}Layer timing <strong id="video-span-details"></strong>
@@ -12746,6 +12747,7 @@ function videoLanesPanel() {
       <button type="button" id="video-tracks-open" aria-haspopup="dialog">Tracks</button>
       <button type="button" id="video-gaps-open" aria-haspopup="dialog">Gaps…</button>
       <button type="button" id="video-source-frames-open" aria-haspopup="dialog">Source frames</button>
+      <button type="button" id="video-paste-attributes-open" aria-haspopup="dialog">Paste attributes…</button>
       <button type="button" id="video-clip-labels-open" aria-haspopup="dialog">Clip labels…</button>
       <label class="video-lanes-zoom-control" for="video-lanes-zoom">Zoom<select id="video-lanes-zoom">
         <option value="1">Fit</option><option value="4">4×</option><option value="16">16×</option>
@@ -12984,6 +12986,7 @@ function syncVideoLanes() {
   $('#video-navigation-track').disabled = !available || !fresh
   panel.hidden = !available
   syncVideoClipLabels()
+  VideoPasteAttributes.sync()
   if (available && !videoLanes.initialized) {
     videoLanes.initialized = true
     panel.open = !matchMedia('(max-height: 500px)').matches

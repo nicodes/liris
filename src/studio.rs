@@ -973,6 +973,12 @@ pub(super) fn help() -> Value {
         "change":{"op":"close_video_gap","track":"video-1","start":8,"end":13,"scope":"sync"}
     });
     help["caption_gestures"] = crate::video::caption_gestures::help();
+    help["video_paste_attributes"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-paste-attributes",
+        "apply":"POST [PROJECT_PREFIX]/paste-attributes",
+        "payload":{"revision":1,"spec":{"source":"lead","targets":["echo"],"groups":["framing","opacity","blend"]}},
+        "cli_describe":"liris video describe preview-paste-attributes"
+    });
     help["video_key_paste"] = crate::video::paste_keys::help();
     help["video_key_reversal"] = crate::video::reverse_keys::help();
     help["video_tracks"] = json!({
@@ -5344,6 +5350,7 @@ enum Post {
     AudioKeys(Option<String>, bool),
     PointTrack(Option<String>, bool),
     SceneDetection(Option<String>, bool),
+    PasteVideoAttributes(Option<String>, bool),
     LevelControls(Option<String>, bool),
     DrawPerspective(Option<String>, bool),
     ArtworkGuides(Option<String>, bool),
@@ -5971,6 +5978,12 @@ impl Post {
             return Ok(Self::LevelControls(
                 project.map(str::to_owned),
                 endpoint == "preview-level-control",
+            ));
+        }
+        if matches!(endpoint, "preview-paste-attributes" | "paste-attributes") && query.is_none() {
+            return Ok(Self::PasteVideoAttributes(
+                project.map(str::to_owned),
+                endpoint == "paste-attributes",
             ));
         }
         if matches!(
@@ -9165,6 +9178,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-gaps.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-paste-attributes.js" => (
+            include_bytes!("../studio/video-paste-attributes.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-replace-picture.js" => (
             include_bytes!("../studio/video-replace-picture.js"),
             "text/javascript; charset=utf-8",
@@ -9931,6 +9948,9 @@ where
         Post::SketchCorner(..) => (JSON, 4096, "Expected bounded sketch corner specification"),
         Post::LevelControls(..) => (JSON, 4096, "Expected bounded audio level control options"),
         Post::AudioKeys(..) => (JSON, 4096, "Expected bounded audio key options"),
+        Post::PasteVideoAttributes(..) => {
+            (JSON, 16 * 1024, "Expected bounded picture attribute JSON")
+        }
         Post::SceneDetection(..) => (JSON, 4096, "Expected bounded scene detection options"),
         Post::PointTrack(..) => (JSON, 4096, "Expected bounded point tracking options"),
         Post::PreviewStrokeOutline(..) => (JSON, 4096, "Expected a guarded stroke outline request"),

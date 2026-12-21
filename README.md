@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a76842258ad5b515c97bc196bd1c60b1af29de30540b256477d26cfbed88e613 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 524a54f165ca4a2417fd927a44a6e97ebe59f89f3b2ee48e8b1a45acbb59d7a6 -->
 
 # Liris
 
@@ -7248,6 +7248,18 @@ liris docs read-aloud-script notes.json --if-revision 4 --include-citations
 ```
 
 The CLI returns JSON without playing audio. Paragraph range endpoints are inclusive stable IDs. Generated citations and the bibliography are optional. Literal body text remains readable. The script omits review drafts, PDF text, report tables, notes and generated page features. Studio does not select remote voices or start speech automatically.
+
+### Paste selected picture attributes between shots
+
+In **Video → Timeline lanes → Paste attributes**, select an ordinary timed source picture, up to 24 targets and the groups to replace. Compare framing, opacity and blend values. **Compare first frame** renders the selected target's composited first frame before and after the proposed edit. **Replace reviewed attributes** applies the changes in one Undo step.
+
+```text
+spec='{"source":"lead","targets":["echo","tail"],"groups":["framing","opacity"]}'
+liris video preview-paste-attributes scene.json --spec "$spec" --if-revision 5 --proof echo
+liris video paste-attributes scene.json --spec "$spec" --if-revision 5 --plan "$plan"
+```
+
+Set $plan to the token returned by preview. Framing copies the native position, size and affine transform and requires equal source aspect ratios. Selected groups with keys or overriding animation dependencies, locked targets and multicam are refused. Source footage, picture and sound timing, masks, effects, grades and unselected properties retain their saved values. The composited result still depends on the surrounding edit.
 
 ### Frame a Draw animation with a scene camera
 

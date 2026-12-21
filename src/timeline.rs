@@ -16,7 +16,9 @@ pub use point_track::{
 };
 pub(crate) mod captions;
 pub(crate) mod cuts;
+pub(crate) mod paste_attributes;
 mod paste_keys;
+pub use paste_attributes::VideoAttributePaste;
 pub use paste_keys::{VideoKeyPaste, VideoKeyPasteReport};
 mod reverse_keys;
 pub use reverse_keys::{VideoKeyReverse, VideoKeyReverseReport};

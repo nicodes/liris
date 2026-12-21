@@ -44,6 +44,7 @@ impl Studio {
             | Post::AudioKeys(..)
             | Post::PointTrack(..)
             | Post::SceneDetection(..)
+            | Post::PasteVideoAttributes(..)
             | Post::RecordAudio(..)
             | Post::ImportMidi(..)
             | Post::MidiInfo(..)
@@ -303,6 +304,67 @@ impl Studio {
                     json!({"revision":saved.revision})
                 };
                 Ok(json_reply(StatusCode::OK, result))
+            }
+            Post::PasteVideoAttributes(project, applying) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input {
+                    revision: u64,
+                    spec: liris::VideoAttributePaste,
+                    proof: Option<String>,
+                    plan: Option<String>,
+                }
+                let input: Input = decode(&body, "Invalid picture attribute review")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let file = ProjectFile::new(path);
+                let payload = if applying {
+                    let token = input
+                        .plan
+                        .filter(|token| {
+                            token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                        .ok_or_else(|| {
+                            ApiError::invalid("Apply requires a reviewed attribute plan")
+                        })?;
+                    if input.proof.is_some() {
+                        return Err(ApiError::invalid(
+                            "Render picture proofs in the preview request",
+                        ));
+                    }
+                    let saved = file
+                        .update_cancellable(
+                            input.revision,
+                            ProjectEdit::PasteVideoAttributes(input.spec, token),
+                            || cancelled.load(Ordering::Relaxed),
+                        )
+                        .map_err(ApiError::edit)?;
+                    json!({"revision":saved.revision})
+                } else {
+                    if input.plan.is_some() {
+                        return Err(ApiError::invalid(
+                            "Attribute preview does not accept an apply plan",
+                        ));
+                    }
+                    let _slot =
+                        if input.proof.is_some() {
+                            Some(Arc::clone(&self.png_exports).try_acquire_owned().map_err(
+                                |_| {
+                                    ApiError::unavailable(
+                                        "Studio is rendering another export. Try again.",
+                                    )
+                                },
+                            )?)
+                        } else {
+                            None
+                        };
+                    file.preview_video_attribute_paste(
+                        input.revision,
+                        &input.spec,
+                        input.proof.as_deref(),
+                    )
+                    .map_err(ApiError::edit)?
+                };
+                Ok(json_reply(StatusCode::OK, payload))
             }
             Post::SceneDetection(project, preview) => {
                 #[derive(Deserialize)]

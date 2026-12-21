@@ -1,5 +1,6 @@
 //! File-backed projects with optimistic revisions and atomic commits.
 
+mod paste_attributes;
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt,
@@ -1918,6 +1919,7 @@ pub struct VerifiedEpisodeEdit(Box<crate::episode::EpisodeEdit>, u64);
 
 /// A project mutation. A successful mutation advances the revision exactly once.
 pub enum ProjectEdit {
+    PasteVideoAttributes(crate::VideoAttributePaste, String),
     ImportPdf(crate::PdfInput, bool),
     InstallPdfOcr(Box<crate::PreparedPdfOcr>),
     PlaceVectorPdf(Box<crate::PreparedVectorPdf>, String, f64, f64, bool),
@@ -3345,6 +3347,29 @@ impl ProjectFile {
         let verified_episode_media = matches!(&edit, ProjectEdit::VerifiedEpisode(VerifiedEpisodeEdit(_, checked))
             if Some(*checked) == expected_revision);
         match edit {
+            ProjectEdit::PasteVideoAttributes(request, token) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "Paste attributes requires the reviewed revision".into(),
+                    ));
+                }
+                let review = project
+                    .document
+                    .review_video_attributes(&request)
+                    .map_err(ProjectError::InvalidEdit)?;
+                let current = self.bind_video_attribute_review(project.revision, &review.report)?;
+                if token != current {
+                    return Err(ProjectError::InvalidEdit(
+                        "Picture attributes or selection changed. Review the paste again".into(),
+                    ));
+                }
+                let document = review.candidate.ok_or_else(|| {
+                    ProjectError::InvalidEdit(
+                        "The picture attribute selection has blockers or no changes".into(),
+                    )
+                })?;
+                project.commit_document(document, revision);
+            }
             ProjectEdit::RelinkPublicationBatch(selection, token) => {
                 if expected_revision.is_none() {
                     return Err(ProjectError::InvalidEdit(

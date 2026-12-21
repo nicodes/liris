@@ -598,6 +598,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| video::window_link::describe(verb))
             .or_else(|| video::reverse_keys::describe(verb))
             .or_else(|| video::paste_keys::describe(verb))
+            .or_else(|| video::paste_attributes::describe(verb))
             .or_else(|| video::caption_gestures::describe(verb))
             .or_else(|| video::source_frames::describe(verb))
             .or_else(|| video::through_edits::describe(verb))
@@ -6332,6 +6333,10 @@ fn run() -> Result<Option<Value>> {
             return Err("Provide a project path".into());
         };
         return video::gaps::run(&ProjectFile::new(path), verb, args);
+    }
+    if workspace == Workspace::Video && video::paste_attributes::VERBS.contains(&input[0].as_str())
+    {
+        return video::paste_attributes::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && video::replace_picture::VERBS.contains(&input[0].as_str()) {
         return video::replace_picture::run(&input[0], &input[1..]);
