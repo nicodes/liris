@@ -8,6 +8,7 @@ use super::{
 
 mod arc;
 mod area;
+mod corner;
 mod matching;
 mod periodic;
 mod protect;
@@ -31,7 +32,13 @@ const TILE: usize = 32;
 const FULL_PATCH: usize = 56;
 
 /// Spot repair methods accepted by the CLI and batch edits.
-pub const PHOTO_REPAIR_METHODS: [&str; 4] = ["content-aware", "proximity", "texture", "guided-arc"];
+pub const PHOTO_REPAIR_METHODS: [&str; 5] = [
+    "content-aware",
+    "proximity",
+    "texture",
+    "guided-arc",
+    "guided-corner",
+];
 pub const PHOTO_REPAIR_CONTEXT_MIN: u32 = 32;
 pub const PHOTO_REPAIR_CONTEXT_MAX: u32 = 64;
 
@@ -43,6 +50,7 @@ enum RepairMethod {
     Proximity,
     Texture,
     GuidedArc,
+    GuidedCorner,
 }
 
 #[derive(Deserialize)]
@@ -80,7 +88,8 @@ impl Document {
             .expect("validated raster");
         let size = [raster.width as usize, raster.height as usize];
         let Some(mask) = stroke.sample_mask(size, processed_pixels)? else {
-            return if stroke.has_protection() {
+            return if stroke.has_protection() || matches!(stroke.method, RepairMethod::GuidedCorner)
+            {
                 Err("The repair stroke affects no source pixels".into())
             } else {
                 Ok(())
@@ -103,7 +112,7 @@ impl Document {
                 &stroke.protected_rects,
                 size,
                 &mask,
-                stroke.context_padding.is_some() || stroke.uses_guided_arc(),
+                stroke.context_padding.is_some() || stroke.guided_name().is_some(),
             )?)
         } else {
             None
@@ -157,9 +166,10 @@ impl Document {
         }
         let stroke: RepairStroke = serde_json::from_value(change).map_err(|err| err.to_string())?;
         stroke.validate()?;
-        let bounded_padding = stroke
-            .context_padding
-            .or(stroke.uses_guided_arc().then_some(PHOTO_REPAIR_CONTEXT_MIN));
+        let bounded_padding = stroke.context_padding.or(stroke
+            .guided_name()
+            .is_some()
+            .then_some(PHOTO_REPAIR_CONTEXT_MIN));
         let padding = bounded_padding
             .or(stroke.has_protection().then_some(8))
             .ok_or("Area preview requires context padding or protected rectangles")?;
@@ -206,8 +216,12 @@ impl Document {
 }
 
 impl RepairStroke {
-    pub(crate) fn uses_guided_arc(&self) -> bool {
-        matches!(self.method, RepairMethod::GuidedArc)
+    pub(crate) fn guided_name(&self) -> Option<&'static str> {
+        match self.method {
+            RepairMethod::GuidedArc => Some("Guided arc"),
+            RepairMethod::GuidedCorner => Some("Guided corner"),
+            _ => None,
+        }
     }
 
     pub(crate) fn has_protection(&self) -> bool {
@@ -218,17 +232,24 @@ impl RepairStroke {
         if self.preserve_edges && !matches!(self.method, RepairMethod::Texture) {
             return Err("Preserve edges requires the texture repair method".into());
         }
-        if self.uses_guided_arc() != self.edge_points.is_some() {
-            return Err("Guided arc repair requires exactly three edge points".into());
-        }
-        if self.uses_guided_arc() && self.points.len() != 1 {
-            return Err("Guided arc repair takes one brush point".into());
+        if let Some(method) = self.guided_name() {
+            if self.edge_points.is_none() {
+                return Err(format!(
+                    "{method} repair requires exactly three edge points"
+                ));
+            }
+            if self.points.len() != 1 {
+                return Err(format!("{method} repair takes one brush point"));
+            }
+        } else if self.edge_points.is_some() {
+            return Err("Edge points require a guided repair method".into());
         }
         if let Some(padding) = self.context_padding {
-            if !matches!(self.method, RepairMethod::Texture | RepairMethod::GuidedArc) {
-                return Err(
-                    "Context padding requires the texture or guided arc repair method".into(),
-                );
+            if !matches!(
+                self.method,
+                RepairMethod::Texture | RepairMethod::GuidedArc | RepairMethod::GuidedCorner
+            ) {
+                return Err("Context padding requires Texture or a guided repair method".into());
             }
             if !(PHOTO_REPAIR_CONTEXT_MIN..=PHOTO_REPAIR_CONTEXT_MAX).contains(&padding) {
                 return Err(format!(
@@ -272,7 +293,18 @@ fn fill_stroke(
         )?;
         let mut repair = Repair::new(size, original, &mask);
         repair.preserve_alpha = true;
-        return repair.fill_guided_arc(area.context, points, output, stroke.settings.opacity, work);
+        return if matches!(stroke.method, RepairMethod::GuidedCorner) {
+            repair.fill_guided_corner(
+                area.context,
+                points,
+                &stroke.protected_rects,
+                output,
+                stroke.settings.opacity,
+                work,
+            )
+        } else {
+            repair.fill_guided_arc(area.context, points, output, stroke.settings.opacity, work)
+        };
     }
     if let Some(padding) = stroke.context_padding {
         return area::RepairArea::new(size, &mask, padding)?

@@ -15080,7 +15080,13 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
         .unwrap();
     assert_eq!(
         method["values"],
-        json!(["content-aware", "proximity", "texture", "guided-arc"])
+        json!([
+            "content-aware",
+            "proximity",
+            "texture",
+            "guided-arc",
+            "guided-corner"
+        ])
     );
     let options: Vec<_> = help["options"]
         .as_array()
@@ -15109,7 +15115,10 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
     );
     let edge_points = &help["options"][8];
     assert_eq!(edge_points["batch_field"], "edge_points");
-    assert_eq!(edge_points["requires"]["--method"], "guided-arc");
+    assert_eq!(
+        edge_points["methods"],
+        json!(["guided-arc", "guided-corner"])
+    );
     let protection = &help["options"][9];
     assert_eq!(protection["batch_field"], "protected_rects");
     assert_eq!(protection["maximum_rectangles"], 8);
@@ -15118,7 +15127,10 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
     assert_eq!(padding["minimum"], 32);
     assert_eq!(padding["maximum"], 64);
     assert_eq!(padding["required"], false);
-    assert_eq!(padding["methods"], json!(["texture", "guided-arc"]));
+    assert_eq!(
+        padding["methods"],
+        json!(["texture", "guided-arc", "guided-corner"])
+    );
     assert!(
         photo(&["describe", "apply"])["operations"]
             .as_array()

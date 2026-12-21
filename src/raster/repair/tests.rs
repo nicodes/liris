@@ -747,3 +747,68 @@ fn protected_repair_keeps_exact_rgba_and_leaves_the_unprotected_candidate_unchan
     let corner = index(30, 30);
     assert_eq!(&after[corner..corner + 4], &original[corner..corner + 4]);
 }
+
+#[test]
+fn guided_corner_restores_an_opaque_wedge_and_preserves_protected_pixels() {
+    let (mut document, clean) = surface(
+        |x, y| {
+            if x >= 38 && y >= 36 {
+                [217, 169, 89, 255]
+            } else {
+                [53, 86, 138, 255]
+            }
+        },
+        |x, y| (36..40).contains(&x) && (34..39).contains(&y),
+        [230, 102, 140, 255],
+    );
+    let original = read(&document);
+    let change = json!({
+        "op":"repair","id":"image","method":"guided-corner","points":[[38.0,36.0]],
+        "edge_points":[[38.0,36.0],[56.0,36.0],[38.0,55.0]],
+        "size":14,"hardness":1.0,"opacity":1.0,"flow":1.0,
+        "protected_rects":[[37,35,1,1]]
+    });
+    let details = document
+        .preview_photo_repair_details(change.clone())
+        .unwrap();
+    assert_eq!(details.protection.unwrap().protected_pixels, 1);
+    assert_eq!(read(&document), original);
+    document.edit(std::slice::from_ref(&change)).unwrap();
+    let mut expected = clean;
+    let i = (35 * WIDTH + 37) * 4;
+    expected[i..i + 4].copy_from_slice(&original[i..i + 4]);
+    assert_eq!(read(&document), expected);
+    let mut reverse = change.clone();
+    reverse["edge_points"] = json!([[38.0, 36.0], [38.0, 55.0], [56.0, 36.0]]);
+    document.edit(&[reverse]).unwrap();
+    assert_eq!(read(&document), expected);
+    document
+        .edit(&[json!({"op":"set","id":"image","locked":true})])
+        .unwrap();
+    assert!(document.edit(&[change]).unwrap_err().contains("locked"));
+    assert_eq!(read(&document), expected);
+}
+
+#[test]
+fn guided_corner_refuses_weak_support_and_misplaced_guides_atomically() {
+    let (mut document, _) = surface(
+        |x, y| gray(if x >= 38 && y >= 36 { 110 } else { 98 }),
+        |x, y| (36..40).contains(&x) && (34..39).contains(&y),
+        gray(185),
+    );
+    let original = read(&document);
+    let change = json!({
+        "op":"repair","id":"image","method":"guided-corner","points":[[38.0,36.0]],
+        "edge_points":[[38.0,36.0],[56.0,36.0],[38.0,55.0]],"size":14
+    });
+    assert!(
+        document
+            .edit(std::slice::from_ref(&change))
+            .unwrap_err()
+            .contains("contrast")
+    );
+    let mut bad = change;
+    bad["edge_points"] = json!([[38.0, 36.0], [56.0, 36.0], [22.0, 36.0]]);
+    assert!(document.edit(&[bad]).unwrap_err().contains("35–145"));
+    assert_eq!(read(&document), original);
+}

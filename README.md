@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4484afc0cb9bf94d73b606a9ab87f1a73ac1087072426a18d9bbb0b15f91dde2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 89a8864b8723954b0abd55b9449bcae97f1a4eae7e3e8acfb005ad82932a4f4a -->
 
 # Liris
 
@@ -3059,6 +3059,17 @@ liris photo repair project.json image --method texture --size 11 --points '[[36.
 ```
 
 The marked crop is in layer source coordinates. The cyan region shows affected brush pixels and amber shows the inference context. Omitting context padding keeps the standard repair.
+
+### Guide a repair around a straight-edged corner
+
+In **Photo → Spot repair**, choose **Guided corner** and set a small brush. Pick the intended meeting point, then one clean point on each visible edge beyond the brush. Review the saved image, proposed result and affected area. Add protected rectangles if the brush covers a nearby detail you want to keep. Apply or discard the reviewed stroke.
+
+```text
+liris photo preview-repair corner.json image proposed.png --points '[[38,36]]' --edge-points '[[38,36],[57,36],[38,55]]' --size 14 --method guided-corner --if-revision 0
+liris photo repair corner.json image --points '[[38,36]]' --edge-points '[[38,36],[57,36],[38,55]]' --size 14 --method guided-corner --if-revision 0
+```
+
+The native coordinates are source pixels. Guides form two rays 35–145 degrees apart around a vertex near the center of one dab up to 32 pixels wide. Use this on two opaque, visibly contrasting surfaces with clean support on the sides. Complex patterns, unclear transitions and insufficient samples can stop a preview. The brush changes only unprotected color and preserves alpha. Use Guided arc for circular rims, or sampled Heal and Clone for other surfaces.
 
 ### Guide a repair along a circular edge
 

@@ -1754,7 +1754,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "repair" => (
             vec![argument("id", "raster-layer-id", true)],
             photo::stamp_options(verb),
-            "ID --points JSON [--method content-aware|proximity|texture|guided-arc] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "ID --points JSON [--method content-aware|proximity|texture|guided-arc|guided-corner] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
             "drawing.json image-1 --points '[[20.5,20.5]]' --size 12".into(),
         ),
         "preview-repair" => {
@@ -1765,7 +1765,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             (
                 vec![argument("id","raster-layer-id",true), argument("output","path-or-stdout",true)],
                 options,
-                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture|guided-arc] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--view before|result|areas] [--board ID] --if-revision N",
+                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture|guided-arc|guided-corner] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--view before|result|areas] [--board ID] --if-revision N",
                 "drawing.json image-1 preview.png --points '[[20.5,20.5]]' --method texture --preserve-edges true --if-revision 0".into(),
             )
         }
@@ -3201,6 +3201,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "before":"liris photo preview-repair edge.json image before.png --points '[[48.77,36.30]]' --edge-points '[[39.75,16.25],[44.24,20.99],[40.95,53.03]]' --size 13.4 --method guided-arc --view before --if-revision 0",
                 "after":"liris photo preview-repair edge.json image proposed.png --points '[[48.77,36.30]]' --edge-points '[[39.75,16.25],[44.24,20.99],[40.95,53.03]]' --size 13.4 --method guided-arc --if-revision 0",
                 "apply":"liris photo repair edge.json image --points '[[48.77,36.30]]' --edge-points '[[39.75,16.25],[44.24,20.99],[40.95,53.03]]' --size 13.4 --method guided-arc --if-revision 0"
+            });
+            description["guided_corner"] = json!({
+                "guides":"Supply source pixel coordinate pairs [vertex, visible point on first ray, visible point on second ray]. The vertex must be near the center of the dab. The other points must remain outside the dab.",
+                "limits":"One dab up to 32 source pixels wide. Rays 35 through 145 degrees apart. Opaque, sufficiently contrasting, smooth faces must agree at both guides and around the brush.",
+                "preview":"liris photo preview-repair corner.json image proposed.png --points '[[38,36]]' --edge-points '[[38,36],[57,36],[38,55]]' --size 14 --method guided-corner --if-revision 0",
+                "apply":"liris photo repair corner.json image --points '[[38,36]]' --edge-points '[[38,36],[57,36],[38,55]]' --size 14 --method guided-corner --if-revision 0"
             });
         }
         "clone" | "heal" => {

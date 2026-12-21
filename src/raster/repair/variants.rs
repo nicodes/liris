@@ -91,7 +91,9 @@ impl Repair<'_> {
                 }
             }
             RepairMethod::ContentAware => return self.fill(output, opacity, work),
-            RepairMethod::GuidedArc => unreachable!("guided arc uses the explicit geometry path"),
+            RepairMethod::GuidedArc | RepairMethod::GuidedCorner => {
+                unreachable!("guided repairs use the explicit geometry path")
+            }
         };
         self.diffuse(output, opacity, guidance, work)
     }

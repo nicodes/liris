@@ -3907,11 +3907,17 @@ impl ProjectFile {
                     return Err(ProjectError::InvalidEdit("Protected repair requires an expected revision".into()));
                 }
                 if expected_revision.is_none()
-                    && changes.iter().any(|change| matches!(change, Change::Repair(stroke) if stroke.uses_guided_arc()))
+                    && let Some(method) = changes.iter().find_map(|change| {
+                        if let Change::Repair(stroke) = change {
+                            stroke.guided_name()
+                        } else {
+                            None
+                        }
+                    })
                 {
-                    return Err(ProjectError::InvalidEdit(
-                        "Guided arc repair requires an expected revision".into(),
-                    ));
+                    return Err(ProjectError::InvalidEdit(format!(
+                        "{method} repair requires an expected revision"
+                    )));
                 }
                 if expected_revision.is_none()
                     && changes
