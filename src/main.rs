@@ -365,6 +365,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         return Ok(description);
     }
+    if workspace == Workspace::Audio && verb == audio::editor_report::VERB {
+        return Ok(audio::editor_report::describe());
+    }
     if workspace == Workspace::Audio && verb == audio::stereo_review::VERB {
         return Ok(audio::stereo_review::describe());
     }
@@ -6410,6 +6413,9 @@ fn run() -> Result<Option<Value>> {
 
     if workspace == Workspace::Sculpt && sculpt_cli::DETAIL_VERBS.contains(&input[0].as_str()) {
         return sculpt_cli::run_detail(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Audio && input[0] == audio::editor_report::VERB {
+        return audio::editor_report::run(&input[1..]);
     }
     if workspace == Workspace::Audio && input[0] == audio::stereo_review::VERB {
         return audio::stereo_review::run(&input[1..]);

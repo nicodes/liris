@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e24ea1470765f9ec63c8c11be7b0e21fff31fbef1b8ece44419f8b6c01b4c5b8 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7dc7dba0826daff71378eed77472004edf291f9f8ef06941d0dc5ea8afe977eb -->
 
 # Liris
 
@@ -4057,6 +4057,17 @@ liris audio monitor-pcm --sample-rate 48000 --channels 2 --format f32le --gain-d
 ```
 
 The CLI reads interleaved PCM, writes the monitored samples in the same format and reports input and monitor peaks separately. No device access is required. Omitting the cutoff keeps the dry monitor. The filter adds 16 samples of group delay, with device and browser latency separate from this delay.
+
+### Inspect a saved CLAP editor report
+
+Open **Audio → Editor report…**, choose a local version 1 editor review JSON and select **Inspect report**. Review the screenshot and ordered parameter observations. A parameter with no observed value is marked unavailable.
+
+```sh
+liris audio inspect-clap-editor-report review.json
+liris audio inspect-clap-editor-report - < review.json
+```
+
+This read-only command accepts reports up to 6 MiB and checks the embedded 8-bit RGB PNG against its declared size, up to 1024 × 768. The output includes the validated observation, the PNG SHA-256 and the SHA-256 of the decoded RGB bytes in top-to-bottom row order. The reported module digest identifies what the file claims was observed. Report inspection neither confirms that claim nor loads a module. It does not require the Linux capture runtime and makes no project edits.
 
 ### Review an approved native CLAP editor
 

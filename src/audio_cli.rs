@@ -1,6 +1,7 @@
 pub(crate) mod beat_export;
 pub(crate) mod clip_gain;
 pub(crate) mod consolidate;
+pub(crate) mod editor_report;
 pub(crate) mod instruments;
 pub(crate) mod midi_import;
 pub(crate) mod mix_range;
@@ -73,6 +74,7 @@ pub(super) const VERBS: &[&str] = &[
     "render-clip-gain",
     range_audition::VERB,
     stereo_review::VERB,
+    editor_report::VERB,
     "export-mix-strip",
     "inspect-mix-strip",
     "preview-mix-strip",

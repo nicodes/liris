@@ -6400,3 +6400,31 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #video-frame-monitor-image[hidden] {
   display: none;
 }
+
+#audio-editor-report {
+  box-sizing: border-box;
+  width: min(42rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+#audio-editor-report input[type=file] {
+  display: block;
+  max-width: 100%;
+  margin-block: .4rem;
+}
+
+#audio-editor-report img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+#audio-editor-report dd {
+  margin: 0 0 .65rem;
+}
+
+#audio-editor-report dt {
+  font-weight: 600;
+}

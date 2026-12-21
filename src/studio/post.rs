@@ -12,6 +12,11 @@ impl Studio {
     ) -> ApiResult<Reply> {
         match action {
             Post::MeasureRoundtrip => roundtrip::post(&body, cancelled),
+            Post::InspectClapEditorReport => {
+                let report =
+                    crate::audio::editor_report::inspect(&body).map_err(ApiError::invalid)?;
+                Ok(json_reply(StatusCode::OK, report))
+            }
             Post::CorrectTakeTiming(project, apply) => {
                 roundtrip::correct_take(self, project.as_deref(), apply, &body, cancelled)
             }

@@ -109,6 +109,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Audio],
+        &[crate::audio::editor_report::VERB],
+        "audio-editor-report",
+        "CLAP editor report",
+    ),
+    StudioLink::new(
+        &[Audio],
         &["measure-roundtrip"],
         "audio-roundtrip",
         "Measure round-trip delay",

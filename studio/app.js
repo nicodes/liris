@@ -5643,6 +5643,7 @@ const finderButtons = {
   'named-versions': ['#project-versions-open','#project-version-dialog'],
   'audio-samples': ['[data-action="audio-sample-browser"]','#sample-browser'],
   'audio-consolidate': ['[data-action="audio-consolidate"]','#audio-consolidate-dialog'],
+  'audio-editor-report': ['[data-action="audio-editor-report"]','#audio-editor-report'],
   'audio-roundtrip': ['[data-action="audio-roundtrip"]','#audio-roundtrip-dialog'],
   'audio-waveform-sync': ['[data-action="audio-waveform-sync"]','#audio-waveform-sync-dialog'],
   'audio-unique-pattern': ['[data-beats="placement-unique"]','#beats-unique-pattern'],
@@ -19189,6 +19190,7 @@ function audioStage() {
       <button type="button" data-action="audio-mixer" aria-haspopup="dialog">Mixer</button>
       <button type="button" data-action="audio-sample-browser" aria-haspopup="dialog">Samples…</button>
       <button type="button" data-action="audio-roundtrip" aria-haspopup="dialog">Measure delay…</button>
+      <button type="button" data-action="audio-editor-report" aria-haspopup="dialog">Editor report…</button>
     </div>
     <div id="beats-stage" hidden></div>
     <div id="audio-empty" class="audio-empty" hidden>
@@ -20746,6 +20748,7 @@ async function audioAction(action, value, control) {
   else if (action === 'audio-play') toggleAudio()
   else if (action === 'audio-record') { if (!busy) audioRecorder.show() }
   else if (action === 'audio-consolidate') { if (!busy) openAudioConsolidate() }
+  else if (action === 'audio-editor-report') AudioEditorReport.open(control)
   else if (action === 'audio-roundtrip') AudioRoundtrip.open(control)
   else if (action === 'audio-waveform-sync') { if (!busy) openAudioWaveformSync() }
   else if (action === 'audio-punch') { if (!busy) AudioPunch.open(control) }

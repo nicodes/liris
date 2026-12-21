@@ -1201,6 +1201,13 @@ pub(super) fn help() -> Value {
     });
     help["canvas_penpot"] = crate::canvas::penpot::help();
 
+    help["audio_editor_report"] = json!({
+        "inspect":"POST /inspect-clap-editor-report",
+        "content_type":"application/json",
+        "max_json_bytes":crate::audio::editor_report::MAX_INPUT,
+        "read_only":true,
+        "scope":"Validate a saved CLAP editor observation without loading any module or changing a project."
+    });
     help["audio_stereo_review"] = json!({
         "read":"GET [PROJECT_PREFIX]/stereo-mix-review?revision=N&start=SAMPLE&end=SAMPLE[&window_ms=N]",
         "mono":"GET [PROJECT_PREFIX]/stereo-mix-review.wav?revision=N&start=SAMPLE&end=SAMPLE",
@@ -5425,6 +5432,7 @@ enum Post {
     FlattenMulticam(Option<String>),
     AudioWindowLink(Option<String>, bool),
     MeasureRoundtrip,
+    InspectClapEditorReport,
     NamedVersion(Option<String>),
     SelectionTransfer(Option<String>, SelectionTransfer),
     SimplifyPath(Option<String>, bool),
@@ -5638,6 +5646,14 @@ impl Post {
                 project.map(str::to_owned),
                 endpoint == "correct-take-timing",
             ));
+        }
+        if path == "/inspect-clap-editor-report" {
+            if query.is_some() {
+                return Err(ApiError::invalid(
+                    "Choose one local editor review JSON file",
+                ));
+            }
+            return Ok(Self::InspectClapEditorReport);
         }
         if path == "/measure-roundtrip" {
             if query.is_some() {
@@ -8943,6 +8959,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/audio-punch.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/audio-editor-report.js" => (
+            include_bytes!("../studio/audio-editor-report.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/audio-stereo-review.js" => (
             include_bytes!("../studio/audio-stereo-review.js"),
             "text/javascript; charset=utf-8",
@@ -9974,6 +9994,11 @@ where
             SMART_UPLOAD,
             roundtrip::MAX_CORRECTION_BODY_BYTES,
             "Expected bounded take timing settings and calibration WAV",
+        ),
+        Post::InspectClapEditorReport => (
+            JSON,
+            crate::audio::editor_report::MAX_INPUT,
+            "Choose an editor review JSON file of at most 6 MiB",
         ),
         Post::MeasureRoundtrip => (
             SMART_UPLOAD,
