@@ -2585,6 +2585,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         description["examples"].as_array_mut().expect("CLI examples").push(json!(format!(
             r#"liris audio {verb} song.json intro --notes '["c","e","passing","d","a"]' --tool '{{"kind":"arpeggiate","grid":12,"grouping":"by-onset"}}' --if-revision 6"#
         )));
+        description["examples"].as_array_mut().expect("CLI examples").push(json!(format!(
+            r#"liris audio {verb} song.json intro --notes '["lead","harmony"]' --tool '{{"kind":"slice","tick":48}}' --if-revision 6"#
+        )));
     }
     if matches!(
         verb,

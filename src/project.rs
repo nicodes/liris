@@ -3671,6 +3671,13 @@ impl ProjectFile {
                     ));
                 }
                 if expected_revision.is_none() && changes.iter().any(|change| {
+                    matches!(change, Change::Sequence(crate::audio::SequenceEdit::NoteTool { tool, .. }) if tool.is_cut())
+                }) {
+                    return Err(ProjectError::InvalidEdit(
+                        "Slicing, chopping and gluing notes require the reviewed revision".into(),
+                    ));
+                }
+                if expected_revision.is_none() && changes.iter().any(|change| {
                     matches!(change, Change::Sequence(crate::audio::SequenceEdit::NoteTool { tool, .. }) if tool.groups_by_onset())
                 }) {
                     return Err(ProjectError::InvalidEdit(

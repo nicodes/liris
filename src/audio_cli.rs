@@ -868,10 +868,17 @@ pub(super) fn note_tool_help() -> Value {
             {"kind":"staccato","factor":0.5},
             {"kind":"set-length","length":24},
             {"kind":"arpeggiate","grid":12,"direction":"up","range":1},
-            {"kind":"arpeggiate","grid":12,"direction":"up","range":1,"grouping":"by-onset"}
+            {"kind":"arpeggiate","grid":12,"direction":"up","range":1,"grouping":"by-onset"},
+            {"kind":"slice","tick":48},
+            {"kind":"chop","grid":12,"gate":0.5},
+            {"kind":"glue"}
         ],
         "arpeggiate":"Select one simultaneous chord with distinct pitches, or set grouping to by-onset to process every selected exact-onset chord independently. Grouped preview reports chord_groups and skipped_singletons. Singletons and unselected notes are unchanged. Groups keep their own duration and can overlap. An all-singleton preview makes no changes, and apply requires a chord and the reviewed --if-revision.",
         "arpeggio_settings":"Grid is in ticks, direction is up, down or up-down, and range is 1–4 octaves. A group ends at its longest source note end; its final step can be shorter than the grid. Original IDs stay on their first step. Added notes inherit their source velocity and pan. Duplicate pitches or an insufficient grid refuse the whole edit.",
+        "slice":"Split selected notes strictly crossing a pattern-local tick. The first part keeps its ID. Both parts retain pitch, velocity and pan and play as separate notes.",
+        "chop":"Divide selected notes longer than grid into repeated notes from their own onsets. Gate is a fraction of each piece, including the shorter last piece, rounded to at least one tick. Original IDs stay on first pieces.",
+        "glue":"Merge touching or overlapping selected notes of the same pitch. The earliest selected note keeps its ID, velocity and pan. Gaps and unselected notes stay as they are.",
+        "cuts":"Slice, chop and glue require --if-revision for preview and apply. Reports include changes, any added or removed notes, and the IDs left unchanged. A no-op preview is permitted and a no-op apply is refused. Every placement of the edited pattern uses the updated notes.",
         "boundary":"Notes stay inside the fixed pattern duration. Transpose applies one shift to the whole selection and reports the applied shift. Review clamped note IDs in the reply.",
         "batch":{"op":"note_tool","pattern":"intro","notes":["first","second"],"tool":{"kind":"quantize","grid":24,"strength":0.5}}
     })
@@ -888,6 +895,13 @@ pub(super) fn run_note_tool(
     change["op"] = json!("note_tool");
     if op == "note-tool" && change["tool"]["grouping"] == "by-onset" && expected.is_none() {
         return Err("Grouped arpeggiation requires the reviewed --if-revision".into());
+    }
+    if matches!(
+        change["tool"]["kind"].as_str(),
+        Some("slice" | "chop" | "glue")
+    ) && expected.is_none()
+    {
+        return Err("Slicing, chopping and gluing notes require --if-revision".into());
     }
     let snapshot = project.read().map_err(|error| error.to_string())?;
     if expected.is_some_and(|revision| revision != snapshot.revision) {

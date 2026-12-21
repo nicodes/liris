@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 807b0daea4825c0fceee3da0cb36d2f59d6b76c779d81cfc35ef312ec1c44d16 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bd0e78455515331a78e60017dfd6da5581f5fe65a3ae4e60c3c5195c7167f18d -->
 
 # Liris
 
@@ -4100,6 +4100,21 @@ liris audio split-placement song.json bridge continuation --at 154 --if-revision
 Moving, trimming, changing the source, or changing the track of a fragment detaches it. Removing one exposes the remaining edge. Muting a fragment opens a seam where the neighboring mute states differ, and matching those states again can restore the seam. At an open seam the surviving fragments use ordinary clip trim. A sound that began before a right fragment does not get a new attack there. Shared note edits affect both pieces.
 
 Make pattern unique refuses a fragment while it is joined across the cut. Detaching can shorten a held note or tail. Independently created adjacent placements still have ordinary trims. Recorded MIDI takes keep their original split behavior, which ends crossing notes on the left and retriggers them on the right.
+
+### Slice, chop and glue piano-roll notes
+
+In **Audio → Beats → Note tools**, select notes from one voice and choose **Slice**, **Chop** or **Glue**. Preview the note IDs, timing, pitch, velocity and pan before applying one undoable edit. Every placement using the edited pattern plays the result. The piano roll follows the pattern’s 96-tick-per-quarter-note clock.
+
+```text
+liris audio preview-note-tool song.json phrase --notes '["lead","harmony"]' --tool '{"kind":"slice","tick":48}' --if-revision 7
+liris audio note-tool song.json phrase --notes '["lead","harmony"]' --tool '{"kind":"slice","tick":48}' --if-revision 7
+liris audio preview-note-tool song.json phrase --notes '["lead"]' --tool '{"kind":"chop","grid":12,"gate":0.5}' --if-revision 8
+liris audio preview-note-tool song.json phrase --notes '["lead","cut-1"]' --tool '{"kind":"glue"}' --if-revision 8
+```
+
+Slice splits each note strictly crossing the specified pattern tick. Chop divides selected notes longer than its step, starting at each note’s onset. Each piece sounds for the gate fraction of its own length, rounded to at least one tick. The first piece keeps the original note ID. Playing two pieces creates two attacks.
+
+Glue merges selected touching or overlapping notes of the same pitch. The earliest note keeps its ID, velocity and pan. Preview lists the absorbed notes and leaves gaps, other pitches and unselected notes in place. Both commands require the saved revision for these tools. A preview with no planned changes gives the selected IDs that stayed as they were.
 
 ### Edit a group of notes
 

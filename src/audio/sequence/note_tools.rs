@@ -9,6 +9,8 @@ use super::{
 };
 use crate::Document;
 
+mod cuts;
+
 const MAX_TICKS: u32 = SEQUENCE_MAX_BARS * SEQUENCE_TICKS_PER_BAR;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -33,6 +35,16 @@ pub(crate) enum NoteTool {
     SetLength {
         length: u32,
     },
+    Slice {
+        tick: u32,
+    },
+    Chop {
+        #[serde(default = "default_grid")]
+        grid: u32,
+        #[serde(default = "full_strength")]
+        gate: f64,
+    },
+    Glue,
     Arpeggiate {
         #[serde(default = "default_grid")]
         grid: u32,
@@ -96,6 +108,10 @@ impl NoteTool {
         )
     }
 
+    pub(crate) fn is_cut(self) -> bool {
+        matches!(self, Self::Slice { .. } | Self::Chop { .. } | Self::Glue)
+    }
+
     fn validate(self) -> Result<(), String> {
         match self {
             Self::Quantize { grid, strength, .. }
@@ -111,6 +127,14 @@ impl NoteTool {
             }
             Self::SetLength { length } if !(1..=MAX_TICKS).contains(&length) => {
                 Err("note length must be between 1 and 6144 ticks".into())
+            }
+            Self::Slice { tick } if tick > MAX_TICKS => {
+                Err("slice requires a tick between 0 and 6144".into())
+            }
+            Self::Chop { grid, gate }
+                if !(1..=MAX_TICKS).contains(&grid) || !(0.0..=1.0).contains(&gate) =>
+            {
+                Err("chop requires a 1–6144 tick grid and a gate between 0 and 1".into())
             }
             Self::Arpeggiate { grid, range, .. }
                 if !(1..=MAX_TICKS).contains(&grid) || !(1..=4).contains(&range) =>
@@ -146,12 +170,20 @@ pub(super) struct ToolReport {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     added: Vec<Note>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<Note>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unchanged: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     chord_groups: Vec<ChordGroup>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     skipped_singletons: Vec<SkippedSingleton>,
 }
 
 impl ToolReport {
+    pub(super) fn has_changes(&self) -> bool {
+        !(self.changes.is_empty() && self.added.is_empty() && self.removed.is_empty())
+    }
+
     pub(super) fn has_chords(&self) -> bool {
         !self.chord_groups.is_empty()
     }
@@ -197,7 +229,10 @@ impl Sequence {
             return Err("note selection contains duplicate IDs".into());
         }
         let index = self.pattern_index(pattern_id)?;
-        let available = if matches!(tool, NoteTool::Arpeggiate { .. }) {
+        let available = if matches!(
+            tool,
+            NoteTool::Arpeggiate { .. } | NoteTool::Slice { .. } | NoteTool::Chop { .. }
+        ) {
             SEQUENCE_MAX_NOTES.saturating_sub(
                 self.patterns
                     .iter()
@@ -238,9 +273,15 @@ impl Sequence {
             clamped: Vec::new(),
             changes: Vec::new(),
             added: Vec::new(),
+            removed: Vec::new(),
+            unchanged: Vec::new(),
             chord_groups: Vec::new(),
             skipped_singletons: Vec::new(),
         };
+        if tool.is_cut() {
+            cuts::edit(pattern, indexes, tool, available, &mut report)?;
+            return Ok(report);
+        }
         if let NoteTool::Arpeggiate {
             grid,
             direction,
@@ -317,7 +358,10 @@ impl Sequence {
                     note.length = shortened.max(1);
                     shortened == 0
                 }
-                NoteTool::Arpeggiate { .. } => unreachable!("arpeggios are planned as a group"),
+                NoteTool::Arpeggiate { .. }
+                | NoteTool::Slice { .. }
+                | NoteTool::Chop { .. }
+                | NoteTool::Glue => unreachable!("planned separately"),
                 NoteTool::SetLength { length } => {
                     note.length = length.min(ticks - note.start);
                     note.length != length

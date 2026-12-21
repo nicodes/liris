@@ -47287,3 +47287,129 @@ fn video_caption_gestures_clamp_shared_delta_without_writing_no_op() {
     }
     assert_eq!(raw(), locked);
 }
+
+#[test]
+fn audio_piano_note_cuts_preview_the_exact_edits_and_refuse_stale_writes() {
+    let workspace = Workspace::new();
+    let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
+    let fail = |args: &[&str]| {
+        let output = workspace.workspace_command("audio", args).output().unwrap();
+        assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    audio(&["new", PROJECT]);
+    audio(&["add-pattern", PROJECT, "phrase", "--bars", "16"]);
+    let path = workspace.0.join(PROJECT);
+    let revision = || audio(&["inspect", PROJECT])["revision"].to_string();
+    let seed = json!([
+        {"op":"add_note","pattern":"phrase","id":"first","voice":"keys","start":0,"length":12,"key":60,"velocity":0.5,"pan":0.25},
+        {"op":"add_note","pattern":"phrase","id":"second","voice":"keys","start":12,"length":12,"key":60,"velocity":0.875,"pan":-0.25},
+        {"op":"add_note","pattern":"phrase","id":"nested","voice":"keys","start":18,"length":3,"key":60},
+        {"op":"add_note","pattern":"phrase","id":"cut-1","voice":"keys","start":24,"length":8,"key":63},
+        {"op":"add_note","pattern":"phrase","id":"held","voice":"keys","start":42,"length":37,"key":65,"velocity":0.75,"pan":0.25},
+        {"op":"add_note","pattern":"phrase","id":"long","voice":"keys","start":0,"length":6144,"key":67},
+        {"op":"add_note","pattern":"phrase","id":"bass","voice":"bass","start":24,"length":8,"key":42}
+    ]);
+    audio(&[
+        "apply",
+        PROJECT,
+        &seed.to_string(),
+        "--if-revision",
+        &revision(),
+    ]);
+    let read = || audio(&["inspect", PROJECT])["audio"]["sequence"]["patterns"][0]["notes"].clone();
+    let initial = read();
+    let bytes = fs::read(&path).unwrap();
+    let current = revision();
+    let preview = |notes, tool| {
+        audio(&[
+            "preview-note-tool",
+            PROJECT,
+            "phrase",
+            "--notes",
+            notes,
+            "--tool",
+            tool,
+            "--if-revision",
+            &current,
+        ])
+    };
+    let apply = |notes, tool| {
+        [
+            "note-tool",
+            PROJECT,
+            "phrase",
+            "--notes",
+            notes,
+            "--tool",
+            tool,
+            "--if-revision",
+            &current,
+        ]
+    };
+    let slice = r#"{"kind":"slice","tick":48}"#;
+    let chop = r#"{"kind":"chop","grid":7,"gate":0.6}"#;
+    let glue = r#"{"kind":"glue"}"#;
+    let crossing = r#"["held","cut-1"]"#;
+    let plan = preview(crossing, slice);
+    assert_eq!(plan["changes"][0]["after"]["id"], "held");
+    assert_eq!(plan["changes"][0]["after"]["length"], 6);
+    assert_eq!(
+        plan["added"][0],
+        json!({"id":"cut-2","voice":"keys","start":48,
+                                         "length":31,"key":65,"velocity":0.75,"pan":0.25})
+    );
+    assert_eq!(plan["unchanged"], json!(["cut-1"]));
+    let gated = preview(r#"["held"]"#, chop);
+    let pieces = gated["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| {
+            (
+                note["start"].as_u64().unwrap(),
+                note["length"].as_u64().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(pieces, [(49, 4), (56, 4), (63, 4), (70, 4), (77, 1)]);
+    let touching = r#"["nested","first","second","cut-1"]"#;
+    let joined = preview(touching, glue);
+    assert_eq!(joined["removed"][0]["id"], "second");
+    assert_eq!(joined["removed"][1]["id"], "nested");
+    assert_eq!(joined["changes"][0]["after"]["length"], 24);
+    assert_eq!(joined["changes"][0]["after"]["velocity"], 0.5);
+    assert_eq!(joined["changes"][0]["after"]["pan"], 0.25);
+    assert_eq!(joined["unchanged"], json!(["cut-1"]));
+    assert!(fail(&apply(r#"["held"]"#, r#"{"kind":"slice","tick":42}"#)).contains("no changes"));
+    assert!(fail(&apply(r#"["held","bass"]"#, slice)).contains("one voice"));
+    assert!(fail(&apply(r#"["long"]"#, r#"{"kind":"chop","grid":1}"#)).contains("note limit"));
+    assert!(
+        fail(&[
+            "note-tool",
+            PROJECT,
+            "phrase",
+            "--notes",
+            touching,
+            "--tool",
+            glue
+        ])
+        .contains("--if-revision")
+    );
+    let batch = json!([{"op":"note_tool","pattern":"phrase","notes":["held"],"tool":{"kind":"slice","tick":48}}]).to_string();
+    assert!(fail(&["apply", PROJECT, &batch]).contains("reviewed revision"));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let saved = audio(&apply(touching, glue));
+    assert_eq!(saved["removed"], joined["removed"]);
+    assert!(
+        fail(&apply(crossing, slice))
+            .to_lowercase()
+            .contains("revision conflict")
+    );
+    let glued = read();
+    assert_eq!(glued.as_array().unwrap().len(), 5);
+    audio(&["undo", PROJECT]);
+    assert_eq!(read(), initial);
+    audio(&["redo", PROJECT]);
+    assert_eq!(read(), glued);
+}

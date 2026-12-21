@@ -597,6 +597,9 @@ impl Sequence {
                 tool,
             } => {
                 let report = self.apply_note_tool(&pattern, &notes, tool)?;
+                if tool.is_cut() && !report.has_changes() {
+                    return Err("The selected note tool would make no changes".into());
+                }
                 if tool.groups_by_onset() && !report.has_chords() {
                     return Err(
                         "Selection contains no simultaneous chord groups to arpeggiate".into(),

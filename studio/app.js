@@ -18351,7 +18351,8 @@ function beatNoteToolDialog() {
       <label><span id="beats-note-tool-voice">Notes</span><select name="notes" multiple size="6" required></select></label>
       <label>Operation<select name="kind"><option value="quantize">Quantize</option><option value="transpose">Transpose</option>
         <option value="legato">Legato</option><option value="staccato">Staccato</option><option value="set-length">Set length</option>
-        <option value="arpeggiate">Arpeggiate</option></select></label>
+        <option value="arpeggiate">Arpeggiate</option><option value="slice">Slice</option>
+        <option value="chop">Chop</option><option value="glue">Glue</option></select></label>
       <fieldset data-note-tool-fields="quantize">
         ${beatInput('grid','Grid (ticks)',24,1,6144)}
         ${beatInput('strength','Strength (%)',100,0,100,'any')}
@@ -18371,6 +18372,18 @@ function beatNoteToolDialog() {
           <option value="by-onset">Group chords by start tick</option>
         </select></label>
         <p id="beats-arp-grouping-help" class="muted">Grouped chords keep their own duration. Selected notes alone at a tick stay as they are.</p>
+      </fieldset>
+      <fieldset data-note-tool-fields="slice" hidden>
+        ${beatInput('cutTick','Pattern tick',48,0,6144)}
+        <p class="muted">Split each selected note crossing this tick into two separately played notes.</p>
+      </fieldset>
+      <fieldset data-note-tool-fields="chop" hidden>
+        ${beatInput('chopGrid','Step (ticks)',24,1,6144)}
+        ${beatInput('chopGate','Gate (%)',100,0,100,'any')}
+        <p class="muted">Repeat each longer selected note in steps from its own start. Each piece sounds for at least one tick.</p>
+      </fieldset>
+      <fieldset data-note-tool-fields="glue" hidden>
+        <p class="muted">Join touching or overlapping selected notes of the same pitch. The earliest note supplies the velocity and pan.</p>
       </fieldset>
       <p id="beats-note-tool-status" role="status"></p>
       <ul id="beats-note-tool-groups" aria-label="Chord groups and skipped notes" hidden></ul>
@@ -18397,6 +18410,8 @@ function beatNoteToolChange(form,session) {
     Object.assign(tool,{grid:number('arpGrid'),direction:fields.arpDirection.value,range:number('arpRange')})
     if(fields.arpGrouping.value==='by-onset') tool.grouping='by-onset'
   }
+  if(kind==='slice') tool.tick=number('cutTick')
+  if(kind==='chop') Object.assign(tool,{grid:number('chopGrid'),gate:number('chopGate')/100})
   return {op:'note_tool',pattern:session.pattern,notes,tool}
 }
 
@@ -18436,8 +18451,9 @@ function syncBeatNoteTool() {
   const pending=beatDraft('pattern',session.pattern) || change.notes.some(id=>beatDraft('note',beatDraftKey(session.pattern,id)))
   const current=sequenceState().patterns.find(pattern=>pattern.id===session.pattern)
   const arpeggio=change.tool.kind==='arpeggiate'
+  const cut=['slice','chop','glue'].includes(change.tool.kind)
   const grouped=change.tool.grouping==='by-onset'
-  const minimum=arpeggio && !grouped ? 2 : 1
+  const minimum=(arpeggio && !grouped) || change.tool.kind==='glue' ? 2 : 1
   const valid=!stale && !pending && Boolean(current) && form.checkValidity() && change.notes.length>=minimum
   const report=valid && session.signature===JSON.stringify(change)?session.preview:null
   form.elements.kind.disabled=form.elements.notes.disabled=Boolean(session.working)
@@ -18448,7 +18464,9 @@ function syncBeatNoteTool() {
   $('#beats-note-tool-preview').disabled=!valid || Boolean(session.working)
   const added=report?.added ?? []
   const changes=report?.changes ?? []
-  $('#beats-note-tool-apply').disabled=!(changes.length || added.length) || Boolean(session.working)
+  const removed=report?.removed ?? []
+  const unchanged=report?.unchanged ?? []
+  $('#beats-note-tool-apply').disabled=!(changes.length || added.length || removed.length) || Boolean(session.working)
   const status=$('#beats-note-tool-status')
   const addedText=added.length ? ` · ${added.length} added` : ''
   const limited=arpeggio?'tones above MIDI range omitted':'limited by range'
@@ -18457,10 +18475,15 @@ function syncBeatNoteTool() {
   const groupedText=grouped && report
     ? ` · ${groups.length} ${groups.length===1?'chord':'chords'} · ${singletons.length} isolated ${singletons.length===1?'note':'notes'} kept`
     : ''
+  const cutText=cut && report
+    ? `${changes.length} revised · ${added.length} added · ${removed.length} removed · ${unchanged.length} selected kept`
+    : ''
   status.textContent=stale?'The project changed. Review the latest revision before editing.':
     pending?'Apply or discard pending note and pattern edits first.':session.error ||
-    (report?`${changes.length} changed${addedText}${groupedText} · ${report.clamped.length} ${limited}${report.applied_semitones==null?'':` · Applied shift: ${report.applied_semitones} semitones`}`:
-      arpeggio && !grouped && change.notes.length<minimum?'Select at least two notes that start together.':`${change.notes.length} selected`)
+    (report?cutText || `${changes.length} changed${addedText}${groupedText} · ${report.clamped.length} ${limited}${report.applied_semitones==null?'':` · Applied shift: ${report.applied_semitones} semitones`}`:
+      change.notes.length<minimum && minimum===2
+        ? (arpeggio?'Select at least two notes that start together.':'Select at least two notes to glue.')
+        : `${change.notes.length} selected`)
   const groupList=$('#beats-note-tool-groups')
   const summaries=[
     ...groups.map(group=>`Chord at tick ${group.start} · ${group.notes.length} notes · ends at ${group.end}`),
@@ -18475,16 +18498,19 @@ function syncBeatNoteTool() {
     return row
   }))
   const list=$('#beats-note-tool-changes')
-  const entries=[...changes, ...added.map(note => ({id:note.id,after:note}))]
+  const entries=[...changes, ...added.map(note=>({id:note.id,after:note})),
+    ...removed.map(note=>({id:note.id,before:note})),
+    ...unchanged.map(id=>({id}))]
   if(arpeggio) entries.sort((a,b)=>a.after.start-b.after.start)
   list.hidden=!entries.length
-  const displayed=grouped?entries.slice(0,60):entries
+  const displayed=grouped || cut ?entries.slice(0,60):entries
   const rows=displayed.map(change=>{
     const row=document.createElement('li')
     const format=note=>`${beatPitch(note.key)} at ${note.start} for ${note.length} ticks` +
-      (grouped?` · velocity ${note.velocity} · pan ${note.pan}`:'')
-    row.textContent=change.before ? `${change.id}: ${format(change.before)} → ${format(change.after)}`
-      : `${change.id}: Add ${format(change.after)}`
+      (grouped || cut ? ` · velocity ${note.velocity} · pan ${note.pan}` : '')
+    row.textContent=change.before && change.after ? `${change.id}: ${format(change.before)} → ${format(change.after)}`
+      : change.before ? `${change.id}: Remove ${format(change.before)}`
+      : change.after ? `${change.id}: Add ${format(change.after)}` : `${change.id}: Keep unchanged`
     return row
   })
   if(displayed.length<entries.length) {
