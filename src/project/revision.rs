@@ -206,6 +206,20 @@ impl StoredProject {
         })
     }
 
+    // Keep the document copy in a short-lived frame. Keeping a separate
+    // copy in every dispatch arm can exhaust a Studio worker's stack in
+    // unoptimized builds, even though only one arm runs per edit.
+    pub(super) fn edit_document<T>(
+        &mut self,
+        next: u64,
+        change: impl FnOnce(&mut Document) -> Result<T, String>,
+    ) -> Result<(), ProjectError> {
+        let mut edited = self.document.clone();
+        change(&mut edited).map_err(ProjectError::InvalidEdit)?;
+        self.commit_document(edited, next);
+        Ok(())
+    }
+
     pub(super) fn commit_document(&mut self, mut document: Document, next: u64) {
         document.reconcile_layer_comps();
         document.reconcile_draw_selection_sets();

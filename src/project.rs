@@ -3326,11 +3326,8 @@ impl ProjectFile {
                         "editing an inspection hypothesis requires an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_inspection_hypothesis(edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project
+                    .edit_document(revision, |edited| edited.edit_inspection_hypothesis(edit))?;
             }
             ProjectEdit::CaptureInspection(evidence, mode, approved) => {
                 if !approved {
@@ -3344,11 +3341,9 @@ impl ProjectFile {
                             .into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .capture_inspection(*evidence, mode)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| {
+                    edited.capture_inspection(*evidence, mode)
+                })?;
             }
             ProjectEdit::Preferences(prefs) => {
                 if expected_revision.is_none() {
@@ -3385,18 +3380,10 @@ impl ProjectFile {
                         "PDF recognition requires a project revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .install_pdf_ocr(*prepared)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.install_pdf_ocr(*prepared))?;
             }
             ProjectEdit::ImportPdf(input, replace) => {
-                let mut edited = project.document.clone();
-                edited
-                    .attach_pdf(input, replace)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.attach_pdf(input, replace))?;
             }
             ProjectEdit::PlacePenpot(source, allow_loss) => {
                 let mut edited = project.document.clone();
@@ -4079,11 +4066,7 @@ impl ProjectFile {
                         "Saved artwork view edits require an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_artwork_view(edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_artwork_view(edit))?;
             }
             ProjectEdit::ArtworkGuides(edit) => {
                 if expected_revision.is_none() {
@@ -4091,11 +4074,7 @@ impl ProjectFile {
                         "Layout guide edits require an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_artwork_guides(edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_artwork_guides(edit))?;
             }
             ProjectEdit::DrawPerspective(edit) => {
                 if expected_revision.is_none() {
@@ -4103,11 +4082,7 @@ impl ProjectFile {
                         "Draw perspective edits require an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_draw_perspective(&edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_draw_perspective(&edit))?;
             }
             ProjectEdit::LevelControls(edit) => {
                 if expected_revision.is_none() {
@@ -4115,11 +4090,7 @@ impl ProjectFile {
                         "Audio level control edits require an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_level_controls(edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_level_controls(edit))?;
             }
             ProjectEdit::SceneDetection(edit) => {
                 if expected_revision.is_none() {
@@ -4165,18 +4136,10 @@ impl ProjectFile {
                         "Path simplification requires an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .simplify_path(&id, options)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.simplify_path(&id, options))?;
             }
             ProjectEdit::PlacePng(placement) => {
-                let mut edited = project.document.clone();
-                edited
-                    .apply_raster(placement)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.apply_raster(placement))?;
             }
             ProjectEdit::RecordingSlate(edit) => {
                 if expected_revision.is_none() {
@@ -4196,11 +4159,7 @@ impl ProjectFile {
                         "Linked recording edits require an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_recording(edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_recording(edit))?;
             }
             ProjectEdit::EpisodeAudio(settings) => {
                 if expected_revision.is_none() {
@@ -4208,11 +4167,9 @@ impl ProjectFile {
                         "Episode audio edits require an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_episode_audio(settings.map(|settings| *settings))
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| {
+                    edited.edit_episode_audio(settings.map(|settings| *settings))
+                })?;
             }
             ProjectEdit::ThumbnailCrop(crop) => {
                 if expected_revision.is_none() {
@@ -4220,11 +4177,7 @@ impl ProjectFile {
                         "Thumbnail crop edits require an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_thumbnail_crop(crop)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_thumbnail_crop(crop))?;
             }
             ProjectEdit::EpisodeBrand(edit) => {
                 if expected_revision.is_none() {
@@ -4281,11 +4234,7 @@ impl ProjectFile {
                         "Episode publication edits require an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_episode_publication(edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_episode_publication(edit))?;
             }
             ProjectEdit::EpisodeGraphics(edit) => {
                 if expected_revision.is_none() {
@@ -4293,11 +4242,7 @@ impl ProjectFile {
                         "Episode graphics edits require an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_episode_graphics(edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_episode_graphics(edit))?;
             }
             ProjectEdit::EpisodeProduct(edit) => {
                 if expected_revision.is_none() {
@@ -4305,11 +4250,7 @@ impl ProjectFile {
                         "Product insert edits require an expected episode revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_product_insert(*edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_product_insert(*edit))?;
             }
             ProjectEdit::AssetLink(edit) => {
                 if expected_revision.is_none() {
@@ -4317,25 +4258,16 @@ impl ProjectFile {
                         "asset link edits require an expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_asset_link(*edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_asset_link(*edit))?;
             }
             ProjectEdit::PlaceSmart(source, id, x, y) => {
-                let mut edited = project.document.clone();
-                edited
-                    .place_smart_object(source, id, x, y)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| {
+                    edited.place_smart_object(source, id, x, y)
+                })?;
             }
             ProjectEdit::ReplaceSmart(source, id) => {
-                let mut edited = project.document.clone();
-                edited
-                    .replace_smart_object(&id, source)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project
+                    .edit_document(revision, |edited| edited.replace_smart_object(&id, source))?;
             }
             ProjectEdit::PlaceSequence(placement) => {
                 let mut edited = project.document.clone();
@@ -4358,25 +4290,13 @@ impl ProjectFile {
                 project.commit_document(edited, revision);
             }
             ProjectEdit::PlaceMidi(import, id, start) => {
-                let mut edited = project.document.clone();
-                edited
-                    .apply_midi(import, &id, start)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.apply_midi(import, &id, start))?;
             }
             ProjectEdit::RecordMidi(take) => {
-                let mut edited = project.document.clone();
-                edited
-                    .apply_midi_take(take)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.apply_midi_take(take))?;
             }
             ProjectEdit::SetBeatSample(sample) => {
-                let mut edited = project.document.clone();
-                edited
-                    .apply_beat_sample(sample)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.apply_beat_sample(sample))?;
             }
             ProjectEdit::PlaceAaf(import) => {
                 let mut edited = project.document.clone();
@@ -4398,11 +4318,7 @@ impl ProjectFile {
                 if !plan.changed() {
                     return Ok(project.into_snapshot());
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .apply_strip_silence(plan)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.apply_strip_silence(plan))?;
             }
             ProjectEdit::GradientPreset(edit) => {
                 if expected_revision.is_none() {
@@ -4410,11 +4326,7 @@ impl ProjectFile {
                         "gradient preset edits require the expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_gradient_presets(edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_gradient_presets(edit))?;
             }
             ProjectEdit::ImportPluginBounce(take, approved) => {
                 if !approved || expected_revision.is_none() {
@@ -4439,11 +4351,7 @@ impl ProjectFile {
                 project.commit_document(edited, revision);
             }
             ProjectEdit::PlaceObj(placement) => {
-                let mut edited = project.document.clone();
-                edited
-                    .apply_obj(placement)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.apply_obj(placement))?;
             }
             ProjectEdit::SculptEnvironment(placement) => {
                 if expected_revision.is_none() {
@@ -4451,11 +4359,8 @@ impl ProjectFile {
                         "Sculpt environment requires the expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .set_sculpt_environment(*placement)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project
+                    .edit_document(revision, |edited| edited.set_sculpt_environment(*placement))?;
             }
             ProjectEdit::SculptOrganic(edit) => {
                 if expected_revision.is_none() {
@@ -4463,11 +4368,7 @@ impl ProjectFile {
                         "Sculpt brush edits require an expected project revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .edit_sculpt_strokes(*edit)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.edit_sculpt_strokes(*edit))?;
             }
             ProjectEdit::SculptModifiers(edit) => {
                 if expected_revision.is_none() {
@@ -4500,11 +4401,8 @@ impl ProjectFile {
                         "Sculpt physics bake requires the expected revision".into(),
                     ));
                 }
-                let mut edited = project.document.clone();
-                edited
-                    .install_sculpt_physics(*prepared)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project
+                    .edit_document(revision, |edited| edited.install_sculpt_physics(*prepared))?;
             }
             ProjectEdit::SculptComponents(plan) => {
                 if expected_revision.is_none() {
@@ -4520,32 +4418,17 @@ impl ProjectFile {
                 project.commit_document(edited, revision);
             }
             ProjectEdit::SculptDetailSource(source) => {
-                let mut edited = project.document.clone();
-                edited
-                    .set_sculpt_detail_source(source)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project
+                    .edit_document(revision, |edited| edited.set_sculpt_detail_source(source))?;
             }
             ProjectEdit::PlaceGlb(placement) => {
-                let mut edited = project.document.clone();
-                edited
-                    .apply_glb(placement)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.apply_glb(placement))?;
             }
             ProjectEdit::SetTexture(placement) => {
-                let mut edited = project.document.clone();
-                edited
-                    .apply_texture(placement)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.apply_texture(placement))?;
             }
             ProjectEdit::SetMeshMap(placement) => {
-                let mut edited = project.document.clone();
-                edited
-                    .apply_mesh_map(placement)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.apply_mesh_map(placement))?;
             }
             ProjectEdit::ImportMaterialSbs(imported, allow_loss) => {
                 let mut edited = project.document.clone();
@@ -4555,11 +4438,7 @@ impl ProjectFile {
                 project.commit_document(edited, revision);
             }
             ProjectEdit::ApplyMaterial(options) => {
-                let mut edited = project.document.clone();
-                edited
-                    .apply_material_graph(options)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.apply_material_graph(options))?;
             }
             ProjectEdit::ImportSketchDxf(imported, allow_loss) => {
                 let mut edited = project.document.clone();
@@ -4569,11 +4448,7 @@ impl ProjectFile {
                 project.commit_document(edited, revision);
             }
             ProjectEdit::ImportSheet(imported) => {
-                let mut edited = project.document.clone();
-                edited
-                    .apply_sheet_import(imported)
-                    .map_err(ProjectError::InvalidEdit)?;
-                project.commit_document(edited, revision);
+                project.edit_document(revision, |edited| edited.apply_sheet_import(imported))?;
             }
             ProjectEdit::CommentRevision(target, text) => {
                 if expected_revision.is_none() {
