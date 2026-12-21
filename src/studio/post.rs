@@ -901,6 +901,23 @@ impl Studio {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let file = ProjectFile::new(path);
                 match action {
+                    SelectionTransfer::ExportReview | SelectionTransfer::Export => {
+                        let request: liris::SelectionExportRequest =
+                            decode(&body, "Invalid selection export request")?;
+                        if matches!(action, SelectionTransfer::ExportReview) {
+                            let review = file
+                                .review_selection_export(&request)
+                                .map_err(ApiError::edit)?;
+                            return Ok(json_reply(StatusCode::OK, json!(review)));
+                        }
+                        let content_type = match request.format {
+                            liris::SelectionExportFormat::Png => PNG,
+                            liris::SelectionExportFormat::Svg => SVG,
+                            liris::SelectionExportFormat::Pdf => "application/pdf",
+                        };
+                        let bytes = file.export_selection(&request).map_err(ApiError::edit)?;
+                        Ok(response(StatusCode::OK, content_type, bytes))
+                    }
                     SelectionTransfer::Copy => {
                         let request: CopySelectionRequest =
                             decode(&body, "Invalid copy selection")?;

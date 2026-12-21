@@ -49,6 +49,7 @@ mod components;
 mod compound;
 mod draw_appearance;
 mod envelope;
+mod selection_export;
 use components::{ComponentEdit, ComponentLibrary};
 use compound::{Compound, CompoundEdit};
 use draw_appearance::{
@@ -369,6 +370,7 @@ pub use sculpt::{
     USD_MAX_BYTES, USDZ_MAX_BYTES, is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
+pub use selection_export::{SelectionExportFormat, SelectionExportRequest, SelectionExportReview};
 use timeline::captions::CaptionTracks;
 pub use timeline::captions::{
     CaptionFormat, CaptionGesture, CaptionGestureKind, CaptionGesturePlan, MAX_CAPTION_BYTES,

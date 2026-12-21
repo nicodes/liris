@@ -6232,3 +6232,10 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   max-height: 18rem;
   object-fit: contain;
 }
+
+#selection-export {
+  box-sizing: border-box;
+  width: min(28rem, calc(100vw - 2rem));
+  overflow-wrap: anywhere;
+}
+#selection-export select { max-width: 100%; }

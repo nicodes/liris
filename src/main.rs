@@ -131,6 +131,8 @@ const DRAW_VERBS: &[&str] = &[
     "selection",
     "inspect",
     "copy-selection",
+    "preview-selection-export",
+    "export-selection",
     "preview-paste",
     "paste-selection",
     "bounds",

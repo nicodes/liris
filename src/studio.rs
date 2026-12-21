@@ -5247,6 +5247,8 @@ where
 
 enum SelectionTransfer {
     Copy,
+    ExportReview,
+    Export,
     Preview,
     Paste,
 }
@@ -6040,6 +6042,8 @@ impl Post {
         }
         if let Some(action) = match endpoint {
             "copy-selection" => Some(SelectionTransfer::Copy),
+            "preview-selection-export" => Some(SelectionTransfer::ExportReview),
+            "export-selection" => Some(SelectionTransfer::Export),
             "preview-paste" => Some(SelectionTransfer::Preview),
             "paste-selection" => Some(SelectionTransfer::Paste),
             _ => None,
@@ -9909,9 +9913,10 @@ where
             6 * liris::PROJECT_HANDOFF_MAX_BYTES + 256,
             "Expected a bounded handoff note request",
         ),
-        Post::SelectionTransfer(_, SelectionTransfer::Copy) => {
-            (JSON, 64 * 1024, "Expected bounded selection IDs")
-        }
+        Post::SelectionTransfer(
+            _,
+            SelectionTransfer::Copy | SelectionTransfer::ExportReview | SelectionTransfer::Export,
+        ) => (JSON, 64 * 1024, "Expected bounded selection IDs"),
         Post::SelectionTransfer(..) => (
             JSON,
             liris::MAX_SELECTION_BYTES + 1024,

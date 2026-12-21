@@ -35,6 +35,8 @@ pub(super) const VERBS: &[&str] = &[
     "inspect",
     "boards",
     "copy-selection",
+    "preview-selection-export",
+    "export-selection",
     "preview-paste",
     "paste-selection",
     "view-bounds",

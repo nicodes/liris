@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0087d3b95ad6554401b802ddec410a0e632aeba9c11c21c4a02ef73427c6756b -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a76842258ad5b515c97bc196bd1c60b1af29de30540b256477d26cfbed88e613 -->
 
 # Liris
 
@@ -7577,3 +7577,16 @@ liris photo apply corner.json "$change" --if-revision 2
 ```
 
 Inspect the returned change and use its three points and original brush with **preview-repair** before applying. A declined suggestion provides a reason and no edit. The workflow needs two coherent opaque tones around one small spot. Complex or curved edges, weak contrast, partial support and visible detail near the brush may cause a refusal. Use manual Guided corner, protect nearby detail or try a sampled repair when needed.
+
+### Export selected artwork
+
+In Draw or Canvas, select the artwork and choose **Export selection** from the project menu. Choose transparent PNG, SVG or vector PDF, then review the crop before downloading.
+
+```text
+liris draw preview-selection-export poster.json --ids badge --format png --if-revision 4
+liris draw export-selection poster.json badge.png --ids badge --format png --if-revision 4
+```
+
+Omit the IDs to use the saved selection. Use `-` as output to write bytes to stdout. The preview reports the crop's document position and whole-unit dimensions. The export starts at its own top-left origin. The original project and its history stay intact.
+
+Visible locked artwork exports with its group. Hidden artwork and guides are omitted. Pick a clipped group to preserve its clip. Vector files can retain shapes behind the clip as editable geometry. Choose PNG to deliver only painted pixels or to include raster artwork. Selections that need unsupported live dependencies or a backdrop are refused.

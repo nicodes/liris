@@ -426,6 +426,7 @@ function mount() {
     <section id="project-menu" popover aria-labelledby="project-heading" tabindex="-1" autofocus>
       <h2 id="project-heading">Projects</h2>
       <button type="button" id="copy-selection" data-action="copy-selection" hidden>${icon('copy')}Copy selection</button>
+      <button type="button" id="export-selection" data-action="export-selection" hidden>${icon('download')}Export selection</button>
       <button type="button" id="paste-selection" data-action="paste-selection" hidden>${icon('clipboard')}Paste selection…</button>
       <label class="project-filter">Filter projects by name
         <input id="project-filter" type="search" aria-controls="project-list" autocomplete="off">
@@ -904,6 +905,23 @@ function mount() {
       <button type="button" id="stroke-outline-close">Close</button>
       <button type="button" id="stroke-outline-save" class="cta" disabled>Apply outline</button>
     </div>
+  </dialog>
+  <dialog id="selection-export" aria-labelledby="selection-export-title">
+    <form id="selection-export-form">
+      <div class="between"><h2 id="selection-export-title">Export selection</h2>
+        <button type="button" id="selection-export-close" aria-label="Close">${icon('x')}</button></div>
+      <p>Crop visible artwork to its own bounds. Visible locked art is included. Neighbors, guides and hidden art are omitted.</p>
+      <label>Selection format<select id="selection-export-format">
+        <option value="png">Transparent PNG</option>
+        <option value="svg">Standalone SVG</option>
+        <option value="pdf">Vector PDF</option>
+      </select></label>
+      <p id="selection-export-status" role="status"></p>
+      <div class="cluster">
+        <button type="button" id="selection-export-review">Review bounds</button>
+        <button type="submit" class="cta" id="selection-export-download" disabled>Download selection</button>
+      </div>
+    </form>
   </dialog>
   <dialog id="selection-transfer" aria-labelledby="selection-transfer-title">
     <form id="selection-transfer-form">
@@ -6402,6 +6420,8 @@ function syncWorkspace() {
   $('#project-menu [data-action="gradient-presets-open"]').hidden = !['draw','canvas'].includes(mode)
   $('#project-menu [data-action="plugin-bounce-open"]').hidden = mode !== 'audio'
   $('#copy-selection').hidden = $('#paste-selection').hidden = !hasArtworkViewport()
+  $('#export-selection').hidden = !hasArtworkViewport() || !['draw','canvas'].includes(mode)
+    || Boolean(doc?.publication)
   $('#project-menu [data-action="place-png"]').hidden = video || audio || docs || sculpt
   for (const action of ['place-smart', 'place-smart-stack', 'photo-layer-comps']) $('#project-menu [data-action="' + action + '"]').hidden = !photo
   $('#project-menu [data-action="artwork-find-open"]').hidden = !['draw','canvas'].includes(mode)
@@ -38941,6 +38961,94 @@ function transferRequest(endpoint, body) {
     {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
 }
 
+let selectionExportSession
+let selectionExportDialog, selectionExportForm, selectionExportFormat
+let selectionExportReview, selectionExportDownload, selectionExportStatus
+
+function openSelectionExport() {
+  const ids = selectionClipboardIds()
+  if (!ids.length) { say('Select artwork to export'); return }
+  const menu = $('#project-menu')
+  if (menu.matches(':popover-open')) menu.hidePopover()
+  selectionExportSession = {prefix:projectPrefix, revision:doc.revision, ids, approved:null, pending:false}
+  selectionExportForm.reset()
+  selectionExportReview.disabled = false
+  selectionExportFormat.disabled = false
+  selectionExportDownload.disabled = true
+  selectionExportStatus.textContent = 'Review the crop before downloading.'
+  selectionExportDialog.showModal()
+  selectionExportFormat.focus()
+}
+
+function selectionExportCurrent(session) {
+  return selectionExportSession === session && selectionExportDialog.open
+    && session.prefix === projectPrefix && session.revision === doc?.revision
+}
+
+async function doSelectionExport(download) {
+  const session = selectionExportSession
+  if (!session || session.pending) return
+  if (!selectionExportCurrent(session)) {
+    selectionExportStatus.textContent = 'The project changed. Open Export selection again to review the new revision.'
+    selectionExportDownload.disabled = true
+    return
+  }
+  const format = selectionExportFormat.value
+  if (download && session.approved !== format) return
+  session.pending = true
+  session.approved = null
+  selectionExportDownload.disabled = selectionExportReview.disabled = selectionExportFormat.disabled = true
+  selectionExportStatus.textContent = download ? 'Preparing download…' : 'Measuring selected artwork…'
+  try {
+    const body = {revision:session.revision, ids:session.ids, format}
+    if (download) {
+      const response = await fetch(session.prefix + '/export-selection', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+      })
+      if (!response.ok) await jsonReply(response)
+      const blob = await response.blob()
+      if (!selectionExportCurrent(session)) throw Error('The project changed during export. Review the new revision.')
+      saveDownload(blob, 'selection.' + format)
+      selectionExportStatus.textContent = 'Selection downloaded.'
+    } else {
+      const review = await transferRequest('preview-selection-export', body)
+      if (!selectionExportCurrent(session)) throw Error('The project changed during review. Open Export selection again.')
+      const [x,y,width,height] = review.bounds
+      const skipped = review.skipped.length ? ` Skipped ${review.skipped.length} nonrendering selection entries.` : ''
+      selectionExportStatus.textContent = `${width} × ${height} at document X ${x}, Y ${y}. ${review.roots.length} selection roots.${skipped}`
+    }
+    session.approved = format
+  } catch (error) {
+    if (selectionExportSession === session) selectionExportStatus.textContent = error.message
+  } finally {
+    if (selectionExportSession === session) {
+      session.pending = false
+      selectionExportReview.disabled = selectionExportFormat.disabled = false
+      selectionExportDownload.disabled = session.approved !== format
+    }
+  }
+}
+function setupSelectionExport() {
+  selectionExportDialog = $('#selection-export')
+  selectionExportForm = $('#selection-export-form')
+  selectionExportFormat = $('#selection-export-format')
+  selectionExportReview = $('#selection-export-review')
+  selectionExportDownload = $('#selection-export-download')
+  selectionExportStatus = $('#selection-export-status')
+  selectionExportFormat.addEventListener('change', () => {
+    if (selectionExportSession) selectionExportSession.approved = null
+    selectionExportDownload.disabled = true
+    selectionExportStatus.textContent = 'Review the crop before downloading.'
+  })
+  selectionExportReview.addEventListener('click', () => doSelectionExport(false))
+  selectionExportForm.addEventListener('submit', event => { event.preventDefault(); doSelectionExport(true) })
+  $('#selection-export-close').addEventListener('click', () => selectionExportDialog.close())
+  selectionExportDialog.addEventListener('close', () => {
+    selectionExportSession = null
+    focusControl($('.project-name'))
+  })
+}
+
 function selectionTransferDialog(copy) {
   const dialog = $('#selection-transfer'), form = $('#selection-transfer-form')
   const data = $('#selection-transfer-data')
@@ -39081,6 +39189,7 @@ function checkSelectionTransferRevision() {
 }
 
 function setupSelectionTransfer() {
+  setupSelectionExport()
   const dialog = $('#selection-transfer')
   $('#selection-transfer-close').addEventListener('click', () => dialog.close())
   dialog.addEventListener('close', () => {
@@ -39925,6 +40034,7 @@ document.addEventListener('click', async event => {
     tab = 'design'
     focusLeaf(value)
   }
+  else if (action === 'export-selection') openSelectionExport()
   else if (action === 'copy-selection') { if (!copyStudioSelection()) say('Select a layer or group first') }
   else if (action === 'paste-selection' && hasArtworkViewport()) openSelectionPaste()
   else if (action === 'panel') toggleInspector()

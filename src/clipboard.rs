@@ -9,7 +9,7 @@ use crate::{
 };
 
 pub const MAX_SELECTION_BYTES: usize = 8 * 1024 * 1024;
-const MAX_NODES: usize = 512;
+pub(super) const MAX_NODES: usize = 512;
 const FORMAT: &str = "liris-selection";
 
 #[derive(Serialize)]
@@ -83,7 +83,7 @@ fn check_size(layers: &[Layer], groups: &[Group]) -> Result<(), String> {
     Ok(())
 }
 
-fn collect<'a>(
+pub(super) fn collect<'a>(
     document: &'a Document,
     hierarchy: &Hierarchy<'a>,
     id: &'a str,
@@ -97,7 +97,7 @@ fn collect<'a>(
     }
 }
 
-fn translated_layer(layer: &mut Layer, transform: Matrix) -> Result<(), String> {
+pub(super) fn translated_layer(layer: &mut Layer, transform: Matrix) -> Result<(), String> {
     let matrix = transform.compose(layer.transform.unwrap_or(Matrix::IDENTITY))?;
     layer.transform = (matrix != Matrix::IDENTITY).then_some(matrix);
     Ok(())
