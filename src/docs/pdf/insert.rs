@@ -139,7 +139,12 @@ impl Pdf {
     ) -> Result<(), String> {
         let edit = &self.pages[self.position(page)?];
         let artwork = edit.artwork(source)?;
-        if !artwork.widgets.is_empty() {
+        if !artwork.widgets.is_empty()
+            || self
+                .authored_fields
+                .iter()
+                .any(|field| field.page == edit.id)
+        {
             return Err("Cannot duplicate a PDF page with interactive form widgets".into());
         }
         if self.placed_text.iter().any(|item| item.page == edit.id) {

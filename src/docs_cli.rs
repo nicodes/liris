@@ -53,6 +53,8 @@ pub(super) const VERBS: &[&str] = &[
     "read-pdf-ocr",
     "correct-pdf-ocr",
     "read-pdf-form",
+    "preview-pdf-field",
+    "add-pdf-field",
     "preview-pdf-page",
     "set-pdf-field",
     "search-pdf",

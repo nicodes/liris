@@ -106,7 +106,7 @@ fn write_document(
         .iter()
         .map(|page| page.object)
         .collect::<BTreeSet<_>>();
-    let forms = super::form::write(pdf, source, &mut output)?;
+    let forms = super::form::write(pdf, source, &mut output, &page_objects)?;
     let mut annotations = forms.widgets;
 
     let annotation_objects = pdf

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 87a2c74cccf6c54614a781c45a6e4f766c82ec5d3f14468ab39c985b651f6b12 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 09b8270286b60a906846a9754f9ce038b44f0d948619f37a2b0592aab3bd9223 -->
 
 # Liris
 
@@ -7042,6 +7042,19 @@ For an image-only `ledger.pdf`, check the page ID with `read-pdf` and the word I
 ```
 
 The project saves the recognized words, confidence and bounds. Corrections change the searchable text and leave the page image intact. You can reopen, review and export without Tesseract. Use the redacted copy workflow below to conceal both the underlying pixels and the search layer.
+
+### Add editable text and checkbox fields to a PDF
+
+In **Docs → PDF pages**, choose a page and open **Add form field**. Enter a flat field name, choose Text or Checkbox, and set left, top, right and bottom in displayed points. Center on page can set initial bounds. Preview the widget's position before creating it, then use the ordinary **Form fields** controls to fill it. Undo removes a newly added field.
+
+```text
+liris docs preview-pdf-field form.json visitor --page page-4 --name Visitor --type text --bounds 24,60,144,81 --if-revision 0
+liris docs add-pdf-field form.json visitor --page page-4 --name Visitor --type text --bounds 24,60,144,81 --if-revision 0
+liris docs set-pdf-field form.json visitor --text 'Café visitor' --if-revision 1
+liris docs export-pdf form.json editable.pdf --if-revision 2
+```
+
+New widgets remain editable in the exported PDF and carry visible appearances and typed values. Bounds follow the page crop and rotation. Text uses WinAnsi, with optional multiple lines. A new field needs a unique name and room inside the visible page without overlapping other widgets. Review pending redactions separately. Field scripts, buttons and other control types are outside this workflow.
 
 ### Fill forms and make a separate redacted PDF
 

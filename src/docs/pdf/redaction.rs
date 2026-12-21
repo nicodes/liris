@@ -200,7 +200,7 @@ pub(super) fn ocr_raster(
     position: usize,
     dpi: u32,
 ) -> Result<(u32, u32, Vec<u8>), String> {
-    if let Some(reason) = unsupported(source) {
+    if let Some(reason) = unsupported(pdf, source) {
         return Err(reason.into());
     }
     let layout = page_layout(pdf, source, page, position, f64::from(dpi) / 72.0)?;
@@ -219,8 +219,8 @@ pub(super) fn ocr_raster(
     Ok((layout.width_px, layout.height_px, result))
 }
 
-fn unsupported(source: &Source) -> Option<&'static str> {
-    if !source.form.fields.is_empty() {
+fn unsupported(pdf: &Pdf, source: &Source) -> Option<&'static str> {
+    if !source.form.fields.is_empty() || !pdf.authored_fields.is_empty() {
         return Some(
             "PDFs with interactive form widgets are outside the complete redaction renderer",
         );
@@ -257,7 +257,7 @@ fn unsupported(source: &Source) -> Option<&'static str> {
 
 pub(super) fn review(pdf: &Pdf, source: &Source, dpi: u32) -> Result<Value, String> {
     let pages = layouts(pdf, source, dpi)?;
-    let document_error = unsupported(source);
+    let document_error = unsupported(pdf, source);
     let mut ready = !pdf.redactions.is_empty() && document_error.is_none();
     let mut reports = Vec::new();
     for layout in &pages {
@@ -290,7 +290,7 @@ pub(super) fn export(pdf: &Pdf, source: &Source, dpi: u32) -> Result<Vec<u8>, St
     if pdf.redactions.is_empty() {
         return Err("save at least one PDF redaction region before exporting".into());
     }
-    if let Some(reason) = unsupported(source) {
+    if let Some(reason) = unsupported(pdf, source) {
         return Err(reason.into());
     }
     let pages = layouts(pdf, source, dpi)?;

@@ -219,6 +219,8 @@ pub(crate) struct Pdf {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     form_values: BTreeMap<String, PdfFieldValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    authored_fields: Vec<form::AuthoredField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     placed_text: Vec<placed_text::Label>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     redactions: Vec<redaction::Redaction>,
@@ -244,6 +246,9 @@ pub(crate) enum PdfEdit {
     },
     RemoveRedaction {
         id: String,
+    },
+    AddField {
+        field: form::AddField,
     },
     SetField {
         id: String,
@@ -544,8 +549,9 @@ impl Pdf {
             item.bounds
                 .verify_within(self.page(source, item.page)?.crop)?;
         }
+        self.validate_authored_fields(source)?;
         for (id, value) in &self.form_values {
-            let field = source.form.field(id)?;
+            let field = source.form.effective_field(self, source, id)?;
             if field.read_only()
                 || !field
                     .widgets
@@ -584,6 +590,12 @@ impl Pdf {
                 }
             }
             PdfEdit::SetRedaction { id, page, bounds } => {
+                if !self.authored_fields.is_empty() {
+                    return Err(
+                        "Pending redactions cannot be combined with authored PDF form fields"
+                            .into(),
+                    );
+                }
                 let page = self.pages[self.position(&page)?].id;
                 self.check_shared_stream_redaction(source, page)?;
                 let item = redaction::Redaction {
@@ -614,8 +626,9 @@ impl Pdf {
             PdfEdit::RemoveRedaction { id } => {
                 remove(&mut self.redactions, &id, |entry| &entry.id)?
             }
+            PdfEdit::AddField { field } => self.add_authored_field(source, field)?,
             PdfEdit::SetField { id, value } => {
-                let field = source.form.field(&id)?;
+                let field = source.form.effective_field(self, source, &id)?;
                 if field.read_only() {
                     return Err("PDF field is read-only".into());
                 }
@@ -660,13 +673,15 @@ impl Pdf {
                 self.redactions.retain(|item| item.page != page);
                 self.placed_text.retain(|item| item.page != page);
                 self.ocr.remove(&page);
+                self.authored_fields.retain(|field| field.page != page);
                 self.form_values.retain(|id, _| {
-                    source.form.field(id).is_ok_and(|field| {
-                        field
-                            .widgets
-                            .iter()
-                            .any(|widget| self.pages.iter().any(|page| page.id == widget.page))
-                    })
+                    self.authored_fields.iter().any(|field| field.id == *id)
+                        || source.form.field(id).is_ok_and(|field| {
+                            field
+                                .widgets
+                                .iter()
+                                .any(|widget| self.pages.iter().any(|page| page.id == widget.page))
+                        })
                 });
             }
             PdfEdit::SetPageText {
@@ -966,6 +981,7 @@ impl crate::Document {
             bookmarks: None,
             placed_text: Vec::new(),
             form_values: BTreeMap::new(),
+            authored_fields: Vec::new(),
             redactions: Vec::new(),
             ocr: BTreeMap::new(),
         };

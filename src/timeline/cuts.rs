@@ -162,6 +162,11 @@ impl Document {
                     .map_err(|error| error.to_string());
             }
             Change::RenderClipGain { id } => return self.preview_render_clip_gain(id),
+            Change::EditPdf {
+                edit: crate::docs::pdf::PdfEdit::AddField { field },
+            } => {
+                return self.preview_pdf_field(field);
+            }
             Change::JoinThroughEdit(edit) => {
                 return self.preview_join_through_edit(&edit.left, &edit.right);
             }

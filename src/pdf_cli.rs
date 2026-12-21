@@ -38,6 +38,8 @@ pub(super) const VERBS: &[&str] = &[
     "read-pdf-ocr",
     "correct-pdf-ocr",
     "read-pdf-form",
+    "preview-pdf-field",
+    "add-pdf-field",
     "preview-pdf-page",
     "set-pdf-field",
     "search-pdf",
@@ -75,6 +77,8 @@ fn requires_revision(verb: &str) -> bool {
         || matches!(
             verb,
             "insert-pdf-blank-page"
+                | "preview-pdf-field"
+                | "add-pdf-field"
                 | "duplicate-pdf-page"
                 | "set-pdf-page-crop"
                 | "reset-pdf-page-crop"
@@ -96,6 +100,7 @@ pub(super) fn help() -> Value {
             "scope":"The crop hides content in previews and local search. Ordinary PDF export retains source artwork and searchable content outside the crop. Changes that clip annotations, placed text, saved search locations or form widgets are refused. Pages with saved recognition or pending redactions cannot change crop.",
             "batch_example":{"op":"edit_pdf","edit":{"kind":"set_page_crop","page":"page-5","bounds":[15,35,190,135]}}},
         "bookmarks":"Read and edit an ordered flat outline of local page destinations. New or retargeted bookmarks fit the whole page. Existing checked /Fit and /XYZ destinations persist through edited PDF export. Unsupported outlines block editable export. Image-only redaction export contains no outline titles or destinations.",
+        "form_authoring":"Add editable text and checkbox fields in displayed top-left points. Review geometry at a saved revision before creating the field. Flat unique names and visible non-overlapping widgets are required. The form stores the normal PDF value and static appearances for external readers.",
         "search":"Case-insensitive, whitespace-normalized matches from supported simple font text. Reports missing or simplified content per page. Search locations save a result's source coordinates and stable page ID.",
         "signatures":"Sign a saved PDF copy with a local PKCS#12 identity. Supply its passphrase on standard input. Inspect signature integrity and byte coverage on a local PDF without assessing certificate trust.",
         "security":"Discover local qpdf, open supported encrypted PDFs with a known password supplied on standard input, and export a new password-required AES-256 copy. Native projects contain the authorized editable source.",
@@ -239,6 +244,20 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             vec![page_option()],
             "FILE [--page ID]",
             "form.json --page page-3",
+        ),
+        "preview-pdf-field" | "add-pdf-field" => (
+            vec![file, argument("field", "new-stable-pdf-field-id", true)],
+            vec![
+                option("page", "stable-pdf-page-id", true),
+                option("name", "flat-unique-field-name", true),
+                option("type", "text|checkbox", true),
+                option("bounds", "four displayed top-left point coordinates", true),
+                option("multiline", "true|false", false),
+                option("text", "win-ansi-text", false),
+                option("checked", "true|false", false),
+            ],
+            "FILE ID --page PAGE --name NAME --type text|checkbox --bounds X0,Y0,X1,Y1 [--multiline BOOL] [--text TEXT | --checked BOOL]",
+            "form.json visitor --page page-3 --name Visitor --type text --bounds 24,60,144,81",
         ),
         "set-pdf-field" => (
             vec![file, argument("field", "stable-pdf-field-id", true)],
@@ -534,6 +553,12 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 _ => snapshot.document.search_pdf(&args[1], page)?,
             }
         }
+        "preview-pdf-field" => {
+            let edit = edit(verb, &args[1], flags)?;
+            snapshot
+                .document
+                .preview_edit(json!({"op":"edit_pdf","edit":edit}))?
+        }
         "recognize-pdf" => {
             let language = required(&mut flags, "--language")?;
             let dpi = flags
@@ -703,12 +728,24 @@ pub(super) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             let subject = if count == 1 { "" } else { &args[1] };
             let edit = edit(verb, subject, flags)?;
             let inserted = edit["at"].as_u64().map(|at| at as usize);
+            let field = if verb == "add-pdf-field" {
+                Some(
+                    snapshot
+                        .document
+                        .preview_edit(json!({"op":"edit_pdf","edit":edit}))?,
+                )
+            } else {
+                None
+            };
             let batch = EditBatch::try_from(vec![json!({"op":"edit_pdf","edit":edit})])
                 .map_err(|error| error.to_string())?;
             let saved = project
                 .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
                 .map_err(|error| error.to_string())?;
             let mut receipt = json!({"action":verb,"revision":saved.revision});
+            if let Some(field) = field {
+                receipt["field"] = field;
+            }
             if let Some(position) = inserted {
                 receipt["page"] = json!(saved.document.pdf_page_id_at(position));
                 receipt["position"] = json!(position);
@@ -768,6 +805,32 @@ fn edit(verb: &str, id: &str, mut flags: BTreeMap<&str, &str>) -> Result<Value> 
             json!({"kind":"set_redaction","id":id,"page":page,"bounds":bounds})
         }
         "remove-pdf-redaction" => json!({"kind":"remove_redaction","id":id}),
+        "preview-pdf-field" | "add-pdf-field" => {
+            let page = required(&mut flags, "--page")?;
+            let name = required(&mut flags, "--name")?;
+            let field_type = required(&mut flags, "--type")?;
+            let bounds = bounds(&mut flags)?;
+            let multiline = flags
+                .remove("--multiline")
+                .map(str::parse::<bool>)
+                .transpose()
+                .map_err(|_| "--multiline expects true or false")?
+                .unwrap_or(false);
+            let mut field = json!({"id":id,"page":page,"name":name,"field_type":field_type,"bounds":bounds,"multiline":multiline});
+            match (flags.remove("--text"), flags.remove("--checked")) {
+                (Some(text), None) => field["value"] = json!(text),
+                (None, Some(checked)) => {
+                    field["value"] = json!(
+                        checked
+                            .parse::<bool>()
+                            .map_err(|_| "--checked expects true or false")?
+                    )
+                }
+                (None, None) => {}
+                _ => return Err("Choose at most one initial value with --text or --checked".into()),
+            }
+            json!({"kind":"add_field","field":field})
+        }
         "set-pdf-field" => {
             let value = match (flags.remove("--text"), flags.remove("--checked")) {
                 (Some(text), None) => json!(text),

@@ -576,3 +576,149 @@ fn pdf_placed_text_before_redaction_cannot_leak_as_text_in_flattened_output() {
             .is_empty()
     );
 }
+
+fn new_field(id: &str, page: &str, name: &str, kind: &str, bounds: [f64; 4]) -> Value {
+    json!({"op":"edit_pdf","edit":{"kind":"add_field","field":{
+        "id":id,"page":page,"name":name,"field_type":kind,"bounds":bounds
+    }}})
+}
+
+#[test]
+fn authored_form_widgets_round_trip_with_real_appearances_and_stable_page_placement() {
+    let mut doc = Document::from_pdf(PdfInput::read(file(false)).unwrap()).unwrap();
+    let text = new_field(
+        "visitor",
+        "page-6",
+        "Visitor",
+        "text",
+        [20., 40., 130., 64.],
+    );
+    let review = doc.preview_edit(text.clone()).unwrap();
+    close(
+        &review["widgets"][0]["display_bounds"],
+        [20., 40., 130., 64.],
+    );
+    assert_eq!(review["value"], "");
+    assert_eq!(doc.read_pdf_form(None).unwrap()["fields"], json!([]));
+    doc.edit(&[text,json!({"op":"edit_pdf","edit":{"kind":"insert_blank_page","at":3,"width":200,"height":100}})]).unwrap();
+    let last = doc.pdf_page_id_at(3).unwrap();
+    doc.edit(&[
+        new_field(
+            "checked",
+            &last,
+            "Received",
+            "checkbox",
+            [60., 20., 76., 36.],
+        ),
+        json!({"op":"edit_pdf","edit":{"kind":"set_field","id":"visitor","value":"Café visitor"}}),
+        json!({"op":"edit_pdf","edit":{"kind":"set_field","id":"checked","value":true}}),
+        json!({"op":"edit_pdf","edit":{"kind":"move_page","page":last,"to":2}}),
+    ])
+    .unwrap();
+    let form = doc.read_pdf_form(None).unwrap();
+    assert_eq!(form["fields"][0]["widgets"][0]["position"], 3);
+    assert_eq!(form["fields"][1]["widgets"][0]["position"], 2);
+    let output = doc.export_pdf_document().unwrap();
+    let parsed = parse::File::read(Arc::from(output.clone())).unwrap();
+    let catalog = parsed.dict(parsed.root).unwrap();
+    let form_ref = parse::get(catalog, b"AcroForm").unwrap();
+    let form_dict = parsed.resolve(form_ref).unwrap().dict().unwrap();
+    let fields = parse::get(form_dict, b"Fields").unwrap().array().unwrap();
+    assert_eq!(fields.len(), 2);
+    for item in fields {
+        let field = parsed.dict(item.reference().unwrap()).unwrap();
+        let widget = parse::get(field, b"Kids").unwrap().array().unwrap()[0]
+            .reference()
+            .unwrap();
+        let widget = parsed.dict(widget).unwrap();
+        assert_eq!(
+            parse::get(widget, b"Subtype").unwrap().name(),
+            Some(b"Widget".as_slice())
+        );
+        assert!(parse::get(widget, b"AP").is_some());
+        assert!(parse::get(widget, b"AA").is_none());
+    }
+    let mut reopened = Document::from_pdf(PdfInput::read(output).unwrap()).unwrap();
+    let restored = reopened.read_pdf_form(None).unwrap();
+    assert_eq!(restored["fields"][0]["value"], "Café visitor");
+    close(
+        &restored["fields"][0]["widgets"][0]["display_bounds"],
+        [20., 40., 130., 64.],
+    );
+    assert_eq!(restored["fields"][1]["value"], true);
+    close(
+        &restored["fields"][1]["widgets"][0]["display_bounds"],
+        [60., 20., 76., 36.],
+    );
+    let check_id = restored["fields"][1]["id"].as_str().unwrap();
+    reopened
+        .edit(&[json!({"op":"edit_pdf","edit":{"kind":"set_field","id":check_id,"value":false}})])
+        .unwrap();
+    assert_eq!(
+        reopened.read_pdf_form(None).unwrap()["fields"][1]["value"],
+        false
+    );
+}
+
+#[test]
+fn field_authoring_refuses_partial_geometry_duplicates_actions_and_redactions() {
+    let mut doc = Document::from_pdf(PdfInput::read(file(false)).unwrap()).unwrap();
+    let field = new_field("first", "page-4", "Delivery", "text", [24., 60., 144., 81.]);
+    doc.edit(std::slice::from_ref(&field)).unwrap();
+    let first = doc.read_pdf_form(None).unwrap();
+    for (bad, reason) in [
+        (
+            new_field("next", "page-4", "Delivery", "text", [24., 90., 144., 111.]),
+            "unique",
+        ),
+        (
+            new_field("next", "page-4", "Two.part", "text", [24., 90., 144., 111.]),
+            "periods",
+        ),
+        (
+            new_field("next", "page-4", "Overlay", "text", [30., 64., 124., 78.]),
+            "overlap",
+        ),
+        (
+            new_field(
+                "next",
+                "page-4",
+                "Off-page",
+                "checkbox",
+                [-1., 60., 15., 82.],
+            ),
+            "outside",
+        ),
+        (
+            new_field(
+                "next",
+                "page-4",
+                "Thin box",
+                "checkbox",
+                [24., 90., 26., 130.],
+            ),
+            "at least 4",
+        ),
+        (
+            new_field("next", "page-4", "Active", "button", [150., 60., 190., 82.]),
+            "unknown variant",
+        ),
+    ] {
+        assert!(
+            doc.preview_edit(bad.clone()).unwrap_err().contains(reason),
+            "{reason}"
+        );
+        assert!(doc.edit(&[bad]).unwrap_err().contains(reason), "{reason}");
+        assert_eq!(doc.read_pdf_form(None).unwrap(), first);
+    }
+    for bad in [
+        json!({"op":"edit_pdf","edit":{"kind":"duplicate_page","page":"page-4","at":3}}),
+        json!({"op":"edit_pdf","edit":{"kind":"set_page_crop","page":"page-4","bounds":[80,0,612,792]}}),
+        json!({"op":"edit_pdf","edit":{"kind":"set_redaction","id":"secure","page":"page-6","bounds":[10,10,20,20]}}),
+    ] {
+        assert!(doc.edit(&[bad]).is_err());
+    }
+    doc.edit(&[json!({"op":"edit_pdf","edit":{"kind":"remove_page","page":"page-4"}})])
+        .unwrap();
+    assert_eq!(doc.read_pdf_form(None).unwrap()["fields"], json!([]));
+}

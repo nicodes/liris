@@ -31,6 +31,9 @@ pub(super) fn extract(
     if ids.is_empty() || ids.len() > super::PDF_MAX_PAGES || ids.iter().any(String::is_empty) {
         return Err("Choose a nonempty ordered set of saved PDF page IDs".into());
     }
+    if !pdf.authored_fields.is_empty() {
+        return Err("PDF page extraction does not support forms".into());
+    }
     let catalog = source.file.dict(source.file.root)?;
     for key in [b"AcroForm".as_slice(), b"OCProperties", b"Perms"] {
         if get(catalog, key).is_some() {

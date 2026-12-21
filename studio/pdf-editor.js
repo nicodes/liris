@@ -198,6 +198,36 @@ const PdfEditor = (() => {
           </div>
         </section>
         <section class="pdf-annotations" aria-label="Page annotations">
+          <details id="pdf-author-field">
+            <summary>Add form field</summary>
+            <form id="pdf-author-field-form">
+              <label>Field name<input name="name" type="text" maxlength="256" required></label>
+              <label>Field type
+                <select name="kind"><option value="text">Text</option><option value="checkbox">Checkbox</option></select>
+              </label>
+              <div id="pdf-author-text-options">
+                <label>Initial text<textarea name="text" rows="2" maxlength="4096"></textarea></label>
+                <label class="pdf-author-check"><input type="checkbox" name="multiline">Allow multiple lines</label>
+              </div>
+              <label class="pdf-author-check" id="pdf-author-checked-option" hidden><input type="checkbox" name="checked">Initially checked</label>
+              <fieldset>
+                <legend>Bounds on the displayed page</legend>
+                <p class="muted">Points from the upper-left. Right and bottom are edges.</p>
+                <div class="pdf-author-coordinates">
+                  <label>Left (pt)<input type="number" name="left" min="0" step="any" required></label>
+                  <label>Top (pt)<input type="number" name="top" min="0" step="any" required></label>
+                  <label>Right (pt)<input type="number" name="right" min="0" step="any" required></label>
+                  <label>Bottom (pt)<input type="number" name="bottom" min="0" step="any" required></label>
+                </div>
+              </fieldset>
+              <p id="pdf-author-field-status" role="status"></p>
+              <div class="pdf-actions">
+                <button type="button" id="pdf-author-field-center">Center on page</button>
+                <button type="submit">Preview form field</button>
+                <button type="button" id="pdf-author-field-save" class="cta" disabled>Create reviewed field</button>
+              </div>
+            </form>
+          </details>
           <section id="pdf-form-panel" aria-labelledby="pdf-form-title" hidden>
             <h3 id="pdf-form-title">Form fields</h3>
             <div id="pdf-form-fields"></div>
@@ -267,6 +297,8 @@ const PdfEditor = (() => {
     let ocrPage
     let ocrWord
     let extractionOrder = [], extractionReview = null
+    let fieldPlan = null, fieldProject = null
+    const fieldForm = el('author-field-form'), fieldInputs = fieldForm.elements
 
     const error = message => {
       el('error').textContent = message
@@ -366,6 +398,36 @@ const PdfEditor = (() => {
       return [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]
     }
 
+    function syncFieldAuthor() {
+      const enabled=Boolean(selectedPage() && !documentPdf?.pending_redactions)
+      const checkbox=fieldInputs.kind.value==='checkbox'
+      el('author-text-options').hidden=checkbox
+      el('author-checked-option').hidden=!checkbox
+      fieldForm.querySelector('[type=submit]').disabled=!enabled
+      el('author-field-center').disabled=!enabled
+      el('author-field-save').disabled=!enabled || !fieldPlan || fieldPlan.revision!==api.snapshot()?.revision
+        || fieldPlan.prefix!==api.prefix() || fieldPlan.edit.field.page!==selectedId
+      if (!enabled && documentPdf?.pending_redactions) {
+        el('author-field-status').textContent='Resolve pending redactions before adding form fields.'
+      }
+    }
+
+    function resetFieldPlan(message='') {
+      fieldPlan=null
+      el('author-field-status').textContent=message
+      syncFieldAuthor()
+      drawOverlay()
+    }
+
+    function fieldDraft() {
+      return {
+        name:fieldInputs.name.value, field_type:fieldInputs.kind.value,
+        bounds:['left','top','right','bottom'].map(key=>fieldInputs[key].valueAsNumber),
+        multiline:fieldInputs.kind.value==='text' && fieldInputs.multiline.checked,
+        value:fieldInputs.kind.value==='text'?fieldInputs.text.value:fieldInputs.checked.checked,
+      }
+    }
+
     function renderFields(page) {
       const panel = el('form-fields')
       panel.replaceChildren()
@@ -451,6 +513,10 @@ const PdfEditor = (() => {
           }
           overlay.append(group)
         }
+      }
+      if (fieldPlan?.edit.field.page===page.id && fieldPlan.revision===api.snapshot()?.revision
+          && fieldPlan.prefix===api.prefix() && el('author-field').open) {
+        rectangle(fieldPlan.bounds,'pdf-widget-draft')
       }
       for (const annotation of page.annotations) {
         const selected = annotation.id === selectedAnnotation
@@ -596,6 +662,17 @@ const PdfEditor = (() => {
       showProtection()
       showSignatureAvailability()
       selectedId = page.id
+      if (fieldProject!==api.prefix()) {
+        fieldProject=api.prefix()
+        fieldForm.reset()
+        fieldPlan=null
+        el('author-field').open=false
+        el('author-field-status').textContent=''
+      } else if (fieldPlan && (fieldPlan.edit.field.page!==selectedId || fieldPlan.revision!==snapshot.revision)) {
+        fieldPlan=null
+        el('author-field-status').textContent='The page or revision changed. Preview the field again.'
+      }
+      syncFieldAuthor()
       extractionOrder = extractionOrder.filter(id=>data.pages.some(page=>page.id===id))
       syncExtraction()
       bookmarkFields()
@@ -945,6 +1022,8 @@ const PdfEditor = (() => {
       during(load)
     })
     dialog.addEventListener('close', () => {
+      fieldPlan=null
+      fieldProject=null
       el('import-password').value = ''
       el('protection-password').value = ''
       el('signature-password').value = ''
@@ -1056,6 +1135,66 @@ const PdfEditor = (() => {
         Math.min(page.source_height,sourceY+18)].map(pt).join(', ')
       el('comment').focus()
     })
+    fieldForm.addEventListener('input',()=>resetFieldPlan())
+    el('author-field').addEventListener('toggle',drawOverlay)
+    click('author-field-center',()=>{
+      const page=selectedPage()
+      if (!page) return
+      const checkbox=fieldInputs.kind.value==='checkbox'
+      const w=Math.min(page.width*.7,checkbox?18:110), h=Math.min(page.height*.7,checkbox?18:26)
+      const x=(page.width-w)/2,y=(page.height-h)/2
+      for (const [name,value] of [['left',x],['top',y],['right',x+w],['bottom',y+h]]) {
+        fieldInputs[name].value=String(Number(value.toFixed(3)))
+      }
+      resetFieldPlan()
+    })
+    submit('author-field-form',()=>during(async()=>{
+      if (!selectedPage() || documentPdf?.pending_redactions) return
+      if (fieldProject!==api.prefix() || snapshot.revision!==api.snapshot()?.revision) {
+        await load()
+        resetFieldPlan('The project changed. Preview the field on the latest page.')
+        return
+      }
+      const draft=fieldDraft()
+      const {revision}=snapshot, prefix=api.prefix()
+      const field={...draft,id:'widget-'+crypto.randomUUID(),page:selectedId}
+      const edit={kind:'add_field',field}
+      resetFieldPlan('Checking field bounds…')
+      try {
+        const report=await api.request(prefix+'/preview-edit',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({revision,change:{op:'edit_pdf',edit}}),
+        })
+        if (!dialog.open || prefix!==api.prefix() || selectedId!==field.page
+            || revision!==api.snapshot()?.revision || JSON.stringify(draft)!==JSON.stringify(fieldDraft())) return
+        fieldPlan={revision,prefix,edit,bounds:report.widgets[0].display_bounds}
+        el('author-field-status').textContent=`${report.name} · Page ${report.widgets[0].position} · ${fieldPlan.bounds.map(pt).join(', ')} pt. Ready to create.`
+        syncFieldAuthor()
+        drawOverlay()
+      } catch (failure) {
+        if (prefix===api.prefix() && dialog.open) resetFieldPlan(failure.message)
+      }
+    }))
+    click('author-field-save',()=>during(async()=>{
+      const plan=fieldPlan
+      if (!plan || plan.prefix!==api.prefix() || plan.edit.field.page!==selectedId) return
+      if (plan.revision!==api.snapshot()?.revision) {
+        await load()
+        resetFieldPlan('The project changed. Preview the field again.')
+        return
+      }
+      resetFieldPlan('Creating field…')
+      const saved=await api.commit([{op:'edit_pdf',edit:plan.edit}],plan.revision,error)
+      if (!dialog.open || plan.prefix!==api.prefix()) return
+      if (saved) {
+        fieldForm.reset()
+        await load()
+        resetFieldPlan('Editable form field created.')
+      } else {
+        await load()
+        resetFieldPlan('Field was not saved. Preview the current page again.')
+      }
+    }))
     el('place-text-item').addEventListener('change',event=>placedTextFields(event.target.value))
     submit('place-text-form', () => {
       if (!selectedPage() || selectedPage().redactions?.length) return

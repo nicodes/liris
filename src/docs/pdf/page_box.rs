@@ -104,7 +104,17 @@ impl Pdf {
         {
             return Err("PDF crop would clip a saved search location. Keep its full bounds inside the page.".into());
         }
-        if source.form.widgets_on(id).any(|bounds| !fits(bounds)) {
+        if source.form.widgets_on(id).any(|bounds| !fits(bounds))
+            || self
+                .authored_fields
+                .iter()
+                .filter(|field| field.page == id)
+                .any(|field| {
+                    crop.source_bounds(field.bounds)
+                        .verify_within(crop)
+                        .is_err()
+                })
+        {
             return Err("PDF crop would clip an interactive form widget".into());
         }
         Ok(())

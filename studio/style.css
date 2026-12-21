@@ -3406,6 +3406,13 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #canvas-components-draft-values{max-height:130px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
 #pdf-form-panel, #pdf-form-fields { width: 100%; }
 #pdf-form-title { margin: .25rem 0 .55rem; font-size: 1rem; }
+#pdf-author-field-form{display:grid;gap:.5rem;min-width:0;margin-block:.45rem}
+#pdf-author-field-form>fieldset{min-width:0;margin:0;border:1px solid var(--line);border-radius:6px;padding:.55rem}
+.pdf-author-coordinates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4rem}
+#pdf-dialog .pdf-author-check{display:flex;align-items:center;gap:.45rem}
+#pdf-dialog .pdf-author-check input[type=checkbox]{appearance:auto;width:auto;margin:0}
+#pdf-author-field-status{margin:0;overflow-wrap:anywhere}
+.pdf-widget-draft{fill:#2277df26;stroke:#175fb6;stroke-width:2px;stroke-dasharray:5 3;pointer-events:none}
 .pdf-field-form { display: grid; justify-items: start; gap: .4rem; margin-bottom: .65rem; }
 .pdf-field-form label { width: 100%; }
 .pdf-field-form label:has(input[type=checkbox]) { display: flex; align-items: center; justify-content: space-between; }

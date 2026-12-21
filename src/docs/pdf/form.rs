@@ -1,4 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
+
+mod author;
+pub(crate) use author::AddField;
+pub(super) use author::AuthoredField;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,7 +34,7 @@ pub enum PdfFieldValue {
     Checked(bool),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum FieldKind {
     Text {
         multiline: bool,
@@ -47,7 +54,7 @@ impl FieldKind {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Widget {
     object: usize,
     pub(super) page: usize,
@@ -56,9 +63,10 @@ pub(super) struct Widget {
     pub(super) rotation: i32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Field {
     pub(super) object: usize,
+    authored_id: Option<String>,
     pub(super) name: String,
     pub(super) kind: FieldKind,
     pub(super) flags: usize,
@@ -249,6 +257,7 @@ impl Form {
                 .transpose()?;
             let field = Field {
                 object: id,
+                authored_id: None,
                 name,
                 kind,
                 flags,
@@ -275,6 +284,34 @@ impl Form {
             .ok_or_else(|| format!("unknown PDF form field {id:?}"))
     }
 
+    pub(super) fn effective_field<'a>(
+        &'a self,
+        pdf: &Pdf,
+        source: &super::Source,
+        id: &str,
+    ) -> Result<Cow<'a, Field>, String> {
+        if let Some(field) = pdf.authored_fields.iter().find(|field| field.id == id) {
+            return field.field(pdf, source).map(Cow::Owned);
+        }
+        self.field(id).map(Cow::Borrowed)
+    }
+
+    fn effective_fields<'a>(
+        &'a self,
+        pdf: &Pdf,
+        source: &super::Source,
+    ) -> Result<Vec<Cow<'a, Field>>, String> {
+        self.fields
+            .iter()
+            .map(|field| Ok(Cow::Borrowed(field)))
+            .chain(
+                pdf.authored_fields
+                    .iter()
+                    .map(|field| field.field(pdf, source).map(Cow::Owned)),
+            )
+            .collect()
+    }
+
     pub(super) fn widgets_on(&self, page: usize) -> impl Iterator<Item = PdfBox> + '_ {
         self.fields
             .iter()
@@ -290,7 +327,7 @@ impl Form {
         page: Option<usize>,
     ) -> Result<Vec<Value>, String> {
         let mut fields = Vec::new();
-        for field in &self.fields {
+        for field in self.effective_fields(pdf, source)? {
             let value = pdf.form_values.get(&field.id()).unwrap_or(&field.initial);
             let mut widgets = Vec::new();
             for widget in &field.widgets {
@@ -305,7 +342,7 @@ impl Form {
                 else {
                     continue;
                 };
-                let original = source.page(widget.page)?;
+                let original = pdf.original_page(source, widget.page)?;
                 let crop = edit.crop.unwrap_or(original.crop);
                 widgets.push(json!({"page":super::page_id(widget.page),"position":index+1,
                     "bounds":original.crop.translate_crop_bounds(widget.bounds,crop),
@@ -382,7 +419,9 @@ fn decode(file: &File, kind: &FieldKind, item: &Object) -> Result<PdfFieldValue,
 
 impl Field {
     pub(super) fn id(&self) -> String {
-        format!("field-{}", self.object)
+        self.authored_id
+            .clone()
+            .unwrap_or_else(|| format!("field-{}", self.object))
     }
     pub(super) fn read_only(&self) -> bool {
         self.flags & READ_ONLY != 0
@@ -445,6 +484,7 @@ pub(super) fn write(
     pdf: &Pdf,
     source: &super::Source,
     output: &mut crate::pdf_file::File,
+    page_objects: &BTreeMap<usize, usize>,
 ) -> Result<Exported, String> {
     use std::fmt::Write;
 
@@ -453,9 +493,8 @@ pub(super) fn write(
         form: None,
         widgets: BTreeMap::new(),
     };
-    let font = source
-        .form
-        .fields
+    let effective = source.form.effective_fields(pdf, source)?;
+    let font = effective
         .iter()
         .any(|field| {
             field
@@ -474,7 +513,7 @@ pub(super) fn write(
         )
         .map_err(failed)?;
     let mut fields = String::new();
-    for field in &source.form.fields {
+    for field in effective {
         let active = field
             .widgets
             .iter()
@@ -488,7 +527,7 @@ pub(super) fn write(
         let mut kids = String::new();
         for widget in active {
             let widget_id = output.reserve();
-            let crop = source.page(widget.page)?.crop;
+            let crop = pdf.original_page(source, widget.page)?.crop;
             let rect = crop.pdf_bounds(widget.bounds);
             let normal = match (&field.kind, value) {
                 (FieldKind::Text { multiline, .. }, PdfFieldValue::Text(text)) => {
@@ -526,7 +565,7 @@ pub(super) fn write(
             let [x0, y0, x1, y1] = rect.0;
             output.object(widget_id,format!(
                 "<< /Type /Annot /Subtype /Widget /Parent {id} 0 R /P {} 0 R /Rect [{x0} {y0} {x1} {y1}] /F {} {normal} >>",
-                widget.page,widget.flags,
+                page_objects[&widget.page],widget.flags,
             )).map_err(failed)?;
             exported
                 .widgets
