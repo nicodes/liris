@@ -1177,6 +1177,7 @@ pub(super) fn help() -> Value {
     help["publication_routes"] = json!({
         "overlay":"GET [PROJECT_PREFIX]/publication-overlay.svg?revision=N&board=ID",
         "proof":"GET [PROJECT_PREFIX]/publication-proof.pdf?revision=N[&layout=pages|spreads&scale=1|2|3&allow_overset=true]",
+        "booklet":"GET [PROJECT_PREFIX]/publication-booklet[.pdf]?revision=N[&type=saddle-stitch|two-up-consecutive&space_between=PT&scale=N&allow_overset=true]",
         "package":{
             "preview":"POST [PROJECT_PREFIX]/preview-publication-package",
             "export":"POST [PROJECT_PREFIX]/export-publication-package",
@@ -3438,6 +3439,28 @@ impl Studio {
                     .publication_page_preview_png(&board)
                     .map_err(render_error)?;
                 publication_preview_reply(&snapshot.document, &board, PNG, png, slot)
+            }
+            PublicationOutput::Booklet { options, download } => {
+                if !download {
+                    let report = snapshot
+                        .document
+                        .preview_publication_booklet(options)
+                        .map_err(render_error)?;
+                    return Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":request.revision,"report":report}),
+                    ));
+                }
+                let (bytes, _) = snapshot
+                    .document
+                    .export_publication_booklet(options, || cancelled.load(Ordering::Relaxed))
+                    .map_err(render_error)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                attachment(
+                    "application/pdf",
+                    body,
+                    &export_filename(&info.filename, None, "-booklet.pdf"),
+                )
             }
             PublicationOutput::Proof(options) => {
                 let (bytes, _) = snapshot
@@ -6658,6 +6681,10 @@ enum PublicationOutput {
     },
     Page(String),
     Proof(liris::PublicationProofOptions),
+    Booklet {
+        options: liris::PublicationBookletOptions,
+        download: bool,
+    },
     Edition {
         options: liris::PublicationEditionOptions,
         download: bool,
@@ -6672,7 +6699,25 @@ struct PublicationRequest {
 fn publication_query(query: Option<&str>, endpoint: &str) -> ApiResult<PublicationRequest> {
     let (revision, mut fields) = revision_query_fields(query, "Publication export")?;
     let invalid = || ApiError::invalid("invalid publication export options");
-    let output = if endpoint.starts_with("publication-edition") {
+    let output = if matches!(endpoint, "publication-booklet" | "publication-booklet.pdf") {
+        let mut options = liris::PublicationBookletOptions::default();
+        if let Some(kind) = fields.remove("type") {
+            options.kind = serde_json::from_value(json!(kind)).map_err(|_| invalid())?;
+        }
+        if let Some(space) = fields.remove("space_between") {
+            options.space_between_pt = space.parse().map_err(|_| invalid())?;
+        }
+        if let Some(scale) = fields.remove("scale") {
+            options.scale = scale.parse().map_err(|_| invalid())?;
+        }
+        if let Some(allow) = fields.remove("allow_overset") {
+            options.allow_overset = allow.parse().map_err(|_| invalid())?;
+        }
+        PublicationOutput::Booklet {
+            options,
+            download: endpoint.ends_with(".pdf"),
+        }
+    } else if endpoint.starts_with("publication-edition") {
         let download = endpoint != "publication-edition";
         let format = liris::PublicationEditionFormat::parse(
             fields.remove("format").as_deref().unwrap_or("epub"),
@@ -8169,6 +8214,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/audio-capture-worklet.js" => (
             include_bytes!("../studio/audio-capture-worklet.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/publication-booklet.js" => (
+            include_bytes!("../studio/publication-booklet.js"),
             "text/javascript; charset=utf-8",
         ),
         "/publication-package.js" => (
@@ -9942,6 +9991,8 @@ where
                     | "publication-story.svg"
                     | "publication-page.png"
                     | "publication-proof.pdf"
+                    | "publication-booklet"
+                    | "publication-booklet.pdf"
                     | "publication-edition"
                     | "publication-edition.epub"
                     | "publication-edition.pptx"
@@ -9949,6 +10000,7 @@ where
                 let overlay = !matches!(
                     endpoint,
                     "publication-proof.pdf"
+                        | "publication-booklet.pdf"
                         | "publication-edition.epub"
                         | "publication-edition.pptx"
                 );

@@ -8367,6 +8367,7 @@ function publicationDialogs() {
       <p id="story-proof-warning" class="story-warning" role="status" hidden></p>
       <button type="submit" class="cta" id="publication-proof-download">${icon('download')}Download PDF</button>
     </form>
+    ${PublicationBookletStudio.markup()}
     <p id="publication-proof-status" role="status" hidden></p>
     <p id="publication-proof-error" role="alert" hidden></p>
   </dialog>
@@ -8902,6 +8903,7 @@ function refreshPublicationProof() {
   const key = `${doc.revision}-${session.index}`
   if (session.key === key) return
   session.key = key
+  if (session.reviewedRevision !== doc.revision) PublicationBookletStudio.reset()
   syncStoryProof(session.reviewedRevision!==doc.revision)
   session.reviewedRevision=doc.revision
   $('#publication-prev-spread').disabled = session.index === 0
@@ -9028,6 +9030,13 @@ function setupPublication() {
         || focusControl($('#stage'))
     }
   })
+  PublicationBookletStudio.mount({
+    scope: () => publicationProofSession && mode === 'canvas' && doc.publication ? {
+      prefix: projectPrefix, revision: doc.revision,
+      filename: project.filename.replace(/\.[^.]+$/,'') + '-booklet.pdf',
+    } : null,
+    readError: jsonReply, isCurrent: downloadIsCurrent, download: saveDownload,
+  })
   $('#publication-proof-form').addEventListener('submit',downloadPublicationProof)
   $('#story-proof-allow').addEventListener('change',()=>syncStoryProof())
   $('#publication-proof-close').addEventListener('click',() => proof.close())
@@ -9041,6 +9050,7 @@ function setupPublication() {
   proof.addEventListener('close',() => {
     const opener = publicationProofSession?.opener
     publicationProofSession?.controller?.abort()
+    PublicationBookletStudio.reset()
     publicationProofSession = undefined
     $('#publication-proof-spread').replaceChildren()
     $('#publication-proof-download').disabled = false

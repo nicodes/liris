@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0e6f6c6a92a9ede49629e7f57ecef0f1b626b1bcb0c42585d013fb24b35ad47a -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8dc3ccb478181eb09c312499afd74a114c82b1ada4058cd9d7ac73a4a920bad4 -->
 
 # Liris
 
@@ -1028,6 +1028,18 @@ liris draw delete-version orchard.json apricot --confirm --if-revision 7
 The ID stays the same when a version is renamed or replaced. Restoring adds an Undo step and clears Redo. Saving, renaming, replacing and deleting versions change the project revision while keeping its artwork history. Replace and delete both require confirmation. A project holds up to 16 named versions with names up to 80 characters. These versions survive ordinary history trimming. A save can fail when the project has no space for another snapshot.
 
 A copy of the native file includes its named versions. Older readers may reject files that contain them. Shared sync omits version metadata and assets used only in those versions. A pull preserves local versions. Once you restore a version, its artwork can be shared through the current document or approved history.
+
+### Impose a Canvas printer booklet
+
+Open **Pages → Proof → Printer booklet**. Choose **Saddle stitch** or **Two-up consecutive**, choose a gutter in points, and select **Review booklet**. Switch PDF pages to inspect the left and right slots, including blanks. The review uses the saved publication revision. Downloading creates an RGB PDF of printer spreads at the publication’s physical trim size.
+
+```text
+liris canvas preview-booklet field-guide.json --type saddle-stitch --space-between 12.5 --if-revision 7
+liris canvas export-booklet field-guide.json printer-spreads.pdf --type saddle-stitch --space-between 12.5 --if-revision 7
+liris canvas export-booklet handouts.json pairs.pdf --type two-up-consecutive --if-revision 3
+```
+
+Saddle stitch pads to a multiple of four and shows the front and back of each sheet. Consecutive pairs pages in saved reading order and pads the last right slot when needed. The gutter widens the PDF without changing either page’s artwork. Negative CLI gutter values become zero. Use a uniform-page Canvas publication. Overset blocks export until the option to export only content that fits is explicitly accepted. An output path must be new, or use a dash for stdout. The PDF contains no printer-specific controls.
 
 ### Relink a selection of missing publication artwork
 

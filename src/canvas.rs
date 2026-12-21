@@ -1,3 +1,4 @@
+mod booklet;
 pub(crate) mod brand;
 pub(crate) mod component_cli;
 pub(crate) mod idml;

@@ -904,6 +904,23 @@ impl Snapshot {
         Ok((bytes.len(), proof))
     }
 
+    /// Writes imposed printer spreads without replacing an existing file.
+    pub fn write_publication_booklet(
+        &self,
+        path: &Path,
+        options: crate::PublicationBookletOptions,
+    ) -> Result<(usize, crate::PublicationBooklet), ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, report) = self
+            .document
+            .export_publication_booklet(options, || false)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok((bytes.len(), report))
+    }
+
     /// Writes a vector PDF of the selected slides without replacing an existing file.
     pub fn write_slides_pdf(
         &self,

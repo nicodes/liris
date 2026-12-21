@@ -260,6 +260,7 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
         .chain(super::sketch_design::COMMANDS)
         .chain(super::component_cli::COMMANDS)
         .map(|command| command.verb)
+        .chain(super::booklet::VERBS.iter().copied())
         .chain(super::relink::BATCH_VERBS.iter().copied())
         .chain(super::package::VERBS.iter().copied())
 }
@@ -297,6 +298,9 @@ fn syntax(command: &Command) -> String {
 }
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if let Some(booklet) = super::booklet::describe(verb) {
+        return Some(booklet);
+    }
     if let Some(package) = super::package::describe(verb) {
         return Some(package);
     }
@@ -403,6 +407,9 @@ pub(crate) fn help() -> Value {
 }
 
 pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if super::booklet::VERBS.contains(&verb) {
+        return super::booklet::run(project, verb, args);
+    }
     if super::package::VERBS.contains(&verb) {
         return super::package::run(project, verb, args);
     }

@@ -7,9 +7,9 @@ use super::{Page, scene::PublicationScene};
 // Use the same bounded PDF object and xref writer as slide exports.
 use crate::pdf_file as file;
 
-const POINTS_PER_MM: f64 = 72.0 / 25.4;
+pub(super) const POINTS_PER_MM: f64 = 72.0 / 25.4;
 const MAX_PROOF_PIXELS: u64 = 120_000_000;
-const MAX_PROOF_SCALE: u32 = 3;
+pub(super) const MAX_PROOF_SCALE: u32 = 3;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PublicationProofOptions {
@@ -81,61 +81,78 @@ impl Document {
             overset_table_rows: overset.table_rows,
             overset_table_cells: overset.table_cells,
         };
-        let mut pdf = file::File::new(PDF_MAX_BYTES as u64, "publication PDF")
-            .map_err(|error| error.to_string())?;
-        let catalog = pdf.reserve();
-        let tree = pdf.reserve();
-        let mut page_ids = Vec::new();
-        let mut work = 0;
         let width = layout.width_mm * POINTS_PER_MM;
-        let height = layout.height_mm * POINTS_PER_MM;
-        for pages in sheets {
-            let page_id = pdf.reserve();
-            let content = pdf.reserve();
-            let mut stream = LimitedOutput::new(PDF_MAX_BYTES as u64, "publication PDF page");
-            for (index, page) in pages.iter().enumerate() {
-                if cancelled() {
-                    return Err("publication PDF export cancelled".into());
-                }
-                let document = scene.projected(layout, &page.id, false)?;
-                write_page_image(
-                    &mut stream,
-                    &document,
-                    options.scale,
-                    index as f64 * width,
-                    width,
-                    height,
-                    &mut work,
-                )?;
-            }
-            let sheet_width = pages.len() as f64 * width;
-            pdf.object(page_id,format_args!("<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {sheet_width:.8} {height:.8}] /Resources << >> /Contents {content} 0 R >>")).map_err(|error| error.to_string())?;
-            pdf.stream(content, &stream.bytes)
-                .map_err(|error| error.to_string())?;
-            page_ids.push(format!("{page_id} 0 R"));
-        }
-        pdf.object(
-            tree,
-            format_args!(
-                "<< /Type /Pages /Count {} /Kids [{}] >>",
-                page_ids.len(),
-                page_ids.join(" ")
-            ),
-        )
+        let sheets = sheets.into_iter().map(|pages| ProofSheet {
+            width: pages.len() as f64 * width,
+            pages: pages
+                .iter()
+                .enumerate()
+                .map(|(index, page)| (index as f64 * width, page.id.as_str()))
+                .collect(),
+        });
+        let bytes = render_sheets(&scene, layout, options.scale, sheets, &mut cancelled)?;
+        Ok((bytes, summary))
+    }
+}
+
+pub(super) struct ProofSheet<'a> {
+    pub(super) width: f64,
+    pub(super) pages: Vec<(f64, &'a str)>,
+}
+
+pub(super) fn render_sheets<'a>(
+    scene: &PublicationScene<'_>,
+    layout: &super::Publication,
+    scale: u32,
+    sheets: impl IntoIterator<Item = ProofSheet<'a>>,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Vec<u8>, String> {
+    let mut pdf = file::File::new(PDF_MAX_BYTES as u64, "publication PDF")
         .map_err(|error| error.to_string())?;
-        pdf.object(
-            catalog,
-            format_args!("<< /Type /Catalog /Pages {tree} 0 R >>"),
-        )
-        .map_err(|error| error.to_string())?;
+    let catalog = pdf.reserve();
+    let tree = pdf.reserve();
+    let mut page_ids = Vec::new();
+    let mut work = 0;
+    let width = layout.width_mm * POINTS_PER_MM;
+    let height = layout.height_mm * POINTS_PER_MM;
+    for sheet in sheets {
         if cancelled() {
             return Err("publication PDF export cancelled".into());
         }
-        Ok((
-            pdf.finish(catalog).map_err(|error| error.to_string())?,
-            summary,
-        ))
+        let page_id = pdf.reserve();
+        let content = pdf.reserve();
+        let mut stream = LimitedOutput::new(PDF_MAX_BYTES as u64, "publication PDF page");
+        for (x, page) in sheet.pages {
+            if cancelled() {
+                return Err("publication PDF export cancelled".into());
+            }
+            let document = scene.projected(layout, page, false)?;
+            write_page_image(&mut stream, &document, scale, x, width, height, &mut work)?;
+        }
+        let sheet_width = sheet.width;
+        pdf.object(page_id,format_args!("<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {sheet_width:.8} {height:.8}] /Resources << >> /Contents {content} 0 R >>")).map_err(|error| error.to_string())?;
+        pdf.stream(content, &stream.bytes)
+            .map_err(|error| error.to_string())?;
+        page_ids.push(format!("{page_id} 0 R"));
     }
+    pdf.object(
+        tree,
+        format_args!(
+            "<< /Type /Pages /Count {} /Kids [{}] >>",
+            page_ids.len(),
+            page_ids.join(" ")
+        ),
+    )
+    .map_err(|error| error.to_string())?;
+    pdf.object(
+        catalog,
+        format_args!("<< /Type /Catalog /Pages {tree} 0 R >>"),
+    )
+    .map_err(|error| error.to_string())?;
+    if cancelled() {
+        return Err("publication PDF export cancelled".into());
+    }
+    pdf.finish(catalog).map_err(|error| error.to_string())
 }
 
 fn write_page_image(

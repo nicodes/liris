@@ -149,10 +149,11 @@ pub use publication::{
     ARTWORK_BATCH_MAX_BYTES, ARTWORK_BATCH_MAX_FILES, ARTWORK_BATCH_MAX_USES, ArtworkSelection,
     IDML_MAX_BYTES, IdmlReport, InDesignInspection, NativeCachedRaster, NativeCachedRasterInfo,
     NativeInDesignProvenance, PRESS_PROFILE_MAX_BYTES, PUBLICATION_ARTWORK_SOURCE_MAX_BYTES,
-    PreparedIdml, PublicationEditionFormat, PublicationEditionOptions, PublicationEditionReport,
-    PublicationOverset, PublicationPressOptions, PublicationPressReport, PublicationProof,
-    PublicationProofOptions, extract_indesign_cached_raster, inspect_indesign,
-    inspect_indesign_page, is_indesign_binary,
+    PreparedIdml, PublicationBooklet, PublicationBookletKind, PublicationBookletOptions,
+    PublicationBookletPage, PublicationBookletSide, PublicationEditionFormat,
+    PublicationEditionOptions, PublicationEditionReport, PublicationOverset,
+    PublicationPressOptions, PublicationPressReport, PublicationProof, PublicationProofOptions,
+    extract_indesign_cached_raster, inspect_indesign, inspect_indesign_page, is_indesign_binary,
 };
 use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
 pub use publication::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
