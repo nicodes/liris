@@ -865,7 +865,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   ${pathAnchorsDialog()}
   ${DrawSplitGrid.markup()}
@@ -1045,6 +1045,13 @@ function mount() {
   setupPublicationIndex()
   setupPublicationRelink()
   PublicationArtworkBatch.mount()
+  PublicationNumberingStudio.mount({
+    scope: () => mode === 'canvas' && doc.publication ? {
+      prefix: projectPrefix, revision: doc.revision, selected: activeBoard().id
+    } : null,
+    request, reload: reloadState, apply,
+    undo: (revision, report) => edit('undo', undefined, revision, report),
+  })
   ArtworkFind.install()
   DrawObjectBlend.setup({
     context:()=>({project:projectPrefix,revision:doc?.revision,layers:doc?.layers ?? [],groups:doc?.groups ?? [],
@@ -6834,6 +6841,7 @@ function publicationNavigator(board) {
     <div class="publication-spreads" role="group" aria-label="Publication pages">${spreads}</div>
     <div class="publication-nav-actions">
       <button type="button" data-action="publication-add-page" aria-haspopup="dialog">${icon('plus')}Add page</button>
+      <button type="button" data-action="publication-numbering" aria-haspopup="dialog">Section labels…</button>
       <button type="button" data-action="publication-preview" aria-haspopup="dialog">${icon('monitor')}Proof…</button>
       <button type="button" data-action="publication-package" aria-haspopup="dialog">${icon('download')}Package publication…</button>
       <button type="button" data-action="publication-edition" aria-haspopup="dialog">${icon('download')}EPUB or PowerPoint…</button>
@@ -6869,7 +6877,7 @@ function publicationInspector(board) {
     <h3>${escape(page.name)}</h3>
     <p class="muted">Page ${page.index}${publication.facing ? ' · ' + (page.side === 'left' ? 'Left' : 'Right') : ''} · ${size}</p>
     <dl class="publication-facts"><div><dt>Parent</dt><dd>${escape(parentName)}${page.detached ? ' · Detached' : ''}</dd></div>
-      <div><dt>Folio</dt><dd>${page.number ?? 'Hidden'}</dd></div>
+      <div><dt>Folio</dt><dd>${escape(String(page.folio_label ?? page.number ?? 'Hidden'))}</dd></div>
       <div><dt>Margins</dt><dd>${margin.top} top · ${margin.bottom} bottom<br>${margin.left} left · ${margin.right} right mm</dd></div>
     </dl>
     <div class="publication-actions">
@@ -8921,7 +8929,8 @@ function refreshPublicationProof() {
     image.dataset.source = `${projectPrefix}/publication-page.png?${new URLSearchParams({revision:doc.revision,board:page.id})}`
     image.addEventListener('error',() => { if (image.isConnected) publicationProofStatus('',`Could not render ${page.name}.`) })
     const caption = document.createElement('figcaption')
-    caption.textContent = page.name + (page.number === null ? '' : ` · ${page.number}`)
+    const label = page.label ?? page.number
+    caption.textContent = page.name + (label === null ? '' : ` · ${label}`)
     figure.append(image,caption)
     return figure
   }))
@@ -8986,6 +8995,7 @@ async function publicationAction(action,value,control) {
   if(verb==='story-new-frame') return openStoryEditor('frames','',control)
   if(verb==='story-frame') return openStoryEditor('frames',value,control)
   if (Object.hasOwn(publicationFormTitles,verb)) return openPublicationForm(verb,control,value)
+  if (verb === 'numbering') return PublicationNumberingStudio.open(control)
   if (verb === 'preview') return openPublicationProof(control)
   if (verb === 'duplicate') return PublicationDuplicateStudio.open(control)
   if (verb === 'package' || verb === 'package-menu') return PublicationPackageStudio.open(control)

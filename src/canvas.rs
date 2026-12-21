@@ -4,6 +4,7 @@ pub(crate) mod component_cli;
 pub(crate) mod duplicate;
 pub(crate) mod idml;
 mod index;
+mod numbering;
 pub(crate) mod package;
 pub(crate) mod penpot;
 pub(crate) mod publication;

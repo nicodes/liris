@@ -151,9 +151,11 @@ pub use publication::{
     NativeInDesignProvenance, PRESS_PROFILE_MAX_BYTES, PUBLICATION_ARTWORK_SOURCE_MAX_BYTES,
     PreparedIdml, PublicationBooklet, PublicationBookletKind, PublicationBookletOptions,
     PublicationBookletPage, PublicationBookletSide, PublicationDuplicate, PublicationEditionFormat,
-    PublicationEditionOptions, PublicationEditionReport, PublicationOverset,
-    PublicationPressOptions, PublicationPressReport, PublicationProof, PublicationProofOptions,
-    extract_indesign_cached_raster, inspect_indesign, inspect_indesign_page, is_indesign_binary,
+    PublicationEditionOptions, PublicationEditionReport, PublicationNumberStyle,
+    PublicationNumberedPage, PublicationNumbering, PublicationOverset, PublicationPressOptions,
+    PublicationPressReport, PublicationProof, PublicationProofOptions, PublicationSection,
+    PublicationSectionEdit, extract_indesign_cached_raster, inspect_indesign,
+    inspect_indesign_page, is_indesign_binary,
 };
 use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
 pub use publication::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
@@ -1147,6 +1149,9 @@ enum Change {
     },
     PublicationDuplicate {
         edit: PublicationDuplicate,
+    },
+    EditPublicationNumbering {
+        edit: PublicationSectionEdit,
     },
     Publication {
         edit: PublicationEdit,
@@ -2436,6 +2441,7 @@ impl Change {
             | Self::SetBoardColorMode { .. }
             | Self::PublicationDuplicate { .. }
             | Self::Publication { .. }
+            | Self::EditPublicationNumbering { .. }
             | Self::Component { .. }
             | Self::Story { .. }
             | Self::PublicationIndex { .. }
@@ -3257,6 +3263,7 @@ impl Document {
             Change::DrawSelectionSet { edit } => self.edit_draw_selection_sets(edit)?,
             Change::PublicationDuplicate { edit } => self.apply_publication_duplicate(&edit)?,
             Change::Publication { edit } => self.edit_publication(edit)?,
+            Change::EditPublicationNumbering { edit } => self.edit_publication_numbering(edit)?,
             Change::Compound { edit } => self.edit_compound(edit)?,
             Change::Appearance { edit } => self.edit_appearance(edit)?,
             Change::ObjectBlend { edit } => self.edit_object_blend(edit)?,

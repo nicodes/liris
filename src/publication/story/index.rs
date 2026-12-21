@@ -184,6 +184,14 @@ impl Index {
                 let page = resolve(reference, layout, flow);
                 value["page"] = json!(page.map(|(id, _)| id));
                 value["page_number"] = json!(page.map(|(_, number)| number));
+                if !layout.sections.is_empty() {
+                    value["page_label"] = json!(
+                        page.and_then(|(id, _)| layout.page_index(id).ok())
+                            .map(|index| layout
+                                .folio_label(index)
+                                .unwrap_or_else(|| layout.logical_label(index)))
+                    );
+                }
                 value
             })
             .collect();
@@ -204,16 +212,26 @@ impl Index {
     }
 
     fn text(&self, layout: &Publication, flow: &Flow, title: &str) -> Result<String, String> {
-        let mut groups: BTreeMap<String, (&str, BTreeSet<u32>)> = BTreeMap::new();
+        let mut groups: BTreeMap<String, (&str, BTreeMap<u32, String>)> = BTreeMap::new();
         for reference in &self.references {
-            let (_, page) = resolve(reference, layout, flow).ok_or_else(|| format!(
+            let (id, page) = resolve(reference, layout, flow).ok_or_else(|| format!(
                 "Index reference {:?} is unplaced or overset. Fit the story into a page before generating its index.", reference.id
             ))?;
             let (topic, pages) = groups
                 .entry(reference.topic.to_lowercase())
-                .or_insert((&reference.topic, BTreeSet::new()));
+                .or_insert((&reference.topic, BTreeMap::new()));
             *topic = (*topic).min(reference.topic.as_str());
-            pages.insert(page);
+            if layout.sections.is_empty() {
+                pages.insert(page, page.to_string());
+            } else {
+                let index = layout.page_index(id).expect("resolved page");
+                pages.insert(
+                    index as u32,
+                    layout
+                        .folio_label(index)
+                        .unwrap_or_else(|| layout.logical_label(index)),
+                );
+            }
         }
         let mut text = String::from(title);
         let mut section = None;
@@ -227,7 +245,7 @@ impl Index {
                 let _ = write!(text, "\n{heading}");
                 section = Some(heading);
             }
-            let mut pages = pages.into_iter();
+            let mut pages = pages.into_values();
             let first = pages.next().expect("index terms have a resolved page");
             let _ = write!(text, "\n{topic}  {first}");
             for page in pages {
@@ -255,7 +273,7 @@ fn resolve<'a>(
                 &frame.page,
                 layout
                     .folio(index)
-                    .unwrap_or(layout.start_number + index as u32),
+                    .unwrap_or_else(|| layout.logical_number(index)),
             ));
         }
     }

@@ -5972,3 +5972,11 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #publication-duplicate-pages { padding-inline-start: 24px; }
 #publication-duplicate-pages li[data-copied] { font-weight: 650; }
 #publication-duplicate-dialog [hidden] { display: none !important; }
+#publication-numbering-dialog{width:min(37rem,calc(100vw - 1.5rem));max-height:calc(100dvh - 1.5rem);overflow:auto}
+#publication-numbering-form,#publication-numbering-values{display:grid;grid-template-columns:minmax(0,1fr);gap:.4rem;margin:.5rem 0;min-width:0}
+#publication-numbering-form > .line{flex-wrap:wrap}
+#publication-numbering-form label{display:grid;gap:.25rem;min-width:0}
+#publication-numbering-form :is(input,select){min-width:0}
+#publication-numbering-form label.publication-numbering-check{display:flex;align-items:center}
+#publication-numbering-values[hidden]{display:none}
+#publication-numbering-labels{padding-left:1.5rem;overflow-wrap:anywhere}

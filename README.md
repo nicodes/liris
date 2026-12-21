@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 25d0a4b2de9a5310bef1ab91e6159b3c2496ec8e5d743d76eca19c3edd7642c9 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 879f821291c68a325fca13ccddf6e11b39c237b0275a6195ca5e31cf51d540d8 -->
 
 # Liris
 
@@ -1040,6 +1040,18 @@ liris canvas export-booklet handouts.json pairs.pdf --type two-up-consecutive --
 ```
 
 Saddle stitch pads to a multiple of four and shows the front and back of each sheet. Consecutive pairs pages in saved reading order and pads the last right slot when needed. The gutter widens the PDF without changing either page’s artwork. Negative CLI gutter values become zero. Use a uniform-page Canvas publication. Overset blocks export until the option to export only content that fits is explicitly accepted. An output path must be new, or use a dash for stdout. The PDF contains no printer-specific controls.
+
+### Start a Canvas numbering section
+
+Open **Pages → Section labels**. Choose the first physical page of the section. Set a starting number or leave it empty to continue the preceding count. Choose the format, an optional prefix and a section marker, then review the resulting labels before applying one undoable edit.
+
+```text
+liris canvas read-publication-numbering book.json --if-revision 6
+liris canvas preview-publication-numbering book.json --edit '{"kind":"set","page":"page-1","section":{"start":1,"style":"lower-roman","prefix":"F-","include_prefix":true,"marker":"Front matter"}}' --if-revision 6
+liris canvas apply-publication-numbering book.json --edit '{"kind":"set","page":"page-1","section":{"start":1,"style":"lower-roman","prefix":"F-","include_prefix":true,"marker":"Front matter"}}' --if-revision 6
+```
+
+Sections support standard Arabic, Roman through 3,999, repeated upper/lower letters through 208, and two- through four-digit Arabic padding. Roman uses Arabic above 3,999. Use at most eight printable ASCII characters for the prefix and omit plus or comma. The marker is separate metadata. Hidden or manually overridden folios keep those settings while the page’s logical label follows its section. Numbering edits keep the current paper side and facing layout. Single-page PDF proof adds PDF navigation labels, and a facing proof combines the two labels on each spread. IDML carries supported section fields and reports omitted folio artwork separately. Chapter settings and Kanji numbering are outside this workflow.
 
 ### Relink a selection of missing publication artwork
 

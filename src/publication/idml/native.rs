@@ -103,6 +103,7 @@ pub(super) fn recover(bytes: &[u8]) -> NativeResult<(Layout, NativeInDesignProve
         facing,
         side,
         start: 1,
+        sections: Default::default(),
         margins: Margins {
             top: 0.0,
             bottom: 0.0,

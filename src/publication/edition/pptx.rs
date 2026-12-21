@@ -127,8 +127,7 @@ pub(super) fn write(
             text_box(&mut xml, shape, "Publication text", text);
             shape += 1;
         }
-        if let Some(number) = edition.layout.folio(ordinal - 1) {
-            let page_number = number.to_string();
+        if let Some(page_number) = edition.layout.folio_label(ordinal - 1) {
             let margin = page.margins.unwrap_or(edition.layout.margins);
             let [width, height] = edition.size();
             let x = match edition.layout.side(ordinal - 1) {

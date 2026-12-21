@@ -114,6 +114,7 @@ struct Layout {
     facing: bool,
     side: Side,
     start: u32,
+    sections: std::collections::BTreeMap<String, super::PublicationSection>,
     margins: Margins,
     parents: Vec<Template>,
     pages: Vec<Page>,
@@ -350,6 +351,22 @@ impl PreparedIdml {
             }
         }
         document.edit(&edits)?;
+        let sections = model
+            .sections
+            .iter()
+            .map(|(page, section)| {
+                let mapped = board_map
+                    .get(page)
+                    .ok_or("IDML section has no mapped page")?;
+                Ok((mapped.clone(), section.clone()))
+            })
+            .collect::<Result<_, String>>()?;
+        let layout = document
+            .publication
+            .as_mut()
+            .expect("created IDML publication");
+        layout.sections = sections;
+        layout.validate_sections()?;
         let mut edits = Vec::new();
         let mut style_map = std::collections::BTreeMap::new();
         for (index, style) in model.styles.iter().enumerate() {

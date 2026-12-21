@@ -302,10 +302,10 @@ impl<'a> PublicationScene<'a> {
                 let inherited: Vec<_> = self.inherited_roots(page).map(|(id, _)| id).collect();
                 self.copy_roots(&inherited, [-parent.x, -parent.y], &names, &mut result)?;
             }
-            if let Some(number) = layout.folio(index).filter(|_| folios) {
+            if let Some(number) = layout.folio_label(index).filter(|_| folios) {
                 let margin = page.margins.unwrap_or(layout.margins);
                 result.add_publication_folio(
-                    number,
+                    &number,
                     layout.side(index),
                     board.width,
                     board.height,
@@ -448,7 +448,7 @@ impl Document {
 
     fn add_publication_folio(
         &mut self,
-        number: u32,
+        number: &str,
         side: Side,
         width: f64,
         height: f64,
@@ -470,8 +470,9 @@ impl Document {
         let mut work = 0;
         let font = self.font_assets.add_base64(font)?;
         let args: AddText = serde_json::from_value(json!({
-            "id":id, "text":number.to_string(), "font":font, "x":0.0, "y":y, "size":size, "fill":"#24292e"
-        })).map_err(|error| error.to_string())?;
+            "id":id, "text":number, "font":font, "x":0.0, "y":y, "size":size, "fill":"#24292e"
+        }))
+        .map_err(|error| error.to_string())?;
         self.add_text(args, &mut work)?;
         self.outline_text(&id)?;
         let layer = self.layers.last_mut().expect("folio layer");

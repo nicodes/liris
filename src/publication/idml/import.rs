@@ -258,19 +258,6 @@ pub(super) fn read(bytes: &[u8], recover: bool) -> Result<Layout, String> {
     )?;
     default_margins.validate(width / PT_PER_MM, height / PT_PER_MM)?;
     columns(pref, &mut warnings)?;
-    let mut sections = children(root, "Section");
-    let start = sections
-        .next()
-        .and_then(|item| item.attribute("PageNumberStart"))
-        .map(|raw| {
-            raw.parse::<u32>()
-                .map_err(|_| "invalid IDML section page number")
-        })
-        .transpose()?
-        .unwrap_or(1);
-    if sections.next().is_some() {
-        warnings.insert("Additional IDML numbering sections omitted.".into());
-    }
     let graphics = parts
         .iter()
         .find(|part| part.kind == "Graphic")
@@ -293,7 +280,8 @@ pub(super) fn read(bytes: &[u8], recover: bool) -> Result<Layout, String> {
         height,
         facing,
         side: Side::Right,
-        start,
+        start: 1,
+        sections: BTreeMap::new(),
         margins: default_margins,
         parents: Vec::new(),
         pages: Vec::new(),
@@ -509,6 +497,7 @@ pub(super) fn read(bytes: &[u8], recover: bool) -> Result<Layout, String> {
             model.stories.push(story);
         }
     }
+    read_sections(root, &mut model)?;
     connect(&mut model, &links)?;
     retain_distinct_defaults(&mut model.styles, &model.stories);
     let has_native_body = model.styles.iter().any(|style| style.id == LIRIS_BODY);
@@ -534,6 +523,91 @@ pub(super) fn read(bytes: &[u8], recover: bool) -> Result<Layout, String> {
         return Err("IDML publication exceeds the supported page, parent, story, frame, style, or artwork count".into());
     }
     Ok(model)
+}
+
+fn read_sections(root: Xml<'_, '_>, model: &mut Layout) -> Result<(), String> {
+    use crate::publication::{PublicationNumberStyle, PublicationSection};
+
+    let Some(first) = model.pages.first() else {
+        return Ok(());
+    };
+    let mut seen = BTreeSet::new();
+    for node in children(root, "Section") {
+        let anchor = node.attribute("PageStart").unwrap_or(first.id.as_str());
+        if !model.pages.iter().any(|page| page.id == anchor) || !seen.insert(anchor) {
+            model.warnings.insert("An IDML numbering section has an unknown or duplicate page anchor and was omitted.".into());
+            continue;
+        }
+        let style = child(node, "Properties")
+            .and_then(|properties| child(properties, "PageNumberStyle"))
+            .and_then(|style| style.text())
+            .or_else(|| node.attribute("PageNumberStyle"))
+            .unwrap_or("Arabic");
+        let style = PublicationNumberStyle::from_idml(style).unwrap_or_else(|| {
+            model.warnings.insert(format!("Unsupported IDML page numbering style {style:?}; used Arabic numbering for that section."));
+            PublicationNumberStyle::Arabic
+        });
+        let start = if flag(node, "ContinueNumbering", false)? {
+            None
+        } else {
+            node.attribute("PageNumberStart")
+                .map(|raw| {
+                    raw.parse::<u32>()
+                        .map_err(|_| "invalid IDML section page number")
+                })
+                .transpose()?
+                .or(Some(1))
+        };
+        let section = PublicationSection {
+            start,
+            style,
+            prefix: node.attribute("SectionPrefix").unwrap_or("").to_owned(),
+            include_prefix: flag(node, "IncludeSectionPrefix", false)?,
+            marker: node.attribute("Marker").unwrap_or("").to_owned(),
+        };
+        if let Err(reason) = section.validate() {
+            model.warnings.insert(format!(
+                "An IDML section could not be represented: {reason}. Its numbering was omitted."
+            ));
+            continue;
+        }
+        if anchor == first.id
+            && style == PublicationNumberStyle::Arabic
+            && section.prefix.is_empty()
+            && section.marker.is_empty()
+            && !section.include_prefix
+            && let Some(start @ 1..=9999) = start
+        {
+            model.start = start;
+        } else {
+            model.sections.insert(anchor.to_owned(), section);
+        }
+    }
+    // Keep the rest of the layout editable when an imported continuation would
+    // run past the native range. The loss must be acknowledged before import.
+    let mut number = model.start;
+    let mut style = PublicationNumberStyle::Arabic;
+    for page in &model.pages {
+        if let Some(section) = model.sections.get(&page.id) {
+            number = section.start.unwrap_or(number);
+            style = section.style;
+        }
+        let limit = if matches!(
+            style,
+            PublicationNumberStyle::UpperLetters | PublicationNumberStyle::LowerLetters
+        ) {
+            208
+        } else {
+            99_999
+        };
+        if number > limit {
+            model.sections.clear();
+            model.warnings.insert("IDML sections exceeded the supported continuation range; default numbering was retained.".into());
+            break;
+        }
+        number += 1;
+    }
+    Ok(())
 }
 
 // Some writers regenerate both built-in styles and re-emit the same two

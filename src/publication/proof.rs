@@ -82,6 +82,27 @@ impl Document {
             overset_table_cells: overset.table_cells,
         };
         let width = layout.width_mm * POINTS_PER_MM;
+        let page_labels = if layout.sections.is_empty() {
+            String::new()
+        } else {
+            let mut labels = String::new();
+            for (pdf_index, pages) in sheets.iter().enumerate() {
+                let label = pages
+                    .iter()
+                    .map(|page| {
+                        let index = layout.page_index(&page.id).expect("saved page");
+                        layout.logical_label(index)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                let encoded = label
+                    .bytes()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
+                labels.push_str(&format!(" {pdf_index} << /P <{encoded}> >>"));
+            }
+            format!(" /PageLabels << /Nums [{labels} ] >>")
+        };
         let sheets = sheets.into_iter().map(|pages| ProofSheet {
             width: pages.len() as f64 * width,
             pages: pages
@@ -90,7 +111,14 @@ impl Document {
                 .map(|(index, page)| (index as f64 * width, page.id.as_str()))
                 .collect(),
         });
-        let bytes = render_sheets(&scene, layout, options.scale, sheets, &mut cancelled)?;
+        let bytes = render_sheets(
+            &scene,
+            layout,
+            options.scale,
+            sheets,
+            &page_labels,
+            &mut cancelled,
+        )?;
         Ok((bytes, summary))
     }
 }
@@ -105,6 +133,7 @@ pub(super) fn render_sheets<'a>(
     layout: &super::Publication,
     scale: u32,
     sheets: impl IntoIterator<Item = ProofSheet<'a>>,
+    page_labels: &str,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Vec<u8>, String> {
     let mut pdf = file::File::new(PDF_MAX_BYTES as u64, "publication PDF")
@@ -146,7 +175,7 @@ pub(super) fn render_sheets<'a>(
     .map_err(|error| error.to_string())?;
     pdf.object(
         catalog,
-        format_args!("<< /Type /Catalog /Pages {tree} 0 R >>"),
+        format_args!("<< /Type /Catalog /Pages {tree} 0 R{page_labels} >>"),
     )
     .map_err(|error| error.to_string())?;
     if cancelled() {

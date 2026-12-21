@@ -1184,6 +1184,7 @@ pub(super) fn help() -> Value {
         "overlay":"GET [PROJECT_PREFIX]/publication-overlay.svg?revision=N&board=ID",
         "proof":"GET [PROJECT_PREFIX]/publication-proof.pdf?revision=N[&layout=pages|spreads&scale=1|2|3&allow_overset=true]",
         "booklet":"GET [PROJECT_PREFIX]/publication-booklet[.pdf]?revision=N[&type=saddle-stitch|two-up-consecutive&space_between=PT&scale=N&allow_overset=true]",
+        "numbering":"GET [PROJECT_PREFIX]/publication-numbering?revision=N[&edit=JSON]",
         "package":{
             "preview":"POST [PROJECT_PREFIX]/preview-publication-package",
             "export":"POST [PROJECT_PREFIX]/export-publication-package",
@@ -1801,6 +1802,7 @@ impl Studio {
                 | "slide-clip-poster"
                 | "report"
                 | "report-structure"
+                | "publication-numbering"
                 | "report-page.svg"
                 | "report.pdf"
                 | "pdf-pages"
@@ -2065,6 +2067,35 @@ impl Studio {
                     json!({"revision":revision,"blocks":blocks})
                 };
                 Ok(json_reply(StatusCode::OK, data))
+            }
+            "publication-numbering" => {
+                let (revision, mut fields) = revision_query_fields(query, "Publication numbering")?;
+                let edit = fields.remove("edit");
+                if !fields.is_empty() || edit.as_ref().is_some_and(|source| source.len() > 4096) {
+                    return Err(ApiError::invalid("Unexpected publication numbering fields"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let document = &snapshot.document;
+                let numbering = if let Some(edit) = edit {
+                    let edit = serde_json::from_str(&edit).map_err(|error| {
+                        ApiError::invalid(format!("Invalid section edit: {error}"))
+                    })?;
+                    document.preview_publication_numbering(edit)
+                } else {
+                    document.read_publication_numbering()
+                }
+                .map_err(render_error)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":revision,"numbering":numbering}),
+                ))
             }
             "report" | "report-page.svg" | "report.pdf" => {
                 let (revision, mut fields) = revision_query_fields(query, "Report request")?;
@@ -8237,6 +8268,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/publication-duplicate.js" => (
             include_bytes!("../studio/publication-duplicate.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/publication-numbering.js" => (
+            include_bytes!("../studio/publication-numbering.js"),
             "text/javascript; charset=utf-8",
         ),
         "/publication-package.js" => (

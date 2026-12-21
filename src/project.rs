@@ -3473,6 +3473,15 @@ impl ProjectFile {
                 if expected_revision.is_none()
                     && changes
                         .iter()
+                        .any(|change| matches!(change, Change::EditPublicationNumbering { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Editing publication numbering requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
                         .any(|change| matches!(change, Change::ArrangeSlideObjects { .. }))
                 {
                     return Err(ProjectError::InvalidEdit(

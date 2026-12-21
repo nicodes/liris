@@ -21,6 +21,11 @@ pub(crate) mod edition;
 pub use artwork_relink::PUBLICATION_ARTWORK_SOURCE_MAX_BYTES;
 mod idml;
 mod indesign;
+mod numbering;
+pub use numbering::{
+    PublicationNumberStyle, PublicationNumberedPage, PublicationNumbering, PublicationSection,
+    PublicationSectionEdit,
+};
 mod package;
 pub use package::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
 mod press;
@@ -166,6 +171,8 @@ pub(super) struct Publication {
     margins: Margins,
     parents: Vec<Parent>,
     pages: Vec<Page>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sections: BTreeMap<String, PublicationSection>,
     #[serde(default, skip_serializing_if = "StoryBook::is_empty")]
     stories: StoryBook,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -320,7 +327,7 @@ impl Publication {
                 .as_deref()
                 .and_then(|id| self.parent(id).ok())
                 .filter(|parent| parent.folios)
-                .map(|_| self.start_number + index as u32),
+                .map(|_| self.logical_number(index)),
         }
     }
 
@@ -385,6 +392,7 @@ impl Publication {
         if !(1..=9999).contains(&self.start_number) {
             return Err("publication start number must be from 1 through 9999".into());
         }
+        self.validate_sections()?;
         let size = self.board_size();
         let boards = document.artboards();
         let mut ids = BTreeSet::new();
@@ -548,6 +556,10 @@ impl Document {
             view["index"] = json!(index + 1);
             view["artwork"] = json!(scene.roots(&page.id));
             view["number"] = json!(layout.folio(index));
+            if !layout.sections.is_empty() {
+                view["label"] = json!(layout.logical_label(index));
+                view["folio_label"] = json!(layout.folio_label(index));
+            }
             view["resolved_margins"] = page.margins.unwrap_or(layout.margins).resolved(side);
             view["inherited"] = json!(inherited);
             pages.push(view);
@@ -597,6 +609,7 @@ impl Document {
                 start_side,
                 start_number,
                 margins,
+                sections: BTreeMap::new(),
                 parents: vec![Parent {
                     id: "parent-a".into(),
                     name: "Parent A".into(),
@@ -735,6 +748,11 @@ impl Document {
             }
             PublicationEdit::RemovePage { id } => {
                 let index = layout.page_index(&id)?;
+                if layout.sections.contains_key(&id) {
+                    return Err(
+                        "Remove the numbering section before deleting its anchor page".into(),
+                    );
+                }
                 if layout.uses_imported_artwork_page(&id) {
                     return Err(
                         "This imported page retains artwork frame records and cannot be removed"

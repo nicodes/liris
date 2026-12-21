@@ -137,7 +137,7 @@ impl Document {
             .filter_map(|(x, page)| page.map(|page| (x, page.id.as_str())))
             .collect(),
         });
-        let bytes = render_sheets(&scene, layout, options.scale, sheets, &mut cancelled)?;
+        let bytes = render_sheets(&scene, layout, options.scale, sheets, "", &mut cancelled)?;
         Ok((bytes, plan))
     }
 }

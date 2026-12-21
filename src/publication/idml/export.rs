@@ -284,6 +284,7 @@ pub(super) fn model(document: &Document) -> Result<Layout, String> {
         facing: layout.facing,
         side: layout.start_side,
         start: layout.start_number,
+        sections: layout.sections.clone(),
         margins: layout.margins,
         parents,
         pages,
@@ -790,7 +791,39 @@ pub(super) fn write(model: &Layout) -> Result<Vec<u8>, String> {
     writer.masters();
     writer.spreads();
     writer.stories();
-    writeln!(writer.map,"<Section Self=\"u7\" Name=\"\" ContinueNumbering=\"false\" PageNumberStart=\"{}\" PageStart=\"{}\" SectionPrefix=\"\" IncludeSectionPrefix=\"false\"/>",model.start,writer.ids[&("page",model.pages[0].id.as_str())]).unwrap();
+    if model.sections.is_empty() {
+        writeln!(writer.map,"<Section Self=\"u7\" Name=\"\" ContinueNumbering=\"false\" PageNumberStart=\"{}\" PageStart=\"{}\" SectionPrefix=\"\" IncludeSectionPrefix=\"false\"/>",model.start,writer.ids[&("page",model.pages[0].id.as_str())]).unwrap();
+    } else {
+        for (index, page) in model.pages.iter().enumerate() {
+            let default = crate::publication::PublicationSection {
+                start: Some(model.start),
+                ..Default::default()
+            };
+            let Some(section) = model
+                .sections
+                .get(&page.id)
+                .or_else(|| (index == 0).then_some(&default))
+            else {
+                continue;
+            };
+            let id = writer.allocate();
+            let target = &writer.ids[&("page", page.id.as_str())];
+            let start = section
+                .start
+                .map(|number| format!(" PageNumberStart=\"{number}\""))
+                .unwrap_or_default();
+            let prefix = esc(&section.prefix);
+            let marker = esc(&section.marker);
+            let style = section.style.idml();
+            let continued = section.start.is_none();
+            let include = section.include_prefix;
+            let length = model.pages[index + 1..]
+                .iter()
+                .position(|page| model.sections.contains_key(&page.id))
+                .map_or(model.pages.len() - index, |offset| offset + 1);
+            writeln!(writer.map,"<Section Self=\"{id}\" Name=\"{prefix}\" PageStart=\"{target}\" Length=\"{length}\" ContinueNumbering=\"{continued}\"{start} SectionPrefix=\"{prefix}\" IncludeSectionPrefix=\"{include}\" Marker=\"{marker}\"><Properties><PageNumberStyle type=\"enumeration\">{style}</PageNumberStyle></Properties></Section>").unwrap();
+        }
+    }
     writer.map.push_str("</Document>");
     writer.parts.insert(0, ("designmap.xml".into(), writer.map));
     writer.parts.insert(0,("META-INF/container.xml".into(),format!("{HEADER}<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\"><rootfiles><rootfile full-path=\"designmap.xml\" media-type=\"application/vnd.adobe.indesign-idml-package\"/></rootfiles></container>")));
