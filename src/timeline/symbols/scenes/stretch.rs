@@ -219,7 +219,7 @@ impl Document {
         let before = self.draw_scene_sequence()?;
         let mut candidate = self.clone();
         let mut summary = plan.report(id, &before);
-        candidate.apply_draw_stretch(id, frames, plan)?;
+        candidate.apply_scene_timing(id, |definition| plan.apply(definition, frames))?;
         summary["after"] = candidate.draw_scene_sequence()?;
         Ok(summary)
     }
@@ -236,7 +236,7 @@ impl Document {
         }
         let plan = self.plan_draw_stretch(id, frames)?;
         let mut candidate = self.clone();
-        candidate.apply_draw_stretch(id, frames, plan)?;
+        candidate.apply_scene_timing(id, |definition| plan.apply(definition, frames))?;
         let start = candidate
             .scene_rows()?
             .into_iter()

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 09b8270286b60a906846a9754f9ce038b44f0d948619f37a2b0592aab3bd9223 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ad09dadcce3987eb6f159b850448bef9e0e702bb3314273c351cfbd2d6063fa0 -->
 
 # Liris
 
@@ -3316,6 +3316,19 @@ liris video edit-level-controls meter.json '{"action":"unlink","layer":"glow","p
 Both layers reach 37% opacity at frame 3. Each link maps levels from 0 through 100 to the chosen `silence` and `full` values. Supported properties are `x`, `y` and `opacity`. Any existing formula receives that mapped value as its input. Removing a link restores the previous property input, including its keyframes.
 
 The capture runs from `from` up to but excluding `until`. Outside that range, links hold the nearest end sample. Captures stay at their original frame numbers across later audio or timing edits. A set can hold up to 1,024 frames. Each project can hold 16 sets and up to 8,192 rows in total. Unlink every property before removing a set. Use a native project or render frames to retain the effect.
+
+### Insert or remove frames in a Draw scene
+
+In **Draw → Scenes**, select a scene and open **Insert or remove frames**. Enter a zero-based local frame and count. Insert adds time **after** that frame. Remove cuts the half-open interval **from** that frame. Preview the shifted keys, visibility cuts, scene duration and downstream cut positions before applying. The preview renders a frame from the proposed result.
+
+```text
+liris draw preview-scene-frame-time drawing.json opening insert --frame 4 --count 3 --if-revision 7 --sample 5
+liris draw edit-scene-frame-time drawing.json opening insert --frame 4 --count 3 --if-revision 7 --plan "$PLAN"
+```
+
+Set `PLAN` to the preview’s `plan` field and repeat the same edit at the same revision. Choose `remove` to shorten the beat. The edit extends a hold or changes the speed of a tween crossing the edited interval. To protect authored work, a removal that intersects a key or erases a full visibility span is refused. Edit that key or span explicitly before retrying.
+
+Later scenes move together and preserve their local artwork and animation. Independent project tracks keep their saved clock. The selected scene must stay within 1–10,000 frames. Locked timing, timed motion paths and independent layer clocks are outside this operation. Undo restores the previous scene sequence in one step.
 
 ### Stretch the animation inside a Draw scene
 

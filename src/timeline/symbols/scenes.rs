@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::{AddSymbol, EditSymbol, Instance, LayerSpan, Playback, valid_id};
 use crate::{Document, timeline::Timeline};
 
+mod frame_time;
 mod stretch;
 
 /// Maximum number of scenes in one editable Draw sequence.
@@ -40,6 +41,13 @@ pub(crate) enum SceneEdit {
         #[serde(default, deserialize_with = "crate::present")]
         plan: Option<String>,
     },
+    FrameTime {
+        id: String,
+        operation: frame_time::TimeOperation,
+        frame: u32,
+        count: u32,
+        plan: String,
+    },
     Duplicate {
         id: String,
         into: String,
@@ -56,6 +64,12 @@ pub(crate) enum SceneEdit {
         id: String,
         changes: Vec<Value>,
     },
+}
+
+impl SceneEdit {
+    pub(crate) fn is_frame_time(&self) -> bool {
+        matches!(self, Self::FrameTime { .. })
+    }
 }
 
 #[derive(Serialize)]
@@ -296,11 +310,10 @@ impl Document {
         self.symbols_library()?.find(id)?.scope(self.symbol_fps())
     }
 
-    fn apply_draw_stretch(
+    fn apply_scene_timing(
         &mut self,
         id: &str,
-        frames: u32,
-        plan: stretch::Stretch,
+        apply: impl FnOnce(&mut super::Definition),
     ) -> Result<(), String> {
         let old_frames = self.timeline.map_or(0, |timeline| timeline.frames);
         let old_scene_frames = self.scene_rows()?.last().map_or(0, |row| row.end);
@@ -314,7 +327,7 @@ impl Document {
             .definitions
             .get_mut(id)
             .ok_or("Missing Draw scene definition")?;
-        plan.apply(definition, frames);
+        apply(definition);
         self.layout_draw_scenes(old_scene_frames, old_frames, floor)?;
         self.validate_symbols()
     }
@@ -326,6 +339,16 @@ impl Document {
                 .ok_or("Document has no Draw scenes")?
                 .find(&id)?;
             return self.edit_composition(EditSymbol { id, changes });
+        }
+        if let SceneEdit::FrameTime {
+            id,
+            operation,
+            frame,
+            count,
+            plan,
+        } = edit
+        {
+            return self.commit_draw_frame_time(&id, operation, frame, count, &plan);
         }
         if let SceneEdit::Resize {
             ref id,
@@ -341,7 +364,7 @@ impl Document {
                         "Review the current scene stretch preview before applying it.".into(),
                     );
                 }
-                return self.apply_draw_stretch(id, frames, retime);
+                return self.apply_scene_timing(id, |definition| retime.apply(definition, frames));
             }
             if plan.is_some() {
                 return Err("A stretch plan requires scale_keys: true".into());
@@ -446,7 +469,9 @@ impl Document {
                     self.draw_scenes = None;
                 }
             }
-            SceneEdit::Edit { .. } => unreachable!("Scoped edits were handled before layout"),
+            SceneEdit::Edit { .. } | SceneEdit::FrameTime { .. } => {
+                unreachable!("Scoped edits were handled before layout")
+            }
         }
         self.layout_draw_scenes(old_scene_frames, old_frames, scene_clock_floor)?;
         self.validate_symbols()

@@ -3730,6 +3730,11 @@ impl ProjectFile {
                         "Clip gain edits require an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none() && changes.iter().any(|change|
+                    matches!(change, Change::EditDrawScene { edit } if edit.is_frame_time())
+                ) {
+                    return Err(ProjectError::InvalidEdit("Draw scene frame time edits require the reviewed project revision".into()));
+                }
                 if expected_revision.is_none()
                     && changes
                         .iter()

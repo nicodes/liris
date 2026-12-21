@@ -1101,6 +1101,11 @@ pub(super) fn help() -> Value {
     help["artwork_views"] = json!({"list":"GET [PROJECT_PREFIX]/artwork-views?revision=N","proof":"GET [PROJECT_PREFIX]/artwork-view.png?revision=N&name=NAME","edit":"POST [PROJECT_PREFIX]/edit-artwork-view","payload":{"edit":"{revision,edit}"},"cli_describe":"liris draw describe edit-artwork-view"});
     help["artwork_guides"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-guide-snap","edit":"POST [PROJECT_PREFIX]/edit-layout-guides","payload":{"preview":"{revision,request}","edit":"{revision,edit}"},"cli_describe":"liris canvas describe edit-layout-guides"});
     help["draw_perspective"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-draw-perspective","edit":"POST [PROJECT_PREFIX]/edit-draw-perspective","payload":"{revision,edit}","cli_describe":"liris draw describe edit-perspective"});
+    help["draw_scene_frame_time"] = json!({
+        "preview":"GET [PROJECT_PREFIX]/draw-scene-frame-time?revision=N&id=ID&operation=insert|remove&frame=LOCAL&count=N[&sample=LOCAL]",
+        "apply":"POST [PROJECT_PREFIX]/apply",
+        "edit":{"op":"edit_draw_scene","edit":{"action":"frame_time","id":"intro","operation":"insert","frame":4,"count":3,"plan":"token-from-preview"}}
+    });
     help["draw_envelopes"] = crate::envelope_cli::help();
     help["draw_vector_pdf"] = crate::vector_pdf_cli::help();
     help["draw_animation_import"] = crate::draw_animation_import_cli::help();
@@ -1800,6 +1805,7 @@ impl Studio {
                 | "draw-detach-symbol"
                 | "draw-scenes"
                 | "draw-scene-stretch"
+                | "draw-scene-frame-time"
                 | "compositions"
                 | "composition"
                 | "symbol"
@@ -2482,6 +2488,46 @@ impl Studio {
                 let mut mixer = snapshot.document.read_mixer().map_err(render_error)?;
                 mixer["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, mixer))
+            }
+            "draw-scene-frame-time" => {
+                let (revision, mut fields) = revision_query_fields(query, "Draw scene frame time")?;
+                let id = fields
+                    .remove("id")
+                    .ok_or_else(|| ApiError::invalid("Provide a Draw scene ID"))?;
+                let operation = fields
+                    .remove("operation")
+                    .ok_or_else(|| ApiError::invalid("Choose insert or remove"))?;
+                let mut read_u32 = |name| {
+                    fields
+                        .remove(name)
+                        .map(|value| value.parse::<u32>())
+                        .transpose()
+                        .map_err(|_| ApiError::invalid("Invalid local frame or count"))
+                };
+                let frame =
+                    read_u32("frame")?.ok_or_else(|| ApiError::invalid("Provide a local frame"))?;
+                let count =
+                    read_u32("count")?.ok_or_else(|| ApiError::invalid("Provide a frame count"))?;
+                let sample = read_u32("sample")?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid(
+                        "Unexpected scene frame time query option",
+                    ));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut result = snapshot
+                    .document
+                    .preview_draw_scene_frame_time(&id, &operation, frame, count, sample)
+                    .map_err(render_error)?;
+                result["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, result))
             }
             "draw-scene-stretch" => {
                 let (revision, mut fields) =

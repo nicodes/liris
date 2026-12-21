@@ -43,6 +43,28 @@ function drawScenesMarkup() {
         <label>Proposed local frame<input id="draw-scenes-stretch-frame" type="number" min="0" max="0" step="1"></label>
         <img id="draw-scenes-stretch-image" alt="Proposed scene at the selected local frame">
       </section>
+      <details id="draw-scenes-time-tools">
+        <summary>Insert or remove frames</summary>
+        <div class="symbol-fields">
+          <label>Time edit<select id="draw-scenes-time-operation">
+            <option value="insert">Insert after local frame</option>
+            <option value="remove">Remove from local frame</option>
+          </select></label>
+          <label>Time edit local frame<input id="draw-scenes-time-frame" type="number" min="0" max="0" step="1" value="0" required></label>
+          <label>Frame count<input id="draw-scenes-time-count" type="number" min="1" max="10000" step="1" value="1" required></label>
+        </div>
+        <p>Inserting extends a hold or slows a tween crossing the edit. Removing a saved key or an entire visibility span needs a separate edit.</p>
+        <div class="symbol-actions">
+          <button id="draw-scenes-time-preview" type="button">Preview frame time</button>
+          <button id="draw-scenes-time-apply" type="button" class="cta" disabled>Apply frame time</button>
+        </div>
+        <section id="draw-scenes-time-review" hidden aria-labelledby="draw-scenes-time-heading">
+          <h3 id="draw-scenes-time-heading" tabindex="-1">Frame time review</h3>
+          <p id="draw-scenes-time-summary"></p>
+          <ul id="draw-scenes-time-moves"></ul>
+          <img id="draw-scenes-time-image" alt="Scene after the proposed frame time edit">
+        </section>
+      </details>
       <div class="symbol-actions">
         <button id="draw-scenes-earlier" type="button">Move earlier</button>
         <button id="draw-scenes-later" type="button">Move later</button>
@@ -66,7 +88,8 @@ function createDrawScenesEditor(hooks) {
   const dialog=document.getElementById('draw-scenes')
   const add=node('new'), edit=node('edit'), picker=node('picker'), frame=node('frame'), image=node('preview')
   const proposedFrame=node('stretch-frame'), proposedImage=node('stretch-image')
-  let id='', revision, boundProject, pending=false, reviewed
+  const timeOperation=node('time-operation'), timeFrame=node('time-frame'), timeCount=node('time-count')
+  let id='', revision, boundProject, pending=false, reviewed, timeReview, timeEpoch=0
   const rows=()=>hooks.state().scene_sequence?.scenes||[]
   const current=()=>rows().find(row=>row.id===id)
   const report=text=>{node('status').textContent=text}
@@ -103,7 +126,29 @@ function createDrawScenesEditor(hooks) {
     proposedImage.src=hooks.stretchedFrame(id,reviewed.frames,revision,proposedFrame.valueAsNumber)
   }
 
+  function clearFrameTime() {
+    timeEpoch++
+    timeReview=null
+    node('time-review').hidden=true
+    node('time-image').removeAttribute('src')
+    node('time-moves').replaceChildren()
+  }
+
+  function timeFields() {
+    return {id,operation:timeOperation.value,frame:timeFrame.valueAsNumber,count:timeCount.valueAsNumber}
+  }
+
+  function timeReady() {
+    const draft=timeFields()
+    const frames=current()?.frames||0
+    return timeFrame.validity.valid && timeCount.validity.valid && Number.isInteger(draft.frame)
+      && Number.isInteger(draft.count) && (draft.operation==='insert'
+        ? frames+draft.count<=10000
+        : draft.count<frames && draft.frame+draft.count<=frames)
+  }
+
   function choose(next, resetFrame=true) {
+    clearFrameTime()
     clearStretch()
     edit.elements.scaleKeys.checked=false
     id=next
@@ -118,6 +163,8 @@ function createDrawScenesEditor(hooks) {
       edit.elements.name.value=scene.name
       edit.elements.frames.value=scene.frames
       frame.max=scene.frames-1
+      timeFrame.max=scene.frames-1
+      timeFrame.value=resetFrame ? 0 : Math.min(timeFrame.valueAsNumber||0,scene.frames-1)
       if (resetFrame) frame.value=0
       else if (frame.valueAsNumber>=scene.frames) frame.value=scene.frames-1
       preview()
@@ -138,6 +185,10 @@ function createDrawScenesEditor(hooks) {
     const blocked=pending||stale
     const requested=edit.elements.scaleKeys.checked && edit.elements.frames.valueAsNumber!==current()?.frames
     if (stale && reviewed) clearStretch()
+    if (stale && timeReview) clearFrameTime()
+    for (const field of [timeOperation,timeFrame,timeCount]) field.disabled=blocked||index<0
+    node('time-preview').disabled=blocked||index<0||!timeReady()
+    node('time-apply').disabled=blocked||!timeReview
     node('stretch').hidden=!edit.elements.scaleKeys.checked
     node('stretch').disabled=blocked||index<0||!requested||!edit.elements.frames.validity.valid
     proposedFrame.disabled=blocked
@@ -185,7 +236,18 @@ function createDrawScenesEditor(hooks) {
     choose(hooks.initialScene()||id)
   })
   node('close').addEventListener('click',()=>dialog.close())
-  node('reload').addEventListener('click',()=>{report('');reload()})
+  dialog.addEventListener('close',clearFrameTime)
+  node('reload').addEventListener('click',()=>{
+    const draft=timeFields()
+    report('')
+    reload()
+    if (id===draft.id && Number.isFinite(draft.frame) && Number.isFinite(draft.count)) {
+      timeOperation.value=draft.operation
+      timeFrame.value=draft.frame
+      timeCount.value=draft.count
+      sync()
+    }
+  })
   picker.addEventListener('change',()=>choose(picker.value))
   frame.addEventListener('change',preview)
   image.addEventListener('error',()=>{if (dialog.open && !pending) report('Preview unavailable. Load the latest scenes and try again.')})
@@ -239,6 +301,50 @@ function createDrawScenesEditor(hooks) {
     } catch(error) {
       if(dialog.open && project===hooks.project()) report(error.message)
     } finally {pending=false;sync()}
+  })
+  for (const field of [timeOperation,timeFrame,timeCount]) {
+    field.addEventListener('input',()=>{clearFrameTime();report('');sync()})
+  }
+  node('time-preview').addEventListener('click',async()=>{
+    if (node('time-preview').disabled) return
+    const request=timeFields(), expected=revision, project=boundProject
+    const old=current().frames
+    const length=request.operation==='insert'?old+request.count:old-request.count
+    const sample=Math.min(request.operation==='insert'?request.frame+1:request.frame,length-1)
+    clearFrameTime()
+    const epoch=timeEpoch
+    pending=true
+    report('Reviewing frame time…')
+    sync()
+    try {
+      const result=await hooks.frameTime({...request,revision:expected,sample})
+      if (!dialog.open || project!==hooks.project() || expected!==hooks.state().revision || epoch!==timeEpoch) return
+      if (result.revision!==expected || !result.plan) throw Error('Studio returned a different time edit.')
+      const before=result.before.scenes.find(row=>row.id===id), after=result.after.scenes.find(row=>row.id===id)
+      const last=result.after.timeline_frames
+      node('time-summary').textContent=`Scene length ${before.frames} → ${after.frames} frames. Cut ${before.end} → ${after.end}. ${result.moved_key_frame_count} keys move; ${result.retimed_visibility_count} spans change. Timeline ${result.before.timeline_frames} → ${last} frames. No keys are removed. Preview shows local frame ${sample}.`
+      const changes=[
+        ...result.samples.keys.map(move=>`${move.layer} · frame ${move.from} → ${move.to}`),
+        ...result.samples.visibility_spans.map(move=>`${move.layer} · span [${move.from.start}, ${move.from.end}) → [${move.to.start}, ${move.to.end})`),
+      ].slice(0,8)
+      const omitted=result.moved_key_frame_count+result.retimed_visibility_count-changes.length
+      if (omitted) changes.push(`${omitted} more changes`)
+      node('time-moves').replaceChildren(...changes.map(text=>{
+        const item=document.createElement('li')
+        item.textContent=text
+        return item
+      }))
+      node('time-image').src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(result.svg)
+      node('time-review').hidden=false
+      timeReview={...request,plan:result.plan}
+      report('Frame time preview ready.')
+      node('time-heading').focus()
+    } catch(error) {
+      if (dialog.open && project===hooks.project() && epoch===timeEpoch) report(error.message)
+    } finally {pending=false;sync()}
+  })
+  node('time-apply').addEventListener('click',()=>{
+    if (!node('time-apply').disabled) commit([{action:'frame_time',...timeReview}])
   })
   edit.addEventListener('submit',event=>{
     event.preventDefault()

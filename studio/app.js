@@ -14524,6 +14524,7 @@ function setupDrawScenes() {
     artwork:id=>symbolStudio.openScene(id),
     preview:(revision,frame)=>projectPrefix+'/symbols.svg?'+new URLSearchParams({revision,frame}),
     stretch:(id,frames,revision)=>request(projectPrefix+'/draw-scene-stretch?'+new URLSearchParams({id,frames,revision})),
+    frameTime:(fields)=>request(projectPrefix+'/draw-scene-frame-time?'+new URLSearchParams(fields)),
     stretchedFrame:(id,frames,revision,frame)=>projectPrefix+'/draw-scene-stretch?'+new URLSearchParams({id,frames,revision,frame}),
     apply,
   })
