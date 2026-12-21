@@ -42,6 +42,7 @@ fn specimen(protected: bool, dissolve: bool) -> Document {
             video_stream_index: 0,
             audio: None,
             transcript: None,
+            speaker_aliases: Default::default(),
             slate: Default::default(),
         })
         .to_vec()

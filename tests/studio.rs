@@ -537,6 +537,10 @@ fn studio_recording_transcript_shares_preview_import_and_revisions_with_the_cli(
         json!({"action":"read","id":"take"}),
     );
     read.assert_status(200);
+    assert_eq!(
+        read.json()["speakers"],
+        json!([{"speaker":"Host","display_name":"Host","segments":1,"words":2}])
+    );
     let cli = workspace
         .liris()
         .args(["video", "read-transcript", "take.json", "take"])

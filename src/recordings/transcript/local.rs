@@ -627,6 +627,7 @@ mod tests {
                 channels: 1,
             }),
             transcript: None,
+            speaker_aliases: Default::default(),
             slate: Default::default(),
         }
     }

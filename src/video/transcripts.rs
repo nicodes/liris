@@ -22,6 +22,9 @@ use serde_json::{Value, json};
 
 use crate::{Result, argument, option};
 
+mod review;
+use review::SpeakerName;
+
 pub(crate) const VERBS: &[&str] = &[
     "preview-transcript",
     "import-transcript",
@@ -30,6 +33,10 @@ pub(crate) const VERBS: &[&str] = &[
     "remove-transcript",
     "transcribe-recording",
     "preview-transcript-alignment",
+    "search-transcript",
+    "list-transcript-speakers",
+    "preview-transcript-speaker",
+    "rename-transcript-speaker",
 ];
 
 #[derive(Deserialize)]
@@ -51,6 +58,26 @@ pub(crate) enum Operation {
     Remove {
         id: String,
     },
+    Search {
+        id: String,
+        query: String,
+        #[serde(default)]
+        offset: usize,
+        limit: usize,
+    },
+    Speakers {
+        id: String,
+    },
+    PreviewSpeaker {
+        id: String,
+        speaker: String,
+        name: SpeakerName,
+    },
+    RenameSpeaker {
+        id: String,
+        speaker: String,
+        name: SpeakerName,
+    },
 }
 
 pub(crate) fn execute(
@@ -67,20 +94,90 @@ pub(crate) fn execute(
         Transcript::import(source, &bytes).map_err(invalid)
     };
     let edit = match operation {
-        Operation::Read { id } => return Ok(response(&id, saved(&snapshot, &id)?)),
+        Operation::Read { id } => return read_transcript(&snapshot, &id),
+        Operation::Search {
+            id,
+            query,
+            offset,
+            limit,
+        } => {
+            let report = snapshot
+                .document
+                .recording(&id)
+                .map_err(invalid)?
+                .search_transcript(&query, offset, limit)
+                .map_err(invalid)?;
+            return Ok(json!({"revision":revision,"id":id,"report":report}));
+        }
+        Operation::Speakers { id } => {
+            let speakers = snapshot
+                .document
+                .recording(&id)
+                .map_err(invalid)?
+                .transcript_speakers()
+                .map_err(invalid)?;
+            return Ok(json!({"revision":revision,"id":id,"speakers":speakers}));
+        }
+        Operation::PreviewSpeaker { id, speaker, name } => {
+            let report = snapshot
+                .document
+                .recording(&id)
+                .map_err(invalid)?
+                .preview_speaker_name(&speaker, name.as_deref())
+                .map_err(invalid)?;
+            return Ok(json!({"revision":revision,"id":id,"review":report}));
+        }
+        Operation::RenameSpeaker { id, speaker, name } => {
+            let report = snapshot
+                .document
+                .recording(&id)
+                .map_err(invalid)?
+                .preview_speaker_name(&speaker, name.as_deref())
+                .map_err(invalid)?;
+            let updated = project.update(
+                Some(revision),
+                ProjectEdit::Recording(RecordingEdit::SetTranscriptSpeaker {
+                    id: id.clone(),
+                    speaker,
+                    name: name.into_option(),
+                }),
+            )?;
+            return Ok(json!({"revision":updated.revision,"id":id,"review":report}));
+        }
         Operation::Preview { id, data } => return Ok(response(&id, &imported(&id, data)?)),
         Operation::Import { id, data, replace } => {
             let transcript = imported(&id, data)?;
-            RecordingEdit::SetTranscript {
-                id,
-                transcript,
-                replace,
-            }
+            let snapshot = project.update(
+                Some(revision),
+                ProjectEdit::Recording(RecordingEdit::SetTranscript {
+                    id: id.clone(),
+                    transcript,
+                    replace,
+                }),
+            )?;
+            let speakers = snapshot
+                .document
+                .recording(&id)
+                .map_err(invalid)?
+                .transcript_speakers()
+                .map_err(invalid)?;
+            return Ok(json!({"revision":snapshot.revision,"id":id,"speakers":speakers}));
         }
         Operation::Remove { id } => RecordingEdit::RemoveTranscript(id),
     };
     let snapshot = project.update(Some(revision), ProjectEdit::Recording(edit))?;
     Ok(json!({"revision":snapshot.revision}))
+}
+
+fn read_transcript(snapshot: &Snapshot, id: &str) -> std::result::Result<Value, ProjectError> {
+    let transcript = saved(snapshot, id)?;
+    let speakers = snapshot
+        .document
+        .recording(id)
+        .map_err(ProjectError::InvalidEdit)?
+        .transcript_speakers()
+        .map_err(ProjectError::InvalidEdit)?;
+    Ok(json!({"revision":snapshot.revision,"id":id,"transcript":transcript,"speakers":speakers}))
 }
 
 fn guarded(
@@ -110,6 +207,9 @@ fn saved<'a>(
 }
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if let Some(help) = review::describe(verb) {
+        return Some(help);
+    }
     if verb == "preview-transcript-alignment" {
         return Some(json!({
             "verb":verb,
@@ -142,7 +242,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "read-transcript" => (
             None,
             false,
-            "Read the saved timestamped transcript at a project revision.",
+            "Read the saved timestamped transcript and speaker summary at a project revision.",
             "interview.json take --if-revision 2",
         ),
         "export-transcript" => (
@@ -228,6 +328,9 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    if review::VERBS.contains(&verb) {
+        return review::run(verb, args).map(Some);
+    }
     let invalid = || format!("Invalid arguments. Run liris video describe {verb}");
     let files = matches!(
         verb,
@@ -308,8 +411,9 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let mut recovery = None;
     let edit = match verb {
         "read-transcript" => {
-            return Ok(Some(json!({"revision":snapshot.revision,"id":id,
-            "transcript":saved(&snapshot, id).map_err(|error| error.to_string())?})));
+            return read_transcript(&snapshot, id)
+                .map(Some)
+                .map_err(|error| error.to_string());
         }
         "export-transcript" => {
             let transcript = saved(&snapshot, id).map_err(|error| error.to_string())?;

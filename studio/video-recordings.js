@@ -8,6 +8,10 @@ const VideoRecordings = (() => {
   let rendered = ''
   let folder = ''
   let transcript = null
+  let search = null
+  let speakerReview = null
+  const pageSize = 20
+  const exactSeconds = us => `${Math.floor(us/1000000)}.${String(us%1000000).padStart(6,'0')}`
 
   function dialog() {
     return `<dialog id="video-recordings-dialog" aria-labelledby="video-recordings-title">
@@ -70,8 +74,39 @@ const VideoRecordings = (() => {
         </div>
         <p id="video-recordings-transcript-status" role="status"></p>
         <div id="video-recordings-transcript-reader" hidden>
-          <label for="video-recordings-transcript-search">Search transcript</label>
-          <input id="video-recordings-transcript-search" type="search" maxlength="256" autocomplete="off">
+          <form id="video-recordings-transcript-search-form">
+            <label for="video-recordings-transcript-search">Search transcript text</label>
+            <input id="video-recordings-transcript-search" type="search" maxlength="256" autocomplete="off">
+            <button type="submit">Find transcript matches</button>
+          </form>
+          <section id="video-recordings-transcript-results" hidden aria-labelledby="video-recordings-transcript-results-title">
+            <h4 id="video-recordings-transcript-results-title">Search results</h4>
+            <p id="video-recordings-transcript-result-count" role="status"></p>
+            <ol id="video-recordings-transcript-matches" aria-label="Matches in recording time"></ol>
+            <div class="video-recordings-actions">
+              <button type="button" id="video-recordings-transcript-previous">Previous matches</button>
+              <button type="button" id="video-recordings-transcript-next">Next matches</button>
+              <button type="button" id="video-recordings-transcript-clear">Clear search results</button>
+            </div>
+          </section>
+          <details id="video-recordings-speaker-editor" hidden>
+            <summary>Speaker display names</summary>
+            <p>Choose an original label. This changes the name in the project and leaves the transcript file, captions and source timing intact.</p>
+            <form id="video-recordings-speaker-form">
+              <label for="video-recordings-speaker-filter">Filter speaker labels</label>
+              <input id="video-recordings-speaker-filter" type="search" maxlength="96" autocomplete="off">
+              <label for="video-recordings-speaker-label">Original speaker label</label>
+              <select id="video-recordings-speaker-label" name="speaker"></select>
+              <label for="video-recordings-speaker-name">New display name</label>
+              <input id="video-recordings-speaker-name" name="name" maxlength="96" autocomplete="off">
+              <label id="video-recordings-speaker-restore-label"><input type="checkbox" name="restore">Restore original label</label>
+              <div class="video-recordings-actions">
+                <button type="submit">Preview speaker name</button>
+                <button type="button" id="video-recordings-speaker-apply" disabled>Apply reviewed name</button>
+              </div>
+              <p id="video-recordings-speaker-status" role="status"></p>
+            </form>
+          </details>
           <ol id="video-recordings-transcript-lines" aria-label="Transcript segments"></ol>
           <button type="button" data-transcript-action="more" hidden>Show more segments</button>
         </div>
@@ -162,6 +197,22 @@ const VideoRecordings = (() => {
     for (const action of ['read','remove']) transcriptControl(action).disabled = pending || !saved
     transcriptControl('export').disabled = pending || !current || transcript.preview
     el('transcript-reader').hidden = !current
+    if (transcript && !current && !pending) {
+      el('transcript-status').textContent = 'Project updated. Read the saved transcript again.'
+    }
+    el('transcript-search-form').querySelector('button').hidden = Boolean(transcript?.preview)
+    el('transcript-search').disabled = pending || !current
+    el('transcript-search-form').querySelector('button').disabled = pending || !current
+    el('transcript-previous').disabled = pending || !search?.offset
+    el('transcript-next').disabled = pending || search?.next_offset == null
+    el('transcript-clear').disabled = pending
+    el('speaker-editor').hidden = !current || transcript.preview || !transcript.speakers?.length
+    const speaker = el('speaker-label'), form=el('speaker-form')
+    for (const input of form.querySelectorAll('input, select, button')) input.disabled = pending
+    form.elements.name.disabled ||= !speaker.value || form.elements.restore.checked
+    form.elements.restore.disabled ||= !speaker.value
+    form.querySelector('[type="submit"]').disabled ||= !speaker.value
+    el('speaker-apply').disabled ||= !speakerReview || speakerReview.revision!==doc.revision
     control('remove').disabled ||= saved
   }
 
@@ -173,15 +224,18 @@ const VideoRecordings = (() => {
 
   function showTranscript() {
     if (!transcriptCurrent()) return
-    const query = el('transcript-search').value.trim().toLocaleLowerCase()
+    const query = transcript.preview ? el('transcript-search').value.trim().toLowerCase() : ''
     const {segments,language} = transcript.data
-    const matching = segments.filter(segment => segment.text.toLocaleLowerCase().includes(query)
-      || segment.words?.some(word => word.text.toLocaleLowerCase().includes(query)))
+    const matching = query ? segments.filter(segment => segment.text.toLowerCase().includes(query)
+      || segment.words?.some(word => word.text.toLowerCase().includes(query))) : segments
+    const aliases = new Map(transcript.speakers?.map(item=>[item.speaker,item.display_name]))
+    el('transcript-lines').hidden=Boolean(search)
+    el('transcript-results').hidden=!search
     el('transcript-lines').replaceChildren(...matching.slice(0, transcript.limit).map(segment => {
       const line = document.createElement('li')
       const timing = document.createElement('small')
       timing.textContent = [ `Segment ${segment.id}`, `${transcriptClock(segment.start_us)} – ${transcriptClock(segment.end_us)}`,
-        segment.speaker, segment.language, segment.confidence == null ? null : `${Math.round(segment.confidence * 100)}%`,
+        aliases.get(segment.speaker) ?? segment.speaker, segment.language, segment.confidence == null ? null : `${Math.round(segment.confidence * 100)}%`,
       ].filter(Boolean).join(' · ')
       const text = document.createElement('span')
       text.textContent = segment.text
@@ -205,13 +259,21 @@ const VideoRecordings = (() => {
       }
       return line
     }))
-    transcriptControl('more').hidden = matching.length <= transcript.limit
+    transcriptControl('more').hidden = Boolean(search) || matching.length <= transcript.limit
     const count = query ? `${matching.length} of ${segments.length}` : segments.length
     el('transcript-status').textContent = `${transcript.preview ? 'Preview · ' : ''}${count} segments${language ? ` · ${language}` : ''}`
   }
 
   function resetTranscript() {
-    transcript = null
+    transcript = search = speakerReview = null
+    el('speaker-editor').open=false
+    el('speaker-filter').value=''
+    el('speaker-label').replaceChildren()
+    el('speaker-name').value=''
+    el('speaker-form').elements.restore.checked=false
+    el('speaker-status').textContent=''
+    el('transcript-matches').replaceChildren()
+    el('transcript-results').hidden=true
     el('transcript-search').value = ''
     el('transcript-lines').replaceChildren()
     el('transcript-replace').checked = false
@@ -264,16 +326,18 @@ const VideoRecordings = (() => {
         if (context !== session) return
         resetTranscript()
         if (imported) {
-          transcript = {id,revision:data.revision,data:imported,preview:false,limit:50}
+          transcript = {id,revision:data.revision,data:imported,speakers:data.speakers,preview:false,limit:50}
           el('transcript-file').value = ''
           showTranscript()
+          showSpeakerOptions()
         } else {
           el('transcript-status').textContent = 'Transcript removed.'
         }
       } else {
         resetTranscript()
-        transcript = {id,revision:data.revision,data:data.transcript,preview:action==='preview',limit:50}
+        transcript = {id,revision:data.revision,data:data.transcript,speakers:data.speakers,preview:action==='preview',limit:50}
         showTranscript()
+        showSpeakerOptions()
       }
     } catch (error) {
       if (context !== session) return
@@ -283,6 +347,87 @@ const VideoRecordings = (() => {
       if (error.status === 409) await reloadState().catch(() => {})
     } finally {
       pending = false
+      sync()
+    }
+  }
+
+  function showSpeakerOptions() {
+    const select=el('speaker-label'), prior=select.value
+    const query=el('speaker-filter').value.trim().toLowerCase()
+    const items=(transcript?.speakers || []).filter(item =>
+      !query || item.speaker.toLowerCase().includes(query) || item.display_name.toLowerCase().includes(query))
+    const rows=items.slice(0,100)
+    const previous=items.find(item=>item.speaker===prior)
+    if (previous && !rows.includes(previous)) rows.unshift(previous)
+    select.replaceChildren(new Option(items.length>100?'Choose or filter more speaker labels':'Choose a speaker',''),
+      ...rows.map(item=>new Option(item.display_name===item.speaker?item.speaker:`${item.speaker} → ${item.display_name}`,item.speaker)))
+    if (previous) select.value=prior
+  }
+
+  function showMatches(report) {
+    search=report
+    showTranscript()
+    el('transcript-result-count').textContent=report.total
+      ? `${report.offset+1}–${report.offset+report.matches.length} of ${report.total} matches`
+      : 'No matching transcript text.'
+    el('transcript-matches').replaceChildren(...report.matches.map(hit=>{
+      const line=document.createElement('li')
+      const time=document.createElement('small'), text=document.createElement('span'), jump=document.createElement('button')
+      time.textContent=`${exactSeconds(hit.start_us)}–${exactSeconds(hit.end_us)} s · ${hit.first_word==null?'Segment time':'Word time'}${hit.display_name?' · '+hit.display_name:''}`
+      text.textContent=hit.first_word!=null && !hit.text.toLowerCase().includes(report.query.trim().toLowerCase())
+        ? `${hit.text} · Timed words: ${hit.matched_text}` : hit.text
+      jump.type='button'
+      jump.textContent=`Preview source at ${exactSeconds(hit.start_us)} s`
+      jump.addEventListener('click',()=>{
+        if (transcriptCurrent() && search===report) VideoRecordingPreview.seekSource(hit.start_us)
+      })
+      line.append(time,text,jump)
+      return line
+    }))
+  }
+
+  async function requestReview(payload) {
+    const context=session, id=source()?.id, revision=doc.revision, current=transcript
+    if (!context || !id || pending || !transcriptCurrent() || transcript.preview) return
+    const speaker=payload.action!=='search'
+    const status=el(speaker?'speaker-status':'transcript-status')
+    pending=true
+    status.textContent=speaker?'Checking speaker name…':'Finding transcript matches…'
+    if (payload.action==='preview_speaker') speakerReview=null
+    sync()
+    try {
+      const data=await jsonReply(await fetch(`${context.prefix}/transcripts?revision=${revision}`,{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,...payload}),
+      }))
+      if (context!==session || transcript!==current || source()?.id!==id) return
+      if (payload.action==='rename_speaker') {
+        await reloadState()
+        if (context!==session || source()?.id!==id) return
+        if (doc.revision!==data.revision) throw Error('The project changed again. Read the saved transcript before continuing.')
+        const item=current.speakers.find(item=>item.speaker===data.review.speaker)
+        if (item) item.display_name=data.review.after
+        current.revision=data.revision
+        speakerReview=null
+        search=null
+        showSpeakerOptions()
+        showTranscript()
+        status.textContent='Speaker display name saved.'
+      } else if (revision!==doc.revision) {
+        throw Error('Project updated. Read the saved transcript again.')
+      } else if (speaker) {
+        speakerReview={revision,payload}
+        const result=data.review
+        status.textContent=`${result.before} → ${result.after} · ${result.segments} segments, ${result.words} timed words.`
+      } else {
+        showMatches({...data.report,query:payload.query})
+      }
+    } catch(error) {
+      if (context!==session) return
+      speakerReview=null
+      status.textContent=error.message
+      if (error.status===409) await reloadState().catch(()=>{})
+    } finally {
+      pending=false
       sync()
     }
   }
@@ -415,8 +560,45 @@ const VideoRecordings = (() => {
     el('transcript-file').addEventListener('change', () => { resetTranscript(); sync() })
     el('transcript-replace').addEventListener('change', sync)
     el('transcript-search').addEventListener('input', () => {
-      if (transcript) transcript.limit = 50
+      if (!transcript) return
+      if (transcript.preview) {
+        transcript.limit=50
+        showTranscript()
+      } else if (search) {
+        search=null
+        showTranscript()
+        sync()
+      }
+    })
+    el('transcript-search-form').addEventListener('submit', event=>{
+      event.preventDefault()
+      if (!transcript?.preview) requestReview({action:'search',query:el('transcript-search').value,offset:0,limit:pageSize})
+    })
+    el('transcript-previous').addEventListener('click',()=>{
+      if (search?.offset) requestReview({action:'search',query:search.query,offset:Math.max(0,search.offset-pageSize),limit:pageSize})
+    })
+    el('transcript-next').addEventListener('click',()=>{
+      if (search?.next_offset!=null) requestReview({action:'search',query:search.query,offset:search.next_offset,limit:pageSize})
+    })
+    el('transcript-clear').addEventListener('click',()=>{
+      search=null
       showTranscript()
+      el('transcript-search').focus()
+    })
+    el('speaker-form').addEventListener('input',event=>{
+      if (event.target===el('speaker-filter')) showSpeakerOptions()
+      speakerReview=null
+      el('speaker-status').textContent=''
+      sync()
+    })
+    el('speaker-form').addEventListener('submit',event=>{
+      event.preventDefault()
+      const {speaker,name,restore}=event.currentTarget.elements
+      requestReview({action:'preview_speaker',speaker:speaker.value,
+        name:restore.checked?{action:'restore'}:{action:'set',name:name.value}})
+    })
+    el('speaker-apply').addEventListener('click',()=>{
+      if (speakerReview?.revision===doc.revision) requestReview({...speakerReview.payload,action:'rename_speaker'})
     })
     el('path').addEventListener('input', () => {
       preview = null

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e9b06b9d095dd06c2eba367df6a7171d62d03006b6e134f9878a42144348a084 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3df6443c1baec54db37436c4b74a94819a717086e5d4bb5e0babfd792b931be0 -->
 
 # Liris
 
@@ -4501,6 +4501,19 @@ liris video transcribe-recording interview.json main-camera --if-revision 4 --wh
 ```
 
 To process an excerpt, add `--start-us` and `--end-us`. Rerun the same request to reuse completed 30-second chunks after an interruption. The cache contains transcript text. Liris saves to the project once the request succeeds. To replace existing text, supply `--replace` and the latest project revision. Review recognition errors before using the words as edit points.
+
+### Find transcript text and review speaker names
+
+Open **Video → Recordings**, choose a source and **Read saved transcript**. Search for literal text and page through matches. Each row shows the range in the recording clock and opens a source preview at its exact start. A timed word match uses the corresponding word range. Segment-only matches report the segment time.
+
+```text
+liris video search-transcript interview.json take --query 'Café light' --if-revision 7
+liris video list-transcript-speakers interview.json take --if-revision 7
+liris video preview-transcript-speaker interview.json take --speaker 'Speaker 1' --name 'Field Lead' --if-revision 7
+liris video rename-transcript-speaker interview.json take --speaker 'Speaker 1' --name 'Field Lead' --if-revision 7
+```
+
+In **Speaker display names**, choose the original label and preview the name before applying. Name changes are undoable and local to the saved recording transcript. The original labels remain the stable keys and stay in the portable transcript JSON. Speaker names do not change speech, timing, captions or media. **Restore original label** clears an override. Replacing or removing the transcript clears its display names. Search uses case-insensitive literal text inside each segment.
 
 ### Retry oversized speech timestamps
 

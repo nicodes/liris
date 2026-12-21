@@ -53,6 +53,7 @@ impl Fixture {
             video_stream_index: 0,
             audio: None,
             transcript: None,
+            speaker_aliases: Default::default(),
             slate: Default::default(),
         };
         let cache = ProxyCache::new(cache).unwrap();

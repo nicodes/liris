@@ -5,6 +5,7 @@ pub mod proxy;
 mod root;
 pub mod slate;
 pub mod transcript;
+pub mod transcript_review;
 
 pub use preview::{
     RECORDING_PREVIEW_MAX_MS, RECORDING_PREVIEW_RATE, RecordingPicture, RecordingReader,
@@ -14,7 +15,7 @@ pub(crate) use root::same_file as same_recording_file;
 pub use root::{RecordingFolderEntry, RecordingRoot};
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::File,
     io::{Read, Seek},
 };
@@ -60,6 +61,8 @@ pub struct RecordingSource {
     pub audio: Option<RecordingAudio>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<transcript::Transcript>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) speaker_aliases: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "slate::Slate::is_empty")]
     pub slate: slate::Slate,
 }
@@ -102,6 +105,11 @@ pub enum RecordingEdit {
         replace: bool,
     },
     RemoveTranscript(String),
+    SetTranscriptSpeaker {
+        id: String,
+        speaker: String,
+        name: Option<String>,
+    },
     CorrectTranscriptSegment {
         id: String,
         correction: transcript::SegmentCorrection,
@@ -119,6 +127,7 @@ impl RecordingSource {
     pub fn summary(&self) -> serde_json::Value {
         let mut source = self.clone();
         source.transcript = None;
+        source.speaker_aliases.clear();
         let mut summary = serde_json::json!(source);
         if let Some(transcript) = &self.transcript {
             summary["transcript"] = serde_json::json!({
@@ -150,7 +159,7 @@ impl RecordingSource {
         if let Some(transcript) = &self.transcript {
             transcript.require_source(self)?;
         }
-        Ok(())
+        self.validate_speaker_aliases()
     }
 
     fn validate_media(&self) -> Result<(), String> {
@@ -278,6 +287,7 @@ impl RecordingRoot {
             video_stream_index: metadata.video_stream_index,
             audio: metadata.audio,
             transcript: None,
+            speaker_aliases: Default::default(),
             slate: slate::Slate::default(),
         };
         source.validate()?;
@@ -446,6 +456,7 @@ impl crate::Document {
                     );
                 }
                 source.transcript = Some(transcript);
+                source.speaker_aliases.clear();
             }
             RecordingEdit::RemoveTranscript(id) => {
                 let source = sources
@@ -456,6 +467,14 @@ impl crate::Document {
                     .transcript
                     .take()
                     .ok_or("This recording has no transcript")?;
+                source.speaker_aliases.clear();
+            }
+            RecordingEdit::SetTranscriptSpeaker { id, speaker, name } => {
+                let source = sources
+                    .iter_mut()
+                    .find(|source| source.id == id)
+                    .ok_or_else(|| format!("Unknown recording {id}"))?;
+                source.set_speaker_name(speaker, name)?;
             }
             RecordingEdit::CorrectTranscriptSegment { id, correction } => {
                 let source = sources

@@ -122,5 +122,16 @@ const VideoRecordingPreview = (() => {
     invalidate()
   }
 
-  return {markup,mount,sync}
+  function seekSource(us) {
+    if (!context || !Number.isSafeInteger(us) || us<0) return
+    const form=el('form'), fields=form.elements
+    fields.clock.value='time'
+    fields.clock.dispatchEvent(new Event('change'))
+    fields.time.value=`${Math.floor(us/1000000)}.${String(us%1000000).padStart(6,'0')}`
+    invalidate()
+    fields.time.focus()
+    form.requestSubmit()
+  }
+
+  return {markup,mount,sync,seekSource}
 })()

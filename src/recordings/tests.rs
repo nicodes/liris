@@ -73,6 +73,7 @@ fn fixture_source(bytes: &[u8]) -> RecordingSource {
             denominator: 1001,
         },
         transcript: None,
+        speaker_aliases: Default::default(),
         slate: Default::default(),
         video_stream_index: 0,
         audio: Some(RecordingAudio {
@@ -491,4 +492,117 @@ fn source_slate_reviews_authorized_fields_and_keeps_independent_episode_ranges()
             .take,
         "02B"
     );
+}
+
+#[test]
+fn transcript_review_preserves_stable_speaker_identity_timing_and_history() {
+    use super::transcript::Transcript;
+
+    let scratch = Directory::new();
+    let project = ProjectFile::new(scratch.0.join("review.json"));
+    let source = fixture_source(b"original source");
+    let original = json!({
+        "format":1,"source_sha256":source.sha256,"duration_us":source.duration_us,"audio_stream":1,
+        "segments":[
+            {"id":2,"start_us":10000,"end_us":42000,"speaker":"Guide","text":"Café light","words":[
+                {"id":10,"start_us":10100,"end_us":24011,"text":"Café"},
+                {"id":11,"start_us":25001,"end_us":41009,"text":"light"}]},
+            {"id":3,"start_us":42100,"end_us":89900,"speaker":"Observer","text":"Café lighting","words":[
+                {"id":12,"start_us":42100,"end_us":59111,"text":"Café"},
+                {"id":13,"start_us":60500,"end_us":88900,"text":"lighting"}]},
+            {"id":4,"start_us":101022,"end_us":150009,"text":"Café log"}
+        ]
+    });
+    let transcript = Transcript::import(&source, &serde_json::to_vec(&original).unwrap()).unwrap();
+    let initial = project.create(Document::new(32, 32).unwrap()).unwrap();
+    let attached = project
+        .update(
+            Some(initial.revision),
+            ProjectEdit::Recording(RecordingEdit::Attach(PreparedRecording(source.clone()))),
+        )
+        .unwrap();
+    let initial = project
+        .update(
+            Some(attached.revision),
+            ProjectEdit::Recording(RecordingEdit::SetTranscript {
+                id: source.id.clone(),
+                transcript: transcript.clone(),
+                replace: false,
+            }),
+        )
+        .unwrap();
+    let before = initial.document.recording(&source.id).unwrap();
+    let result = serde_json::to_value(before.search_transcript("CAFÉ", 0, 2).unwrap()).unwrap();
+    assert_eq!(result["total"], 3);
+    assert_eq!(result["next_offset"], 2);
+    assert_eq!(result["matches"][0]["start_us"], 10100);
+    assert_eq!(result["matches"][0]["end_us"], 24011);
+    assert_eq!(result["matches"][1]["first_word"], 12);
+    let fallback = serde_json::to_value(before.search_transcript("CAFÉ", 2, 2).unwrap()).unwrap();
+    assert_eq!(fallback["matches"][0]["start_us"], 101022);
+    assert_eq!(
+        fallback["matches"][0]["first_word"],
+        serde_json::Value::Null
+    );
+    let phrase =
+        serde_json::to_value(before.search_transcript("café light", 0, 5).unwrap()).unwrap();
+    assert_eq!(phrase["total"], 2);
+    assert_eq!(phrase["matches"][1]["end_us"], 88900);
+    assert_eq!(phrase["matches"][1]["last_word"], 13);
+    assert!(before.search_transcript(" ", 0, 1).is_err());
+    assert!(before.search_transcript("light", 0, 51).is_err());
+    assert!(before.preview_speaker_name("Guide", Some(" bad ")).is_err());
+    assert!(
+        before
+            .preview_speaker_name("Unknown", Some("Editor"))
+            .is_err()
+    );
+    let review = before
+        .preview_speaker_name("Guide", Some("Observer"))
+        .unwrap();
+    assert_eq!((review.segments, review.words), (1, 2));
+    let rename = || {
+        ProjectEdit::Recording(RecordingEdit::SetTranscriptSpeaker {
+            id: source.id.clone(),
+            speaker: "Guide".into(),
+            name: Some("Observer".into()),
+        })
+    };
+    assert!(project.update(None, rename()).is_err());
+    let saved = project.update(Some(initial.revision), rename()).unwrap();
+    assert!(matches!(
+        project.update(Some(initial.revision), rename()),
+        Err(ProjectError::Conflict { .. })
+    ));
+    let reopened = project.read().unwrap();
+    let recording = reopened.document.recording(&source.id).unwrap();
+    assert_eq!(recording.transcript.as_ref(), before.transcript.as_ref());
+    assert_eq!(recording.sha256, before.sha256);
+    assert_eq!(
+        serde_json::to_value(recording.transcript.as_ref().unwrap()).unwrap(),
+        original
+    );
+    let people = recording.transcript_speakers().unwrap();
+    assert_eq!(people.len(), 2);
+    assert_eq!(people[0].speaker, "Guide");
+    assert_eq!(people[0].display_name, people[1].display_name);
+    let undone = project
+        .update(Some(saved.revision), ProjectEdit::Undo)
+        .unwrap();
+    assert_eq!(undone.document.recording(&source.id).unwrap(), before);
+    let redone = project
+        .update(Some(undone.revision), ProjectEdit::Redo)
+        .unwrap();
+    assert_eq!(redone.document.recording(&source.id).unwrap(), recording);
+    let seeded = project
+        .update(
+            Some(redone.revision),
+            ProjectEdit::Recording(RecordingEdit::SetTranscript {
+                id: source.id.clone(),
+                transcript,
+                replace: true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(seeded.document.recording(&source.id).unwrap(), before);
 }
