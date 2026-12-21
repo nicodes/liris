@@ -18,6 +18,8 @@ mod baseline;
 use baseline::{Baseline, BaselinePatch, BaselinePlan};
 mod browser;
 mod collections;
+mod labels;
+pub(crate) use labels::{FontLabelEdit, FontLabels};
 mod glyf_limits;
 mod title_holds;
 pub(crate) use collections::{

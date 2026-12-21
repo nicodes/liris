@@ -258,6 +258,10 @@ impl FontPool {
         Ok(pool)
     }
 
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&str, &EmbeddedFont)> {
+        self.0.iter().map(|(digest, font)| (digest.as_str(), font))
+    }
+
     pub(super) fn get(&self, asset: &str) -> Result<&EmbeddedFont, String> {
         self.0
             .get(asset)

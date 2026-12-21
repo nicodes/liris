@@ -854,6 +854,11 @@ pub(super) fn help() -> Value {
         "state":"GET [PROJECT_PREFIX]/state",
         "scope":crate::fonts_cli::collection_help()
     });
+    help["project_font_labels"] = json!({
+        "read": "GET [PROJECT_PREFIX]/project-font-labels?revision=N[&filter=ID|@favorites]",
+        "edit": "POST [PROJECT_PREFIX]/apply with changes containing op=edit_font_labels and a guarded revision",
+        "cli": "liris canvas describe edit-project-font-labels"
+    });
     help["font_tools"] = json!({
         "inspect":"POST /inspect-font",
         "preview":"POST /preview-font.svg",
@@ -1812,6 +1817,7 @@ impl Studio {
                 | "draw-selection-sets"
                 | "draw-detach-symbol"
                 | "draw-scenes"
+                | "project-font-labels"
                 | "draw-scene-stretch"
                 | "draw-scene-frame-time"
                 | "compositions"
@@ -2639,6 +2645,27 @@ impl Studio {
                     .find_similar_draw_layers(&id, &by, revision)
                     .map_err(ApiError::edit)?;
                 Ok(json_reply(StatusCode::OK, result))
+            }
+            "project-font-labels" => {
+                let (revision, mut fields) = revision_query_fields(query, "Project font labels")?;
+                let filter = fields.remove("filter");
+                if !fields.is_empty() || filter.as_ref().is_some_and(|value| value.len() > 64) {
+                    return Err(ApiError::invalid("Choose one saved font filter"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let mut report = snapshot
+                    .document
+                    .read_project_font_labels(filter.as_deref())
+                    .map_err(render_error)?;
+                report["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, report))
             }
             "draw-scenes" => {
                 let (revision, mut fields) = revision_query_fields(query, "Draw scene request")?;
@@ -8597,6 +8624,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/draw-shift-keys.js" => (
             include_bytes!("../studio/draw-shift-keys.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/font-labels.js" => (
+            include_bytes!("../studio/font-labels.js"),
             "text/javascript; charset=utf-8",
         ),
         "/draw-scenes.js" => (

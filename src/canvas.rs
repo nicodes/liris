@@ -76,6 +76,8 @@ pub(super) const VERBS: &[&str] = &[
     "inspect-font",
     "preview-font",
     "font-collections",
+    "read-project-font-labels",
+    "edit-project-font-labels",
     "add-font-collection",
     "set-font-collection",
     "remove-font-collection",

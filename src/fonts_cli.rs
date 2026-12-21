@@ -1,3 +1,5 @@
+pub(crate) mod labels;
+
 use std::{
     collections::BTreeMap,
     fs::{self, File, Metadata, OpenOptions},

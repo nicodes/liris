@@ -192,6 +192,7 @@ impl Snapshot {
         let mut editable = doc.clone();
         let omitted_collections = editable.font_collections.len();
         editable.font_collections.clear();
+        editable.font_labels = Default::default();
         editable.font_assets = editable
             .font_assets
             .referenced_by(&editable.layers, &[], None)?;

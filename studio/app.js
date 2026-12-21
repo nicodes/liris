@@ -4305,6 +4305,7 @@ function fontCollectionsDialog() {
   return `<dialog id="font-collections-dialog" aria-labelledby="font-collections-heading">
     <header class="font-collection-header"><h2 id="font-collections-heading">Project fonts</h2><button type="button" id="font-collection-close">Close</button></header>
     <p class="muted">Organize fonts for Canvas and Draw. Collection faces are available in the text editor.</p>
+    <div class="font-collection-actions" id="font-labels-link" hidden><button id="font-labels-open" type="button" aria-haspopup="dialog">Family tags and filters…</button></div>
     <div class="font-collection-picker">
       <label>Collection<select id="font-collection-select"></select></label>
       <button type="button" id="font-collection-new">New collection</button>
@@ -4364,6 +4365,7 @@ function collectionSelectOptions(select,items,selected) {
 }
 
 function syncFontCollections() {
+  FontLabelsStudio.sync()
   const session=fontCollectionSession
   if (!session) return
   const collection=activeFontCollection(session)
@@ -4745,7 +4747,8 @@ function typeDialogs() {
     </form>
   </dialog>
   ${fontBrowserDialog()}
-  ${fontCollectionsDialog()}`
+  ${fontCollectionsDialog()}
+  ${FontLabelsStudio.markup()}`
 }
 
 function ordinaryPathTypeInspector(layer) {
@@ -5075,6 +5078,12 @@ function openTypeOutline(layer, opener) {
 function setupType() {
   setupFontBrowser()
   setupFontCollections()
+  FontLabelsStudio.setup({
+    context:()=>({active:mode==='canvas',project:projectPrefix,revision:doc?.revision}),
+    read:(project,revision,filter)=>request(project+'/project-font-labels?'+new URLSearchParams(filter?{revision,filter}:{revision})),
+    apply:(edit,revision,onError)=>apply([{op:'edit_font_labels',edit}],revision,onError),
+    refresh:reloadState,
+  })
   for (const dialog of [$('#type-editor'), $('#type-outline')]) {
     dialog.addEventListener('cancel', event => { if (typeWorking) event.preventDefault() })
     dialog.addEventListener('close', () => {
@@ -13359,7 +13368,7 @@ function chooseTimelineZip(opener) {
 function hasMediaImportDrafts() {
   return [boardDrafts, projectColorDrafts, projectColorBindingDrafts, colorModeDrafts, prototypeDrafts, canvasFrameDrafts, canvasFrameItemDrafts, nodeAppearanceDrafts, geometryDrafts, gradientDrafts, strokeDrafts, videoSpanDrafts,
     videoKeyDrafts, videoShapeDrafts, videoHintDrafts, videoPathDrafts, videoEaseDrafts, videoTitleDrafts, audioDrafts, beatDrafts, docsDrafts, sheetDrafts, slideDrafts].some(drafts => drafts.size > 0)
-    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || photoLibrarySession?.draft || photoXmpSession?.packet || photoDevelopSession && pendingPhotoDevelopment(photoDevelopSession) || videoTrackSession?.revision!==undefined || fontCollectionSession?.revision!==undefined || sculptDraft || slideOutline?.text.trim())
+    || Boolean(sheetChart?.draft || sheetTable?.draftRevision!==undefined || sheetPivot?.revision!==undefined || adjustmentDraft || videoSettingsDraft || typeDraft || photoLibrarySession?.draft || photoXmpSession?.packet || photoDevelopSession && pendingPhotoDevelopment(photoDevelopSession) || videoTrackSession?.revision!==undefined || fontCollectionSession?.revision!==undefined || FontLabelsStudio.dirty() || sculptDraft || slideOutline?.text.trim())
 }
 
 function warnTimelineImportDrafts() {

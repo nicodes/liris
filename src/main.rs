@@ -472,6 +472,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         return Ok(description);
     }
+    if workspace == Workspace::Canvas
+        && let Some(description) = fonts_cli::labels::describe(verb)
+    {
+        return Ok(description);
+    }
     if workspace == Workspace::Draw
         && let Some(description) = object_blend_cli::describe(verb)
             .or_else(|| compound_cli::describe(verb))
@@ -6161,6 +6166,9 @@ fn run() -> Result<Option<Value>> {
         )
     {
         return canvas::idml::inspect(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Canvas && fonts_cli::labels::VERBS.contains(&input[0].as_str()) {
+        return fonts_cli::labels::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Canvas && fonts_cli::VERBS.contains(&input[0].as_str()) {
         return fonts_cli::run(&input[0], &input[1..]);

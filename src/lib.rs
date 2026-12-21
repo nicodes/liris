@@ -495,6 +495,7 @@ pub struct Document {
     print_density: Option<PrintDensity>,
     smart_assets: raster::SmartPool,
     font_collections: Vec<FontCollection>,
+    font_labels: typography::FontLabels,
     photo_library: raster::PhotoLibrary,
     inspection: Option<Arc<inspection::Evidence>>,
     project_preferences: preferences::ProjectPreferences,
@@ -621,6 +622,8 @@ struct DocumentData {
     smart_assets: Vec<raster::SmartRecord>,
     #[serde(default, deserialize_with = "typography::deserialize_collections")]
     font_collections: Vec<FontCollection>,
+    #[serde(default)]
+    font_labels: typography::FontLabels,
     #[serde(default)]
     photo_library: raster::PhotoLibrary,
     #[serde(default)]
@@ -839,6 +842,7 @@ impl DocumentData {
             print_density: data.print_density,
             smart_assets,
             font_collections: data.font_collections,
+            font_labels: data.font_labels,
             photo_library: data.photo_library,
             inspection: data.inspection.map(Arc::new),
             project_preferences: data.project_preferences,
@@ -978,6 +982,8 @@ struct DocumentView<'a> {
     smart_assets: Option<&'a raster::SmartPool>,
     #[serde(skip_serializing_if = "<[FontCollection]>::is_empty")]
     font_collections: &'a [FontCollection],
+    #[serde(skip_serializing_if = "typography::FontLabels::is_empty")]
+    font_labels: &'a typography::FontLabels,
     #[serde(skip_serializing_if = "raster::PhotoLibrary::is_empty")]
     photo_library: &'a raster::PhotoLibrary,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1228,6 +1234,9 @@ enum Change {
     },
     EditExpression {
         edit: timeline::expression::ExpressionEdit,
+    },
+    EditFontLabels {
+        edit: typography::FontLabelEdit,
     },
     AddFontCollection(AddFontCollection),
     SetFontCollection(SetFontCollection),
@@ -2266,7 +2275,8 @@ impl Change {
             | Self::SetCompositionInstance(
                 timeline::symbols::compositions::SetCompositionInstance { id, .. },
             ) => Some(id),
-            Self::AddFontCollection(_)
+            Self::EditFontLabels { .. }
+            | Self::AddFontCollection(_)
             | Self::SetFontCollection(_)
             | Self::RemoveFontCollection { .. }
             | Self::AddFont(_)
@@ -2599,6 +2609,7 @@ impl Document {
             print_density: None,
             smart_assets: Vec::new(),
             font_collections: Vec::new(),
+            font_labels: Default::default(),
             photo_library: raster::PhotoLibrary::default(),
             inspection: None,
             project_preferences: preferences::ProjectPreferences::default(),
@@ -3037,6 +3048,7 @@ impl Document {
             depth_photo: self.depth_photo.as_ref(),
             print_density: self.print_density,
             font_collections: &self.font_collections,
+            font_labels: &self.font_labels,
             photo_library: &self.photo_library,
             inspection: self.inspection(),
             project_preferences: self.project_preferences,
@@ -3338,6 +3350,7 @@ impl Document {
             Change::EditMulticam { edit } => self.edit_multicam(edit)?,
             Change::EditMotion { edit } => self.edit_motion(edit)?,
             Change::EditExpression { edit } => self.edit_expression(edit)?,
+            Change::EditFontLabels { edit } => self.edit_font_labels(edit)?,
             Change::AddFontCollection(args) => self.add_font_collection(args)?,
             Change::SetFontCollection(args) => self.set_font_collection(args)?,
             Change::RemoveFontCollection { id } => self.remove_font_collection(&id)?,
@@ -4302,6 +4315,7 @@ impl Document {
         self.validate_texture_decal_dependencies()?;
         self.validate_sculpt_organic()?;
         self.validate_typography_budget()?;
+        self.font_labels.validate()?;
         self.font_assets.referenced_by(
             &self.layers,
             &self.font_collections,

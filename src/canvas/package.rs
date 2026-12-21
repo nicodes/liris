@@ -47,7 +47,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "examples":[example],
         "package":{
             "files":["publication.json","manifest.json","artwork/<sha256>.png","proof.pdf (default, optional)"],
-            "state":"Current editable publication at revision zero, including authored hidden and off-page content. No undo/redo, saved versions, review or sync/handoff history. No unused font library collections.",
+            "state":"Current editable publication at revision zero, including authored hidden and off-page content. No undo/redo, saved versions, review or sync/handoff history. No unused font library collections, family labels or smart filters.",
             "artwork":"Existing embedded normalized PNGs, one per distinct digest with per-layer uses. Imported missing/unverified artwork, Smart Objects, and active non-publication content block export. No source files are read or relinked.",
             "fonts":"Only embedded fonts needed by current layers or styles with verified editable embedding permission. Requires --acknowledge-fonts true in both commands.",
             "proof":"Size-accurate raster RGB proof for review. Requested proof errors block packaging. --proof false permits an explicit editable-only package.",

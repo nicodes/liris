@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2f1ec056f4f9c69f254f6912e4b684b1b87df04c7b89d1aae40f02f0b7157b0f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a370e65b38bfed628fb9a352871e205de97bbf2a96aa7808bc0830daf74aafa9 -->
 
 # Liris
 
@@ -1276,6 +1276,21 @@ liris canvas preview-font lettering.ttf comparison.svg --sample 'Liris 123'
 `inspect-font` reports the SHA-256 ID, names, weight, width class, italic flag, units per em, glyph count and variable axes. The `usable` and `reason` fields describe editable text support. Each distinct sample character has a nominal glyph ID or `null` if unavailable. Actual text shaping can combine characters. The sample defaults to `Liris 123` and accepts 1–128 Unicode characters without control characters.
 
 `preview-font` writes a new SVG with outlined text. Supply a supported font and a sample with visible glyphs. Use `-` for font input on either single-file command or for SVG output on `preview-font`. To embed a font for the first time, pass `--font-file` to `add-font`, `add-text`, `set-text` or `text-on-path`. After embedding you can reuse its ID with `--font` in the same project.
+
+### Label and filter project font families
+
+Open **Canvas → Project fonts → Family tags and filters**. Choose an embedded family, enter one tag per line, and optionally mark it as a favorite. Create a smart filter that matches all or any listed tags. Add a favorite condition to limit that filter to starred or unstarred families. Choose a filter or **Favorites** under **Show families**.
+
+```text
+liris canvas read-project-font-labels design.json --if-revision 3
+liris canvas edit-project-font-labels design.json "{\"action\":\"set_family\",\"font\":\"$FONT\",\"tags\":[\"Editorial\"],\"favorite\":true}" --if-revision 3
+liris canvas edit-project-font-labels design.json '{"action":"save_filter","id":"shortlist","name":"Editorial shortlist","tags":["Editorial"],"tag_match":"all","favorite":true}' --if-revision 4
+liris canvas read-project-font-labels design.json --filter shortlist --if-revision 5
+```
+
+Set `FONT` to a real face digest returned by the first command. The family edit replaces its tags and favorite state together. Use the same saved filter ID to update it, or use `remove_filter` to remove it. Use `@favorites` in place of a filter ID to read starred families.
+
+Families and tags compare exact Unicode spellings. Unnamed fallback faces remain separate. New faces join a saved filter as soon as they meet its family criteria. Labels can survive a temporarily absent family without retaining its font file. These project edits support Undo and leave the existing manual collections independent.
 
 ### Save fonts with a project
 
