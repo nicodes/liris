@@ -1,0 +1,69 @@
+use liris::{DrawColorEdit, EditBatch, ProjectEdit, ProjectError, ProjectFile};
+use serde_json::{Value, json};
+
+use crate::{Result, argument, option};
+
+pub(crate) const VERBS: &[&str] = &["preview-color-edit", "edit-colors"];
+
+pub(crate) fn describe(verb: &str) -> Value {
+    let edit = json!({"ids":["badge","caption-outline"],"fill":true,"stroke":false,
+        "operation":{"kind":"balance","red":21,"green":-13,"blue":4}});
+    json!({
+        "verb":verb,"syntax":format!("liris draw {verb} PROJECT --spec JSON --if-revision N"),
+        "arguments":[argument("project","project-file",true)],
+        "options":[option("spec","literal-solid-color-edit-json",true),option("if-revision","nonnegative-integer",true)],
+        "requires_revision":true,"read_only":verb==VERBS[0],
+        "examples":[format!("liris draw {verb} poster.json --spec '{edit}' --if-revision 4")],
+        "operation_examples":[{"kind":"balance","red":21,"green":-13,"blue":4},
+            {"kind":"saturate","intensity":-30},{"kind":"invert"},{"kind":"grayscale"}],
+        "behavior":"Preview exact before and after sRGB literals for up to 128 named objects. Fill and stroke are independent. RGB balance adds the signed percentage of the 8-bit range to each channel. Saturation keeps HSV value; grayscale uses weighted RGB luma. Apply eligible changes together in one Undo step.",
+        "scope":"Literal solid paints on ordinary rectangles, ellipses and paths. Locked, hidden, linked, empty and special paints or objects are reported and preserved. Named groups are not expanded. Opacity, geometry, stroke width and other artwork stay unchanged.",
+    })
+}
+
+pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
+    let [path, flags @ ..] = args else {
+        return Err("Provide a Draw project and options".into());
+    };
+    if flags.len() != 4 {
+        return Err("Provide --spec JSON and --if-revision N".into());
+    }
+    let mut spec = None;
+    let mut revision = None;
+    for flag in flags.chunks_exact(2) {
+        match flag[0].as_str() {
+            "--spec" if spec.is_none() => spec = Some(&flag[1]),
+            "--if-revision" if revision.is_none() => {
+                revision = Some(flag[1].parse::<u64>().map_err(|_| "Invalid revision")?)
+            }
+            _ => return Err("Provide --spec and --if-revision once each".into()),
+        }
+    }
+    let revision = revision.ok_or("--if-revision is required")?;
+    let spec = spec.ok_or("--spec is required")?;
+    if spec.len() > 32_768 {
+        return Err("Draw color edit specification exceeds 32 KiB".into());
+    }
+    let edit: DrawColorEdit =
+        serde_json::from_str(spec).map_err(|error| format!("Invalid Draw color edit: {error}"))?;
+    let project = ProjectFile::new(path);
+    let snapshot = project.read().map_err(|error| error.to_string())?;
+    if snapshot.revision != revision {
+        return Err(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let review = snapshot.document.preview_draw_color_edit(&edit)?;
+    let revision = if verb == VERBS[0] {
+        revision
+    } else {
+        let change = json!({"op":"edit_draw_colors","edit":edit});
+        let batch = EditBatch::try_from(vec![change]).map_err(|error| error.to_string())?;
+        project
+            .update(Some(revision), ProjectEdit::Batch(batch))
+            .map_err(|error| error.to_string())?
+            .revision
+    };
+    Ok(Some(json!({"revision":revision,"review":review})))
+}

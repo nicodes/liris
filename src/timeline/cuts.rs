@@ -132,6 +132,10 @@ impl Document {
             return self.preview_photo_import(choice);
         }
         match &change {
+            Change::EditDrawColors { edit } => {
+                return serde_json::to_value(self.preview_draw_color_edit(edit)?)
+                    .map_err(|error| error.to_string());
+            }
             Change::SetTrack(edit) if edit.changes_output() => {
                 return self.preview_track_output(edit);
             }

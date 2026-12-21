@@ -6121,3 +6121,20 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #font-session-dialog .font-session-check{display:flex;align-items:flex-start;gap:5px;padding:3px 0;overflow-wrap:anywhere}
 #font-session-dialog .font-session-check input{flex:none}
 #font-session-details{padding-inline-start:20px;overflow-wrap:anywhere}
+
+#draw-colors-dialog { width: min(34rem, calc(100vw - 1.5rem)); }
+#draw-colors-dialog form { display: grid; gap: .65rem; }
+#draw-colors-dialog label { min-width: 0; }
+#draw-colors-targets, #draw-colors-review li { overflow-wrap: anywhere; }
+.draw-colors-channels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; }
+.draw-colors-channels input { width: 100%; min-width: 0; }
+#draw-colors-review { max-height: 16rem; overflow: auto; padding-inline-start: 1.5rem; }
+#draw-colors-review li { margin-block: .35rem; }
+#draw-colors-review strong { display: block; }
+#draw-colors-review i { display: inline-block; width: .9rem; height: .9rem; vertical-align: text-bottom; margin-inline-end: .3rem; border: 1px solid var(--line); }
+#draw-colors-dialog { max-height: calc(100dvh - 1.5rem); overflow: auto; }
+#draw-colors-dialog form { grid-template-columns: minmax(0, 1fr); }
+#draw-colors-dialog fieldset { min-width: 0; }
+#draw-colors-dialog .cluster { flex-wrap: wrap; }
+#draw-colors-dialog form > .cluster > button { max-width: 100%; white-space: normal; }
+#draw-colors-operation { display: block; width: 100%; min-width: 0; }

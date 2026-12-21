@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 18564e7782b2210744b69ba74adaf38acb471fafa0ccdd8292e6faf79920b5c0 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 9f6b6f54637899d487bba2841d5027bc7403e48c8805b9a9e86f4d23ab68cb68 -->
 
 # Liris
 
@@ -484,6 +484,17 @@ liris draw detach-symbol drawing.json second --if-revision 5
 ```
 
 Use a visible, unlocked stage instance of a static one-frame graphic with flat vector layers. Placement, affine transforms and opacity carry over. The definition and other instances stay linked. Animated or nested symbols, nested groups, protected or effected artwork, compositions and layer-only dependencies must remain linked. PNG review compares the two saved stage renders at frame 0 on stages up to 4,194,304 pixels. The editable group plan is available at larger sizes.
+
+### Adjust colors on selected Draw objects
+
+Select the shapes in **Draw → Layers** and open **Edit colors**. Choose RGB balance, saturation, inversion or grayscale, then choose Fill, Stroke or both. Preview the exact before and after colors, including any skipped paints. Apply saves the reviewed edits together. Undo restores the previous palette.
+
+```text
+liris draw preview-color-edit poster.json --spec '{"ids":["badge","outline"],"fill":true,"stroke":false,"operation":{"kind":"balance","red":21,"green":-13,"blue":4}}' --if-revision 4
+liris draw edit-colors poster.json --spec '{"ids":["badge","outline"],"fill":true,"stroke":false,"operation":{"kind":"balance","red":21,"green":-13,"blue":4}}' --if-revision 4
+```
+
+These edits act on literal sRGB paints in ordinary rectangles, ellipses and paths. Layer opacity, shape geometry and stroke width stay in place. Locked and hidden objects, linked colors and special structures are reported and skipped. Select individual shapes inside groups to review their paints.
 
 ### Save and recall Draw selections
 

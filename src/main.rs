@@ -13,6 +13,7 @@ mod compound_cli;
 mod discovery_cli;
 mod docs_cli;
 mod draw_animation_import_cli;
+mod draw_color_edits_cli;
 mod draw_detach_cli;
 mod draw_grid_cli;
 mod draw_perspective_cli;
@@ -341,6 +342,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if workspace == Workspace::Draw && draw_selection_sets_cli::VERBS.contains(&verb) {
         return Ok(draw_selection_sets_cli::describe(verb));
+    }
+    if workspace == Workspace::Draw && draw_color_edits_cli::VERBS.contains(&verb) {
+        return Ok(draw_color_edits_cli::describe(verb));
     }
     if workspace == Workspace::Draw && draw_similar_cli::VERBS.contains(&verb) {
         return Ok(draw_similar_cli::describe());
@@ -4652,6 +4656,7 @@ fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
                 .chain(draw_scenes_cli::VERBS.iter().copied())
                 .chain(draw_shift_keys_cli::VERBS.iter().copied())
                 .chain(draw_similar_cli::VERBS.iter().copied())
+                .chain(draw_color_edits_cli::VERBS.iter().copied())
                 .chain(draw_selection_sets_cli::VERBS.iter().copied())
                 .chain(draw_detach_cli::VERBS.iter().copied())
                 .filter(move |_| workspace == Workspace::Draw),
@@ -6053,6 +6058,7 @@ fn run() -> Result<Option<Value>> {
                         .chain(draw_scenes_cli::VERBS.iter().copied())
                         .chain(draw_shift_keys_cli::VERBS.iter().copied())
                         .chain(draw_similar_cli::VERBS.iter().copied())
+                        .chain(draw_color_edits_cli::VERBS.iter().copied())
                         .chain(draw_selection_sets_cli::VERBS.iter().copied())
                         .chain(draw_detach_cli::VERBS.iter().copied())
                         .any(|value| value == verb)
@@ -6132,6 +6138,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Draw && draw_selection_sets_cli::VERBS.contains(&input[0].as_str()) {
         return draw_selection_sets_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Draw && draw_color_edits_cli::VERBS.contains(&input[0].as_str()) {
+        return draw_color_edits_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Draw && draw_similar_cli::VERBS.contains(&input[0].as_str()) {
         return draw_similar_cli::run(&input[1..]);

@@ -162,9 +162,11 @@ pub use publication::{
 use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
 pub use publication::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
 pub use raster::ImportedImageCrop;
+mod draw_color_edits;
 mod draw_perspective;
 mod draw_selection_sets;
 mod draw_similar;
+pub use draw_color_edits::{DrawColorEdit, DrawColorReview};
 use draw_perspective::DrawPerspective;
 pub use draw_perspective::{
     DrawPerspectiveEdit, DrawPerspectiveGrid, DrawPlane, DrawProjection,
@@ -1153,6 +1155,9 @@ enum Change {
     },
     ObjectBlend {
         edit: object_blend::ObjectBlendEdit,
+    },
+    EditDrawColors {
+        edit: DrawColorEdit,
     },
     Appearance {
         edit: AppearanceEdit,
@@ -2514,6 +2519,7 @@ impl Change {
             | Self::EditLayerComps { .. }
             | Self::DrawSelectionSet { .. }
             | Self::ObjectBlend { .. }
+            | Self::EditDrawColors { .. }
             | Self::EditPathEndpoints { .. } => None,
         }
     }
@@ -3326,6 +3332,7 @@ impl Document {
             Change::Compound { edit } => self.edit_compound(edit)?,
             Change::Appearance { edit } => self.edit_appearance(edit)?,
             Change::ObjectBlend { edit } => self.edit_object_blend(edit)?,
+            Change::EditDrawColors { edit } => self.edit_draw_colors(&edit)?,
             Change::Envelope { edit } => self.edit_envelope(edit)?,
             Change::Component { edit } => self.edit_component(edit, text_work)?,
             Change::Story { edit } => self.edit_publication_story(edit)?,

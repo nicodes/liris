@@ -3478,6 +3478,16 @@ impl ProjectFile {
                 if (expected_revision.is_none() || changes.len() != 1)
                     && changes
                         .iter()
+                        .any(|change| matches!(change, Change::EditDrawColors { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Draw color edits require an expected revision and one standalone edit"
+                            .into(),
+                    ));
+                }
+                if (expected_revision.is_none() || changes.len() != 1)
+                    && changes
+                        .iter()
                         .any(|change| matches!(change, Change::ReplaceClipPicture { .. }))
                 {
                     return Err(ProjectError::InvalidEdit(
