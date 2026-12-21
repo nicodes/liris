@@ -1175,6 +1175,12 @@ pub(super) fn help() -> Value {
         "upload_media": PENPOT_MEDIA
     });
     help["publication_routes"] = json!({
+        "duplicate":{
+            "preview":"POST [PROJECT_PREFIX]/preview-publication-duplicate",
+            "example":{"revision":4,"spec":{"page":"page-2","scope":"spread"}},
+            "apply":"POST [PROJECT_PREFIX]/apply using the reviewed revision",
+            "change":{"op":"publication_duplicate","edit":{"page":"page-2","scope":"spread"}}
+        },
         "overlay":"GET [PROJECT_PREFIX]/publication-overlay.svg?revision=N&board=ID",
         "proof":"GET [PROJECT_PREFIX]/publication-proof.pdf?revision=N[&layout=pages|spreads&scale=1|2|3&allow_overset=true]",
         "booklet":"GET [PROJECT_PREFIX]/publication-booklet[.pdf]?revision=N[&type=saddle-stitch|two-up-consecutive&space_between=PT&scale=N&allow_overset=true]",
@@ -4889,6 +4895,7 @@ enum Post {
     RefreshPenpotLibrary(Option<String>, u64, Option<bool>),
     ImportIdml(bool, bool),
     PlaceIdml(Option<String>, u64, bool, bool),
+    PublicationDuplicatePreview(Option<String>),
     PublicationRelinkPreview(Option<String>, u64, String),
     PublicationRelinkBatch(Option<String>, u64, bool),
     PublicationPackage(Option<String>, bool),
@@ -6063,6 +6070,14 @@ impl Post {
                         ));
                     }
                     return Ok(Self::SlideTimingPreview(id.map(str::to_owned)));
+                }
+                if operation == "preview-publication-duplicate" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Page duplication preview takes JSON options",
+                        ));
+                    }
+                    return Ok(Self::PublicationDuplicatePreview(id.map(str::to_owned)));
                 }
                 if matches!(operation, "stencil-print-proof" | "stencil-print-proof.png") {
                     if query.is_some() {
@@ -8220,6 +8235,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/publication-booklet.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/publication-duplicate.js" => (
+            include_bytes!("../studio/publication-duplicate.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/publication-package.js" => (
             include_bytes!("../studio/publication-package.js"),
             "text/javascript; charset=utf-8",
@@ -8813,6 +8832,11 @@ where
             JSON,
             crate::docs_cli::deck_timing::MAX_BODY,
             "Expected slide timing review JSON of at most 8 KiB",
+        ),
+        Post::PublicationDuplicatePreview(..) => (
+            JSON,
+            crate::canvas::duplicate::MAX_BODY,
+            "Expected publication copy review JSON of at most 4 KiB",
         ),
         Post::SculptTextureStackPreview(..) => (
             JSON,

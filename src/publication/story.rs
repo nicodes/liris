@@ -7,6 +7,7 @@ use crate::{Document, FontPool, typography::StoryAlign};
 
 use super::{CSS_PX_PER_MM, Publication, label, scene::PublicationScene, wrap::WrapGeometry};
 
+mod duplicate;
 mod flow;
 pub(super) mod index;
 pub(super) mod runs;

@@ -62,6 +62,11 @@ pub(crate) enum IndexEdit {
 }
 
 impl Index {
+    pub(super) fn uses_story(&self, id: &str) -> bool {
+        self.references.iter().any(|item| item.story == id)
+            || self.generated.as_ref().is_some_and(|item| item.story == id)
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.references.is_empty() && self.generated.is_none()
     }

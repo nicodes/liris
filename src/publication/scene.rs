@@ -171,7 +171,7 @@ impl<'a> PublicationScene<'a> {
             .clone()
     }
 
-    fn collect(&self, id: &'a str, nodes: &mut BTreeSet<&'a str>) -> Result<(), String> {
+    pub(super) fn collect(&self, id: &'a str, nodes: &mut BTreeSet<&'a str>) -> Result<(), String> {
         let node = self
             .hierarchy
             .nodes
@@ -186,7 +186,7 @@ impl<'a> PublicationScene<'a> {
         Ok(())
     }
 
-    fn copy_roots(
+    pub(super) fn copy_roots(
         &self,
         roots: &[&'a str],
         offset: [f64; 2],

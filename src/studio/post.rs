@@ -82,6 +82,35 @@ impl Studio {
                 plan["revision"] = json!(snapshot.revision);
                 Ok(json_reply(StatusCode::OK, plan))
             }
+            Post::PublicationDuplicatePreview(project) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Request {
+                    revision: u64,
+                    spec: liris::PublicationDuplicate,
+                }
+                let request: Request = decode(&body, "Invalid publication copy review request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let _slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is processing another review. Try again.")
+                    })?;
+                let mut plan = snapshot
+                    .document
+                    .preview_publication_duplicate(&request.spec)
+                    .map_err(render_error)?;
+                plan["revision"] = json!(snapshot.revision);
+                Ok(json_reply(StatusCode::OK, plan))
+            }
             Post::DocsCompare(..)
             | Post::ArtworkFind(..)
             | Post::DocsFind(..)

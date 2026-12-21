@@ -15,6 +15,8 @@ pub use booklet::{
     PublicationBooklet, PublicationBookletKind, PublicationBookletOptions, PublicationBookletPage,
     PublicationBookletSide,
 };
+mod duplicate;
+pub use duplicate::PublicationDuplicate;
 pub(crate) mod edition;
 pub use artwork_relink::PUBLICATION_ARTWORK_SOURCE_MAX_BYTES;
 mod idml;

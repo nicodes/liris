@@ -507,6 +507,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         return Ok(description);
     }
     if workspace == Workspace::Canvas
+        && let Some(description) = canvas::duplicate::describe(verb)
+    {
+        return Ok(description);
+    }
+    if workspace == Workspace::Canvas
         && let Some(description) = canvas::publication::describe(verb)
     {
         return Ok(description);
@@ -6357,6 +6362,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Docs && docs_cli::deck_timing::VERBS.contains(&input[0].as_str()) {
         return docs_cli::deck_timing::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Canvas && canvas::duplicate::VERBS.contains(&input[0].as_str()) {
+        return canvas::duplicate::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Sculpt && stencil_cli::VERBS.contains(&input[0].as_str()) {
         return stencil_cli::run(&input[0], &input[1..]);

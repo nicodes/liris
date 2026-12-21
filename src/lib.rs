@@ -150,7 +150,7 @@ pub use publication::{
     IDML_MAX_BYTES, IdmlReport, InDesignInspection, NativeCachedRaster, NativeCachedRasterInfo,
     NativeInDesignProvenance, PRESS_PROFILE_MAX_BYTES, PUBLICATION_ARTWORK_SOURCE_MAX_BYTES,
     PreparedIdml, PublicationBooklet, PublicationBookletKind, PublicationBookletOptions,
-    PublicationBookletPage, PublicationBookletSide, PublicationEditionFormat,
+    PublicationBookletPage, PublicationBookletSide, PublicationDuplicate, PublicationEditionFormat,
     PublicationEditionOptions, PublicationEditionReport, PublicationOverset,
     PublicationPressOptions, PublicationPressReport, PublicationProof, PublicationProofOptions,
     extract_indesign_cached_raster, inspect_indesign, inspect_indesign_page, is_indesign_binary,
@@ -1144,6 +1144,9 @@ enum Change {
     },
     Component {
         edit: ComponentEdit,
+    },
+    PublicationDuplicate {
+        edit: PublicationDuplicate,
     },
     Publication {
         edit: PublicationEdit,
@@ -2431,6 +2434,7 @@ impl Change {
             | Self::ImportColors { .. }
             | Self::UseColorMode { .. }
             | Self::SetBoardColorMode { .. }
+            | Self::PublicationDuplicate { .. }
             | Self::Publication { .. }
             | Self::Component { .. }
             | Self::Story { .. }
@@ -3251,6 +3255,7 @@ impl Document {
     ) -> Result<(), String> {
         match change {
             Change::DrawSelectionSet { edit } => self.edit_draw_selection_sets(edit)?,
+            Change::PublicationDuplicate { edit } => self.apply_publication_duplicate(&edit)?,
             Change::Publication { edit } => self.edit_publication(edit)?,
             Change::Compound { edit } => self.edit_compound(edit)?,
             Change::Appearance { edit } => self.edit_appearance(edit)?,

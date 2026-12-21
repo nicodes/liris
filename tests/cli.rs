@@ -44038,6 +44038,62 @@ fn photo_catalog_crop_cli_requires_revision_and_round_trips_raw_source_size() {
 }
 
 #[test]
+fn canvas_publication_copy_is_revision_guarded_and_undoable() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    for verb in [
+        "preview-publication-duplicate",
+        "duplicate-publication-pages",
+    ] {
+        assert_eq!(canvas(&["describe", verb]), canvas(&[verb, "--help"]));
+    }
+    workspace.create_project();
+    canvas(&[
+        "start-publication",
+        PROJECT,
+        "--width-mm",
+        "96",
+        "--height-mm",
+        "90",
+        "--if-revision",
+        "0",
+    ]);
+    canvas(&[
+        "add-page",
+        PROJECT,
+        "left",
+        "--name",
+        "Left",
+        "--if-revision",
+        "1",
+    ]);
+    canvas(&[
+        "add-page",
+        PROJECT,
+        "right",
+        "--name",
+        "Right",
+        "--if-revision",
+        "2",
+    ]);
+    let args = [PROJECT, "left", "--scope", "spread", "--if-revision", "3"];
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let plan = canvas(&[&["preview-publication-duplicate"][..], &args].concat());
+    assert_eq!(plan["source_pages"], json!(["left", "right"]));
+    assert_eq!(plan["copy_pages"], json!(["copy-page-1", "copy-page-2"]));
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+    let invoke = [&["duplicate-publication-pages"][..], &args].concat();
+    assert_eq!(canvas(&invoke)["page_order"], plan["page_order"]);
+    workspace.workspace_fails("canvas", &invoke);
+    let read = || canvas(&["read-publication", PROJECT]);
+    assert_eq!(read()["spreads"][2], plan["copy_pages"]);
+    canvas(&["undo", PROJECT, "--if-revision", "4"]);
+    assert_eq!(read()["pages"].as_array().unwrap().len(), 3);
+    canvas(&["redo", PROJECT, "--if-revision", "5"]);
+    assert_eq!(read()["spreads"][2], plan["copy_pages"]);
+}
+
+#[test]
 fn canvas_publication_package_is_deterministic_editable_and_guarded() {
     use std::io::{Cursor, Read};
 

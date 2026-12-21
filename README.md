@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8dc3ccb478181eb09c312499afd74a114c82b1ada4058cd9d7ac73a4a920bad4 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 25d0a4b2de9a5310bef1ab91e6159b3c2496ec8e5d743d76eca19c3edd7642c9 -->
 
 # Liris
 
@@ -1898,6 +1898,17 @@ liris canvas export-proof rail.json timetable.pdf --layout spreads --scale 2
 Open **Text wrap** to choose an object and allow text beside its bounding box or skip the entire occupied band. Offsets use millimetres in top, left, bottom, right order. A rule on parent artwork normally affects local overrides. Set `--apply-to-inherited true` to include pages still using the parent copy. Use `clear-text-wrap` to return to an inherited rule. Contours and transparent pixels do not affect these bounds.
 
 Inspect `read-story-tables` for the row range and repeated header on each page. Check unplaced rows and clipped cell text before exporting. A fixed row height can leave text out of the proof. Use a minimum height or increase available space. IDML export carries supported tables and warns before omitting wrap rules.
+
+### Duplicate a publication page or spread
+
+Select a page in **Canvas**, then open **Duplicate page or spread** in its page controls. Choose the current page or both pages of its spread. Review the new order, IDs, parent references and any changes to facing sides or folios before saving as one undoable edit.
+
+```text
+liris canvas preview-publication-duplicate book.json page-2 --scope spread --new-ids left-copy,right-copy --if-revision 5
+liris canvas duplicate-publication-pages book.json page-2 --scope spread --new-ids left-copy,right-copy --if-revision 5
+```
+
+Copies use new page and artwork IDs, retain local artwork positions, and keep existing board coordinates. A complete selected story thread becomes an independent editable story. Artwork retains its saved embedded data and supported link identity. Copy a facing pair at a matching spread boundary. Use a separate page copy for repagination. Incomplete threads, index-linked stories, unverified artwork and unsupported object dependencies require a different selection.
 
 ### Package an editable publication
 

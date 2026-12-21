@@ -865,7 +865,7 @@ function mount() {
       <button type="button" data-action="view-actual"><span>Actual size</span><kbd>Shift+0</kbd></button>
       <button type="button" data-action="artwork-views-open" aria-haspopup="dialog"><span>Saved views…</span></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   ${pathAnchorsDialog()}
   ${DrawSplitGrid.markup()}
@@ -6874,6 +6874,7 @@ function publicationInspector(board) {
     </dl>
     <div class="publication-actions">
       <button type="button" data-action="publication-edit-page" aria-haspopup="dialog">Page settings…</button>
+      <button type="button" data-action="publication-duplicate" aria-haspopup="dialog">Duplicate page or spread…</button>
       <button type="button" data-action="publication-guides" aria-pressed="${publicationGuides}">Margin guides</button>
       ${button('publication-earlier','chevron-up','Move page earlier').replace('<button ',`<button ${page.index === 1 ? 'disabled' : ''} `)}
       ${button('publication-later','chevron-down','Move page later').replace('<button ',`<button ${page.index === publication.pages.length ? 'disabled' : ''} `)}
@@ -8986,6 +8987,7 @@ async function publicationAction(action,value,control) {
   if(verb==='story-frame') return openStoryEditor('frames',value,control)
   if (Object.hasOwn(publicationFormTitles,verb)) return openPublicationForm(verb,control,value)
   if (verb === 'preview') return openPublicationProof(control)
+  if (verb === 'duplicate') return PublicationDuplicateStudio.open(control)
   if (verb === 'package' || verb === 'package-menu') return PublicationPackageStudio.open(control)
   if (verb === 'edition' || verb === 'edition-menu') return openPublicationEdition(control)
   if (verb === 'press-menu') return openPublicationPress(control)
@@ -9012,6 +9014,19 @@ async function publicationAction(action,value,control) {
 function setupPublication() {
   setupPublicationEdition()
   setupPublicationPress()
+  PublicationDuplicateStudio.mount({
+    current:()=>{
+      const page=mode==='canvas' && publicationPage()
+      return page?{page,revision:doc.revision,prefix:projectPrefix,pages:doc.publication.pages,
+        parents:doc.publication.parents,spreads:doc.publication.spreads}:null
+    },
+    request,apply,
+    focus:opener=>focusControl(opener)||focusControl($('[data-action=publication-duplicate]'))||focusControl($('#stage')),
+    openPage:id=>{
+      changeView('canvas',id,'pushState')
+      focusControl($('[data-action=publication-duplicate]'))||focusControl($('#stage'))
+    },
+  })
   PublicationPackageStudio.setup({
     context:()=>({revision:doc?.revision,project:projectPrefix,allowed:mode==='canvas' && Boolean(doc?.publication),canOpen:!busy&&!drag}),
     reload:reloadState,json:jsonReply,current:downloadIsCurrent,save:saveDownload,focus:focusControl
@@ -37461,6 +37476,7 @@ function update(next) {
   syncPublicationRelink()
   PublicationArtworkBatch.sync()
   PublicationPackageStudio.sync()
+  PublicationDuplicateStudio.sync()
   canvasComponentsPanel?.sync()
   canvasPenpotPanel?.sync()
   drawCompoundPanel?.sync()

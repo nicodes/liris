@@ -3461,6 +3461,15 @@ impl ProjectFile {
                         "Slide timing requires an expected revision and one standalone edit".into(),
                     ));
                 }
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::PublicationDuplicate { .. }))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Publication duplication requires an expected revision and one standalone edit".into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes
                         .iter()

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -257,6 +257,45 @@ impl Publication {
                 .as_ref()
                 .is_some_and(|frame| frame.page == id)
         })
+    }
+
+    pub(super) fn reserve_artwork_copy_ids(&self, ids: &mut BTreeSet<String>) {
+        ids.extend(self.imported_artwork.iter().map(|slot| slot.id.clone()));
+    }
+
+    pub(super) fn duplicate_artwork_slots(
+        &mut self,
+        pages: &BTreeMap<String, String>,
+        artwork: &BTreeMap<String, String>,
+        ids: &mut super::duplicate::FreshIds,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let mut copies = Vec::new();
+        let mut mapping = BTreeMap::new();
+        for slot in &self.imported_artwork {
+            let Some(frame) = &slot.placement else {
+                return Err("An imported artwork slot has no verified page. Resolve its provenance before duplicating pages".into());
+            };
+            let Some(page) = pages.get(&frame.page) else {
+                continue;
+            };
+            let layer = slot.layer.as_ref().and_then(|id| artwork.get(id))
+                .ok_or_else(|| format!("Place or verify imported artwork {:?} on its original page before duplicating", slot.name))?;
+            let mut copy = slot.clone();
+            copy.id = ids.next("artwork");
+            copy.layer = Some(layer.clone());
+            copy.placement
+                .as_mut()
+                .expect("verified placement")
+                .page
+                .clone_from(page);
+            mapping.insert(slot.id.clone(), copy.id.clone());
+            copies.push(copy);
+        }
+        if self.imported_artwork.len() + copies.len() > MAX_ARTWORK_SLOTS {
+            return Err("The copies would exceed the imported artwork slot limit".into());
+        }
+        self.imported_artwork.extend(copies);
+        Ok(mapping)
     }
 
     pub(super) fn retain_artwork_layers(&mut self, document: &Document) {
