@@ -7,6 +7,9 @@ use super::waveform_sync::{
     MIN_MARGIN, MIN_MATCH, SAMPLE_TIE, center, normalized_scores, strongest,
 };
 
+mod reference;
+pub use reference::{ReturnTest, ReturnTestSettings, SETTINGS_MAX_BYTES, prepare_return_test};
+
 pub const MAX_WAV_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WINDOWS: usize = 8;
 

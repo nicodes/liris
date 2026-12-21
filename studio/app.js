@@ -1549,7 +1549,7 @@ function mount() {
   setupAudioHeal()
   setupAudioClipGain()
   setupAudioWaveformSync()
-  AudioRoundtrip.mount({request})
+  AudioRoundtrip.mount({request,download:saveDownload})
   setupBeats()
   setupMidiImport()
   $('#video-scrub').addEventListener('input', event => seekVideo(Number(event.target.value)))

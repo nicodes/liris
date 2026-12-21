@@ -367,6 +367,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Audio && audio::unique_pattern::VERBS.contains(&verb) {
         return Ok(audio::unique_pattern::describe(verb));
     }
+    if workspace == Workspace::Audio && verb == audio::return_test::VERB {
+        return Ok(audio::return_test::describe());
+    }
     if workspace == Workspace::Audio && verb == audio::roundtrip::VERB {
         return Ok(audio::roundtrip::describe());
     }
@@ -6354,6 +6357,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && audio::unique_pattern::VERBS.contains(&input[0].as_str()) {
         return audio::unique_pattern::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Audio && input[0] == audio::return_test::VERB {
+        return audio::return_test::run(&input[1..]);
     }
     if workspace == Workspace::Audio && input[0] == audio::roundtrip::VERB {
         return audio::roundtrip::run(&input[1..]);

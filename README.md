@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 962af7934582e21248af9c716c347c1fae2b7b6541045790c84fa66ea1b93d22 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d00f0cfecb4f7639c68e89022990a19937fd16859e948f85cfb1cd699afcee27 -->
 
 # Liris
 
@@ -4001,6 +4001,20 @@ liris audio stream-approved-effect --clap ./Gain.clap --effect org.example.gain 
 ```
 
 The worker keeps the effect active across two 1,024-frame blocks and a 256-frame final block in this example. Use the optional versioned automation document to supply native CLAP parameter values at absolute stream sample offsets. Keep the PCM only after a successful exit and the `complete` acknowledgment. This local agent protocol opens no audio device and makes no real-time or hardware latency guarantee.
+
+### Prepare an offline Audio return test
+
+Open **Audio → Measure delay → Prepare a return test**. Choose 44.1 or 48 kHz and the search limit. Generate a 2.5-second mono PCM16 file with three different tapered noise packets, separated by silence. The maximum sample level is −30.10 dBFS. Download the reference WAV and exact settings, or choose **Use generated reference** to fill the measurement settings in Studio.
+
+```sh
+liris audio prepare-return-test --sample-rate 48000 --max-delay-ms 100 --output wav > reference.wav
+liris audio prepare-return-test --sample-rate 48000 --max-delay-ms 100 > settings.json
+liris audio measure-roundtrip reference.wav return.wav --test-settings settings.json --same-origin true
+```
+
+Record or render the return in your own setup while preserving the shared sample clock and sample-frame zero. Keep the original reference file and follow the minimum return length in the settings. For a stereo return, choose the relevant zero-based channel. An independent playback start and recording start do not give the two files a shared origin. The result measures the relative signal path recorded in those files. Any capture offsets contribute to that delay.
+
+Review all three windows. Differing delays leave the overall estimate empty and show the spread and change between the first and last window. The tool also reports polarity and gain. The workflow uses prepared files and a separate recorded return. Liris does not play the signal, open audio devices or apply compensation.
 
 ### Measure relative delay between WAVs
 

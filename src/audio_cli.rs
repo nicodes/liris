@@ -7,6 +7,7 @@ pub(crate) mod mix_range;
 pub(crate) mod mixer;
 pub(crate) mod monitor;
 pub(crate) mod offline_clap;
+pub(crate) mod return_test;
 pub(crate) mod roundtrip;
 pub(crate) mod waveform_sync;
 pub(crate) use offline_clap::stream as approved_stream;
@@ -53,6 +54,7 @@ pub(super) const VERBS: &[&str] = &[
     "record-pcm",
     monitor::VERB,
     roundtrip::VERB,
+    return_test::VERB,
     approved_stream::VERB,
     "record-midi",
     "midi-info",

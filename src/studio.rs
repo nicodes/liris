@@ -1180,7 +1180,9 @@ pub(super) fn help() -> Value {
     help["audio_roundtrip"] = json!({
         "measure":"POST /measure-roundtrip with application/octet-stream. Big-endian u32 lengths for options and reference, then UTF-8 JSON options, reference WAV, return WAV.",
         "read_only":true,
-        "cli_describe":"liris audio describe measure-roundtrip"
+        "prepare":"GET /return-test?sample_rate=48000&max_delay_ms=N returns exact settings; /return-test.wav streams the same reference waveform",
+        "cli_describe":"liris audio describe measure-roundtrip",
+        "test_cli_describe":"liris audio describe prepare-return-test"
     });
     help["audio_waveform_sync"] = json!({
         "preview":"GET [PROJECT_PREFIX]/preview-waveform-sync?revision=N&target=ID&reference=ID&from=SAMPLE&to=SAMPLE&length=SAMPLES[&anchor=SAMPLE]",
@@ -9854,6 +9856,18 @@ where
     }
     match parts.method {
         Method::GET => {
+            if matches!(path, "/return-test" | "/return-test.wav") {
+                let query = parts.uri.query().map(str::to_owned);
+                let wav = path.ends_with(".wav");
+                let slot = Arc::clone(&studio.wav_bounces)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable(
+                            "Studio is rendering another audio request. Try again.",
+                        )
+                    })?;
+                return blocking(move || roundtrip::prepare(query.as_deref(), wav, slot)).await;
+            }
             if let Some((bytes, media)) = asset(path) {
                 return Ok(response(StatusCode::OK, media, bytes));
             }
