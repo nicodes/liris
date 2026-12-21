@@ -79,7 +79,7 @@ impl Document {
         for clip in picture {
             row.entry(clip.lane).or_default().push(clip);
         }
-        let tracks = self.tracks.as_ref().map(|tracks| tracks.view());
+        let tracks = self.tracks.as_ref().map(|tracks| tracks.view(self));
         let mut matched = track.is_none();
         let mut gaps = Vec::new();
         let saved = tracks

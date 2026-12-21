@@ -942,6 +942,8 @@ pub(super) fn help() -> Value {
         "change":{"op":"close_video_gap","track":"video-1","start":8,"end":13,"scope":"sync"}
     });
     help["video_tracks"] = json!({
+        "output_preview":"POST [PROJECT_PREFIX]/preview-edit",
+        "example":{"revision":4,"change":{"op":"set_track","id":"video-1","enabled":false}},
         "edit":"POST [PROJECT_PREFIX]/apply",
         "lanes":"GET [PROJECT_PREFIX]/video-lanes[?revision=N]",
         "state":"GET [PROJECT_PREFIX]/state",

@@ -11,11 +11,18 @@ pub(crate) fn help() -> Value {
         "adopt":"Save-tracks requires a timeline and saves its current automatic lanes as ordered tracks. New timelines keep automatic lanes until you save tracks.",
         "positions":"Positions start at 1 within video or audio. Add-track appends by default. Higher picture tracks paint above lower tracks. Empty tracks persist and can be removed.",
         "membership":"Move-to-track uses the destination kind to select a timed picture layer or audio clip. A move keeps timings and linked media keep their own tracks. Overlapping items cannot share a track. Audio overlap uses sample-accurate ranges, independent of display rounding.",
-        "defaults":{"locked":false,"sync_lock":true},
+        "defaults":{"locked":false,"sync_lock":true,"picture_enabled":true,"audio_mute":false,"audio_solo":false},
+        "output":"Saved picture tracks accept --enabled true|false. Saved Audio tracks accept --mute and --solo, using the same mixer settings as Audio. Picture mute/solo and audio enabled are unsupported. Track locks also protect output settings. Individual clip visibility, clip mute and timing remain independent.",
+        "output_preview":"Use video preview-edit PROJECT with a set_track change and --if-revision, then apply set-track with the reviewed revision. Output edits require that revision.",
+        "output_examples":[
+            "liris video preview-edit scene.json '{\"op\":\"set_track\",\"id\":\"video-1\",\"enabled\":false}' --if-revision 2",
+            "liris video set-track scene.json video-1 --enabled false --if-revision 2",
+            "liris video set-track scene.json audio-2 --mute true --solo false --if-revision 3"
+        ],
         "locks":"A track lock protects its picture or audio members. A locked track can be renamed. Unlock it before reordering or removing it. Unlocking a track preserves individual clip locks.",
         "ripple":"Locked tracks and tracks with sync lock disabled stay fixed during ripple edits. The edited picture track and its linked audio track always participate when unlocked. A ripple that would move only one half of another linked pair is refused.",
         "state":"Saved tracks in inspect and video lanes include locked and sync_lock. The lane number is the one-based track index. track_locked on an item indicates an effective track lock, separate from its individual locked flag.",
-        "interchange":"OTIO and FCPXML honor picture stacking on compatible timelines. Track names and empty tracks stay in the project.",
+        "interchange":"OTIO and FCPXML honor picture stacking on compatible timelines. Render a video if picture tracks are disabled or mixer settings affect sound. Track names and empty tracks stay in the project.",
         "batch_examples":{
             "save-tracks":{"op":"save_tracks"},
             "add-track":{"op":"add_track","id":"titles","kind":"video","name":"Titles","position":2,"locked":false,"sync_lock":true},
@@ -54,11 +61,16 @@ pub(crate) fn change(verb: &str, args: &[String]) -> Result<Value> {
                         return Err("Track kind must be video or audio".into());
                     }
                     "--name" => json!(pair[1]),
-                    "--locked" | "--sync-lock" => match pair[1].as_str() {
-                        "true" => json!(true),
-                        "false" => json!(false),
-                        _ => return Err(format!("{flag} requires true or false")),
-                    },
+                    "--enabled" | "--mute" | "--solo" if verb == "add-track" => {
+                        return Err(format!("{flag} is only available with set-track"));
+                    }
+                    "--locked" | "--sync-lock" | "--enabled" | "--mute" | "--solo" => {
+                        match pair[1].as_str() {
+                            "true" => json!(true),
+                            "false" => json!(false),
+                            _ => return Err(format!("{flag} requires true or false")),
+                        }
+                    }
                     "--position" => {
                         let position = pair[1]
                             .parse::<usize>()

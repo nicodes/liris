@@ -3096,7 +3096,11 @@ impl Document {
             state["font_collections"] = self.font_collections();
         }
         if let Some(tracks) = &self.tracks {
-            state["tracks"] = tracks.view();
+            state["tracks"] = tracks.view(self);
+            let disabled: Vec<_> = tracks.disabled_picture_ids().collect();
+            if !disabled.is_empty() {
+                state["disabled_picture_clips"] = serde_json::json!(disabled);
+            }
         }
         if self.sculpt_physics.is_some() {
             state["sculpt_physics"] = serde_json::json!(self.sculpt_physics_status());

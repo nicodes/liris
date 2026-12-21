@@ -1128,13 +1128,20 @@ impl Document {
         let mut evaluated = self.clone();
         evaluated.symbol_frame = Some(frame);
         evaluated.expression_blur.clear();
+        let disabled: HashSet<_> = self
+            .tracks
+            .iter()
+            .flat_map(|tracks| tracks.disabled_picture_ids())
+            .collect();
         let mut absent = HashSet::new();
         let mut motions = Vec::new();
         for (index, layer) in evaluated.layers.iter_mut().enumerate() {
             if let Some(raster) = &mut layer.raster {
                 raster.sampled_frame = None;
             }
-            if layer.span.is_some_and(|span| !span.contains(frame)) {
+            if disabled.contains(layer.id.as_str())
+                || layer.span.is_some_and(|span| !span.contains(frame))
+            {
                 layer.visible = false;
                 absent.insert(index);
                 continue;

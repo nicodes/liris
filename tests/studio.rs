@@ -11493,7 +11493,7 @@ fn studio_saved_video_tracks_share_guarded_edits_and_legacy_lane_projection() {
     assert_eq!(
         saved["tracks"]["video"],
         json!([
-            {"id":"video-1","name":"Video 1","locked":false,"sync_lock":true},{"id":"titles","name":"Titles","locked":false,"sync_lock":true}
+            {"id":"video-1","name":"Video 1","locked":false,"sync_lock":true,"enabled":true},{"id":"titles","name":"Titles","locked":false,"sync_lock":true,"enabled":true}
         ])
     );
     assert_eq!(saved["video"][0]["lane"], 2);

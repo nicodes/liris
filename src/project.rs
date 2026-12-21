@@ -3461,6 +3461,15 @@ impl ProjectFile {
                         "Closing a timeline gap requires an expected revision".into(),
                     ));
                 }
+                if expected_revision.is_none()
+                    && changes.iter().any(
+                        |change| matches!(change, Change::SetTrack(edit) if edit.changes_output()),
+                    )
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Changing track output requires the expected revision".into(),
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::EditSlideTiming { .. }))

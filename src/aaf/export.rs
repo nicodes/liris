@@ -157,7 +157,7 @@ impl<'a> Layout<'a> {
         let saved = doc
             .tracks
             .as_ref()
-            .map(|tracks| tracks.view())
+            .map(|tracks| tracks.view(doc))
             .unwrap_or_default();
         let video_track_names = track_names(&saved, "video");
         let audio_track_names = track_names(&saved, "audio");

@@ -359,6 +359,29 @@ impl Mixer {
 }
 
 impl Document {
+    pub(crate) fn audio_track_output(&self, id: &str) -> (bool, bool) {
+        self.audio.as_ref().map_or((false, false), |audio| {
+            let channel = audio.mixer.channel(Address::Audio(id));
+            (channel.mute, channel.solo)
+        })
+    }
+
+    pub(crate) fn set_audio_track_output(
+        &mut self,
+        id: &str,
+        mute: Option<bool>,
+        solo: Option<bool>,
+    ) -> Result<(), String> {
+        self.set_mix_track(SetMixTrack {
+            track: format!("audio:{id}"),
+            mix: ChannelPatch {
+                mute,
+                solo,
+                ..ChannelPatch::default()
+            },
+        })
+    }
+
     pub(crate) fn set_mix_track(&mut self, edit: SetMixTrack) -> Result<(), String> {
         let address = Address::parse(&edit.track)?;
         if edit.mix == ChannelPatch::default() {

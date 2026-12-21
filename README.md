@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 8981ef3f77685cb6901827f966e167d01485d1f25a1ffd05246c7d67c75decf3 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6ab385fc7abf9e694532f93c71501486f8fdc5d659033e4e97e215fe29f543ae -->
 
 # Liris
 
@@ -5071,6 +5071,20 @@ The saved `tracks.video` and `tracks.audio` arrays in `lanes` and `inspect` incl
 The destination track determines whether `move-to-track` moves a timed layer or a sound clip. Their timing and links stay intact. Higher video track numbers paint above lower ones. An edit that would overlap clips on the same track fails. Move grouped pictures out of their group before changing their track. Remove only empty tracks. A sound clip outside the visible timeline still occupies its track.
 
 Saved track names and empty tracks stay in the project. OpenTimelineIO and Final Cut Pro XML exports calculate compact lanes from picture stacking and sound timing.
+
+### Control saved track output
+
+Open **Timeline lanes**, then **Tracks** and select a saved track. Switch **Enable picture output** on a picture track, or set **Mute audio track** and **Solo audio track** on an Audio track. Review the proposed output settings before applying. Track output leaves individual clip visibility, locks and timing intact. Unlock a track before changing its output.
+
+```text
+liris video lanes scene.json
+liris video preview-edit scene.json '{"op":"set_track","id":"video-2","enabled":false}' --if-revision 8
+liris video set-track scene.json video-2 --enabled false --if-revision 8
+liris video preview-edit scene.json '{"op":"set_track","id":"audio-2","solo":true}' --if-revision 9
+liris video set-track scene.json audio-2 --solo true --if-revision 9
+```
+
+Mute and solo share the saved Audio mixer settings. A muted soloed track stays silent, and other sources stay suppressed while a solo is active. Export finished frames, a video or a WAV mix to carry the resulting output. Editable exchange reports when it cannot preserve the settings.
 
 ### Protect a track or hold its position
 

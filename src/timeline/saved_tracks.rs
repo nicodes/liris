@@ -45,6 +45,8 @@ struct SavedTrack {
     locked: bool,
     #[serde(default = "follows_ripple", skip_serializing_if = "is_true")]
     sync_lock: bool,
+    #[serde(default = "follows_ripple", skip_serializing_if = "is_true")]
+    enabled: bool,
     #[serde(deserialize_with = "deserialize_members")]
     members: Vec<String>,
 }
@@ -121,7 +123,7 @@ pub(crate) struct AddTrack {
     sync_lock: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SetTrack {
     id: String,
@@ -133,6 +135,18 @@ pub(crate) struct SetTrack {
     locked: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     sync_lock: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    enabled: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    mute: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    solo: Option<bool>,
+}
+
+impl SetTrack {
+    pub(crate) fn changes_output(&self) -> bool {
+        self.enabled.is_some() || self.mute.is_some() || self.solo.is_some()
+    }
 }
 
 fn check_name(name: &str) -> Result<(), String> {
@@ -207,14 +221,58 @@ impl SavedTracks {
         Ok(membership)
     }
 
-    pub(crate) fn view(&self) -> Value {
+    pub(crate) fn view(&self, document: &Document) -> Value {
         let view = |kind| {
             self.tracks(kind)
                 .iter()
-                .map(|track| json!({"id":track.id,"name":track.name,"locked":track.locked,"sync_lock":track.sync_lock}))
+                .map(|track| {
+                    let mut row = json!({"id":track.id,"name":track.name,"locked":track.locked,"sync_lock":track.sync_lock});
+                    match kind {
+                        TrackKind::Video => row["enabled"] = json!(track.enabled),
+                        TrackKind::Audio => {
+                            let (mute, solo) = document.audio_track_output(&track.id);
+                            row["mute"] = json!(mute);
+                            row["solo"] = json!(solo);
+                        }
+                    }
+                    row
+                })
                 .collect::<Vec<_>>()
         };
         json!({"video":view(TrackKind::Video),"audio":view(TrackKind::Audio)})
+    }
+
+    pub(crate) fn disabled_picture_ids(&self) -> impl Iterator<Item = &str> {
+        self.video
+            .iter()
+            .filter(|track| !track.enabled)
+            .flat_map(|track| track.members.iter().map(String::as_str))
+    }
+
+    pub(crate) fn has_audio_output_settings(&self, document: &Document) -> bool {
+        self.audio.iter().any(|track| {
+            let (mute, solo) = document.audio_track_output(&track.id);
+            mute || solo
+        })
+    }
+
+    fn track_output(&self, document: &Document, id: &str) -> Result<Value, String> {
+        let (kind, index) = self.position(id).ok_or("unknown saved track ID")?;
+        let track = &self.tracks(kind)[index];
+        let mut state = json!({"id":track.id, "name":track.name, "locked":track.locked, "members":track.members});
+        match kind {
+            TrackKind::Video => {
+                state["kind"] = json!("video");
+                state["enabled"] = json!(track.enabled);
+            }
+            TrackKind::Audio => {
+                let (mute, solo) = document.audio_track_output(id);
+                state["kind"] = json!("audio");
+                state["mute"] = json!(mute);
+                state["solo"] = json!(solo);
+            }
+        }
+        Ok(state)
     }
 
     fn append_default(&mut self, kind: TrackKind) -> Result<(), String> {
@@ -233,6 +291,7 @@ impl SavedTracks {
             name: format!("{} {number}", kind.label()),
             locked: false,
             sync_lock: true,
+            enabled: true,
             members: Vec::new(),
         });
         Ok(())
@@ -446,6 +505,11 @@ impl Document {
             return Ok(());
         };
         tracks.validate_labels()?;
+        if tracks.audio.iter().any(|track| !track.enabled) {
+            return Err(
+                "Audio tracks use mixer mute and solo; picture output is Video-only".into(),
+            );
+        }
         let video = self.picture_track_clips();
         let audio = self.sound_track_clips()?;
         for (kind, clips) in [(TrackKind::Video, &video), (TrackKind::Audio, &audio)] {
@@ -630,6 +694,7 @@ impl Document {
                 name: route.name,
                 locked: false,
                 sync_lock: true,
+                enabled: true,
                 members: route.members.into_iter().map(str::to_owned).collect(),
             })
             .collect();
@@ -759,10 +824,40 @@ impl Document {
                 name: edit.name,
                 locked: edit.locked,
                 sync_lock: edit.sync_lock,
+                enabled: true,
                 members: Vec::new(),
             },
         );
         Ok(())
+    }
+
+    pub(crate) fn require_picture_track_exchange(&self, format: &str) -> Result<(), String> {
+        if self
+            .tracks
+            .as_ref()
+            .is_some_and(|tracks| tracks.disabled_picture_ids().next().is_some())
+        {
+            return Err(format!(
+                "{format} cannot preserve disabled picture track output. Render finished frames or a video."
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn preview_track_output(&self, edit: &SetTrack) -> Result<Value, String> {
+        let tracks = self
+            .tracks
+            .as_ref()
+            .ok_or("save tracks before reviewing output")?;
+        let before = tracks.track_output(self, &edit.id)?;
+        let candidate =
+            self.edited_ordinary_changes([Ok(crate::Change::SetTrack(edit.clone()))])?;
+        let after = candidate
+            .tracks
+            .as_ref()
+            .ok_or("saved tracks are unavailable")?
+            .track_output(&candidate, &edit.id)?;
+        Ok(json!({"operation":"set_track","before":before,"after":after}))
     }
 
     pub(crate) fn set_video_track(&mut self, edit: SetTrack) -> Result<(), String> {
@@ -772,10 +867,30 @@ impl Document {
             && edit.position.is_none()
             && edit.locked.is_none()
             && edit.sync_lock.is_none()
+            && !edit.changes_output()
         {
-            return Err("set_track requires a name, position, or lock flag".into());
+            return Err("set_track requires a name, position, lock or output flag".into());
+        }
+        if kind == TrackKind::Video && (edit.mute.is_some() || edit.solo.is_some()) {
+            return Err(
+                "Use enabled on picture tracks. Mute and solo apply to audio tracks.".into(),
+            );
+        }
+        if kind == TrackKind::Audio && edit.enabled.is_some() {
+            return Err(
+                "Use mute and solo on audio tracks. Enabled applies to picture tracks.".into(),
+            );
         }
         let list = tracks.tracks_mut(kind);
+        if edit.changes_output() && list[prior].locked && edit.locked != Some(false) {
+            return Err(format!(
+                "track {:?} is locked; unlock it before changing output",
+                edit.id
+            ));
+        }
+        if let Some(enabled) = edit.enabled {
+            list[prior].enabled = enabled;
+        }
         let position = edit
             .position
             .map(|p| check_position(p, list.len()))
@@ -814,6 +929,9 @@ impl Document {
             if kind == TrackKind::Video {
                 self.restack_saved_picture_range(low, high)?;
             }
+        }
+        if edit.mute.is_some() || edit.solo.is_some() {
+            self.set_audio_track_output(&edit.id, edit.mute, edit.solo)?;
         }
         if edit.locked == Some(true) {
             self.saved_tracks_mut()?.tracks_mut(kind)[position].locked = true;
@@ -1134,6 +1252,143 @@ mod tests {
             doc.edit(&[json!({"op":"reorder","id":"back","index":2})])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn picture_track_output_is_revision_guarded_without_changing_clip_visibility() {
+        let mut doc = scene();
+        doc.edit(&shape("back", 0, 5, "#f00")).unwrap();
+        doc.edit(&shape("front", 0, 5, "#00f")).unwrap();
+        let baseline = doc.at_frame(3).unwrap().render_png(None, 1, None).unwrap();
+        doc.edit(&[save()]).unwrap();
+        let original_lanes = doc.video_lanes().unwrap()["video"].clone();
+        let serialized = serde_json::to_value(&doc).unwrap();
+        assert!(serialized["tracks"]["video"][1].get("enabled").is_none());
+        let hide = json!({"op":"set_track","id":"video-2","enabled":false});
+        let review = doc.preview_edit(hide.clone()).unwrap();
+        assert_eq!(review["before"]["enabled"], true);
+        assert_eq!(review["after"]["enabled"], false);
+        assert_eq!(review["after"]["members"], json!(["front"]));
+        assert_eq!(doc.inspect()["tracks"]["video"][1]["enabled"], true);
+
+        let path = workspace("output");
+        let project = ProjectFile::new(path.join("video.json"));
+        project.create(doc).unwrap();
+        let batch = || ProjectEdit::Batch(EditBatch::try_from(vec![hide.clone()]).unwrap());
+        assert!(
+            project
+                .update(None, batch())
+                .unwrap_err()
+                .to_string()
+                .contains("revision")
+        );
+        let updated = project.update(Some(0), batch()).unwrap();
+        assert!(project.update(Some(0), batch()).is_err());
+        assert_eq!(
+            updated.document.video_lanes().unwrap()["video"],
+            original_lanes
+        );
+        let mut reopened = project.read().unwrap().document;
+        let hidden = reopened
+            .at_frame(3)
+            .unwrap()
+            .render_png(None, 1, None)
+            .unwrap();
+        assert_ne!(baseline, hidden);
+        assert!(!reopened.at_frame(3).unwrap().layers[1].visible);
+        assert!(reopened.layers[1].visible);
+        assert!(reopened.require_picture_track_exchange("test").is_err());
+        let undone = project.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(
+            undone
+                .document
+                .at_frame(3)
+                .unwrap()
+                .render_png(None, 1, None)
+                .unwrap(),
+            baseline
+        );
+        let redone = project.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(
+            redone
+                .document
+                .at_frame(3)
+                .unwrap()
+                .render_png(None, 1, None)
+                .unwrap(),
+            hidden
+        );
+        reopened
+            .edit(&[
+                json!({"op":"set","id":"front","visible":false}),
+                json!({"op":"set_track","id":"video-2","locked":true}),
+            ])
+            .unwrap();
+        let show = json!({"op":"set_track","id":"video-2","enabled":true});
+        assert!(
+            reopened
+                .preview_edit(show.clone())
+                .unwrap_err()
+                .contains("locked")
+        );
+        assert!(reopened.edit(&[show]).unwrap_err().contains("locked"));
+        assert!(
+            !reopened.inspect()["tracks"]["video"][1]["enabled"]
+                .as_bool()
+                .unwrap()
+        );
+        reopened
+            .edit(&[json!({"op":"set_track","id":"video-2","locked":false,"enabled":true})])
+            .unwrap();
+        assert_eq!(
+            reopened
+                .at_frame(3)
+                .unwrap()
+                .render_png(None, 1, None)
+                .unwrap(),
+            hidden
+        );
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn audio_track_output_reuses_mixer_without_touching_clip_or_other_channel_fields() {
+        let mut doc = scene();
+        let mut input = wav(100);
+        for sample in input[44..].chunks_exact_mut(2) {
+            sample.copy_from_slice(&4000_i16.to_le_bytes());
+        }
+        doc.apply_wav(WavPlacement::new(&input, "tone", 0).unwrap())
+            .unwrap();
+        doc.edit(&[
+            save(),
+            json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"gain_db":-4.0,"pan":0.3}}),
+        ])
+        .unwrap();
+        let lane = doc.video_lanes().unwrap()["audio"][0].clone();
+        let baseline = doc.bounce_wav(Some(0), Some(100)).unwrap();
+        let mute = json!({"op":"set_track","id":"audio-1","mute":true,"solo":true});
+        let review = doc.preview_edit(mute.clone()).unwrap();
+        assert_eq!(review["before"]["mute"], false);
+        assert_eq!(review["after"]["solo"], true);
+        doc.edit(&[mute]).unwrap();
+        assert_eq!(doc.video_lanes().unwrap()["audio"][0], lane);
+        let mixer = doc.read_mixer().unwrap();
+        assert_eq!(mixer["tracks"][0]["mix"]["gain_db"], -4.0);
+        assert_eq!(mixer["tracks"][0]["mix"]["pan"], 0.3);
+        let muted = doc.bounce_wav(Some(0), Some(100)).unwrap();
+        assert_ne!(muted, baseline);
+        assert!(muted[44..].iter().all(|sample| *sample == 0));
+        assert!(
+            doc.edit(&[json!({"op":"set_track","id":"audio-1","enabled":false})])
+                .is_err()
+        );
+        doc.edit(&[
+            json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"mute":false,"solo":false}}),
+        ])
+        .unwrap();
+        assert_eq!(doc.inspect()["tracks"]["audio"][0]["mute"], false);
+        assert_eq!(doc.bounce_wav(Some(0), Some(100)).unwrap(), baseline);
     }
 
     #[test]

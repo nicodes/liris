@@ -68,6 +68,7 @@ impl Document {
                 }
                 self.require_no_multicam_exchange()?;
                 self.require_no_motion_exchange()?;
+                self.require_picture_track_exchange("Lottie")?;
                 self.require_no_expression_exchange()?;
                 if self.has_symbol_instances() {
                     return Err(

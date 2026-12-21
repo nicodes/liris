@@ -132,6 +132,9 @@ impl Document {
             return self.preview_photo_import(choice);
         }
         match &change {
+            Change::SetTrack(edit) if edit.changes_output() => {
+                return self.preview_track_output(edit);
+            }
             Change::EditReport {
                 edit: crate::docs::report::ReportEdit::EditSources { .. },
             } => {

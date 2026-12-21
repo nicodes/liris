@@ -37,7 +37,7 @@ impl Document {
             "video":video,"audio":audio,"label_palette":super::clip_labels::palette(),
         });
         if let Some(tracks) = &self.tracks {
-            value["tracks"] = tracks.view();
+            value["tracks"] = tracks.view(self);
         }
         Ok(value)
     }

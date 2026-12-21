@@ -31,6 +31,16 @@ impl Document {
         format: &str,
     ) -> Result<StraightCut<'_>, String> {
         self.validate()?;
+        self.require_picture_track_exchange(format)?;
+        if self
+            .tracks
+            .as_ref()
+            .is_some_and(|tracks| tracks.has_audio_output_settings(self))
+        {
+            return Err(format!(
+                "{format} cannot preserve Audio track mute or solo. Bounce the mix to WAV or render a video."
+            ));
+        }
         if self.has_window_audio_links() {
             return Err(format!(
                 "{format} cannot preserve independently anchored sound-window links. Unlink them before editable exchange."

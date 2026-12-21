@@ -2204,10 +2204,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 ];
                 if verb == "add-track" {
                     options.insert(0,json!({"name":"--kind","type":"enum","values":["video","audio"],"required":true}));
+                } else {
+                    options.extend(["enabled","mute","solo"].map(|name| json!({
+                        "name":format!("--{name}"),"type":"boolean","required":false,
+                        "kind":if name=="enabled" {"video"} else {"audio"}
+                    })));
                 }
                 options
             },
-            if verb == "add-track" { "ID --kind video|audio --name NAME [--position N] [--locked BOOL] [--sync-lock BOOL]" } else { "ID [--name NAME] [--position N] [--locked BOOL] [--sync-lock BOOL]" },
+            if verb == "add-track" { "ID --kind video|audio --name NAME [--position N] [--locked BOOL] [--sync-lock BOOL]" } else { "ID [--name NAME] [--position N] [--locked BOOL] [--sync-lock BOOL] [--enabled BOOL | --mute BOOL --solo BOOL]" },
             if verb == "add-track" { "scene.json titles --kind video --name Titles" } else { "scene.json titles --name 'On-screen text' --position 1" }.into(),
         ),
         "remove-track" => (
@@ -3939,6 +3944,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             let cut = video::cut_help();
             if verb == "preview-edit" {
                 description["span_preview"] = video::span_preview_help();
+                description["track_output"] = video::tracks::help()["output_examples"].clone();
                 description["behavior"] = json!(
                     "Previews slip, roll, slide, ripple, retime_clip, move_span or set_span without changing the project. Cut previews return requested and clamped deltas. Retime previews report exact picture, audio and timeline changes. Span previews report key shifts. Add --if-revision to check a saved revision."
                 );

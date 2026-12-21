@@ -2560,7 +2560,7 @@ button.beat-cell.selected-note,button.beat-cell:focus-visible{outline:2px solid 
 #video-track-form .video-track-flags legend{padding:0 4px;font-size:11px;color:var(--muted)}
 #video-tracks-dialog #video-track-form .video-track-flags label{display:flex;align-items:center;gap:4px;min-height:27px;color:var(--ink)}
 #video-tracks-dialog #video-track-form input[type=checkbox]{appearance:auto;flex:none;width:14px;height:14px;margin:0;padding:0;accent-color:#b394f0}
-#video-tracks-dialog #video-track-behavior{grid-column:1 / -1;margin:0;font-size:11px}
+#video-tracks-dialog :is(#video-track-behavior,#video-track-output-description){grid-column:1 / -1;margin:0;font-size:11px}
 .video-track-badge{display:inline-flex;flex:none;color:#ecd1ff;margin-left:auto}
 .video-track-badge .i{width:11px;height:11px}
 

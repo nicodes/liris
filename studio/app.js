@@ -11976,6 +11976,13 @@ function videoTracksDialog() {
           <label><input type="checkbox" id="video-track-sync-lock" name="sync_lock" checked>Follow ripple edits</label>
           <p id="video-track-behavior" class="muted"></p>
         </fieldset>
+        <fieldset class="video-track-flags" id="video-track-output" hidden>
+          <legend>Track output</legend>
+          <label id="video-track-picture-output"><input type="checkbox" name="enabled">Enable picture output</label>
+          <label class="video-track-audio-output"><input type="checkbox" name="mute">Mute audio track</label>
+          <label class="video-track-audio-output"><input type="checkbox" name="solo">Solo audio track</label>
+          <p id="video-track-output-description" class="muted"></p>
+        </fieldset>
         <div class="video-track-actions">
           <button type="submit" class="cta" id="video-track-save">Save track</button>
           <button type="button" id="video-track-remove" hidden>Remove empty track</button>
@@ -12047,6 +12054,8 @@ function trackMoveProblem(track,clip,destination) {
   return ''
 }
 
+const videoTrackOutputFields = ['enabled', 'mute', 'solo']
+
 function syncVideoTracks() {
   const session=videoTrackSession
   if (!session) return
@@ -12054,7 +12063,8 @@ function syncVideoTracks() {
   const pending=session.revision!==undefined, stale=pending && session.revision!==doc.revision
   const missing=Boolean(session.id && !track), available=mode==='video' && Boolean(doc.timeline)
   const editingTrack=Object.keys(session.fields).length>0, moving=Boolean(session.clip || session.destination)
-  const blocked=!available || session.saving || stale || missing
+  const blocked=!available || session.saving || stale || missing || session.project!==projectPrefix
+  const outputEdit=videoTrackOutputFields.some(key=>Object.hasOwn(session.fields,key))
   $('#video-track-adopt').hidden=Boolean(tracks)
   $('#video-track-editor').hidden=!tracks
   $('#video-save-tracks').disabled=blocked || pending
@@ -12068,7 +12078,8 @@ function syncVideoTracks() {
     videoTrackOptions($('#video-track-select'),[['','New track'],...availableTracks.map(item=>[item.id,videoTrackLabel(item)])],track?.id ?? '')
     $('#video-track-select').disabled=$('#video-track-add').disabled=session.saving || pending
     const form=$('#video-track-form'), fields={kind:track?.kind ?? session.kind,name:track?.name ?? '',
-      position:track?.position ?? '',locked:Boolean(track?.locked),sync_lock:track?.sync_lock!==false,...session.fields}
+      position:track?.position ?? '',locked:Boolean(track?.locked),sync_lock:track?.sync_lock!==false,
+      enabled:track?.enabled!==false,mute:Boolean(track?.mute),solo:Boolean(track?.solo),...session.fields}
     $('#video-track-kind-label').hidden=Boolean(track)
     const last=tracks[fields.kind].length+(track?0:1)
     videoTrackOptions(form.elements.position,[...(!track?[['','Append']]:[]),
@@ -12076,8 +12087,18 @@ function syncVideoTracks() {
     for (const key of ['name','kind']) {
       if (form.elements[key].value!==fields[key]) form.elements[key].value=fields[key]
     }
-    for (const key of ['locked','sync_lock']) form.elements[key].checked=fields[key]
+    for (const key of ['locked','sync_lock',...videoTrackOutputFields]) form.elements[key].checked=fields[key]
     for (const input of form.querySelectorAll('input,select')) input.disabled=blocked || moving
+    $('#video-track-output').hidden=!track
+    $('#video-track-picture-output').hidden=track?.kind!=='video'
+    for (const label of form.querySelectorAll('.video-track-audio-output')) label.hidden=track?.kind!=='audio'
+    const outputLocked=Boolean(track?.locked && session.fields.locked!==false)
+    for (const key of videoTrackOutputFields) form.elements[key].disabled ||= !track || outputLocked
+    $('#video-track-output-description').textContent=outputLocked
+      ? 'Unlock this track to change its output.'
+      : track?.kind==='audio'
+        ? 'Shares the Audio mixer settings. Solo limits the mix to soloed sources. Muted tracks stay silent when soloed.'
+        : 'Picture output affects the program preview and exports. Individual clip visibility stays as set.'
     form.elements.position.disabled ||= Boolean(track?.locked)
     const pendingPosition=Boolean(track?.locked && Object.hasOwn(session.fields,'position') && Number(fields.position)!==track.position)
     $('#video-track-behavior').textContent=fields.locked
@@ -12085,8 +12106,10 @@ function syncVideoTracks() {
       : fields.sync_lock
         ? 'Later clips shift with a ripple edit. The edited track and its paired sound track always follow when unlocked.'
         : 'Clips stay fixed unless this is the edited track or its paired sound track.'
-    $('#video-track-save').textContent=track?'Save track':'Create track'
-    $('#video-track-save').disabled=blocked || moving || pendingPosition || !fields.name.trim() || (track?!editingTrack:last>128)
+    $('#video-track-save').textContent=track
+      ? outputEdit ? (session.outputReviewed?'Apply reviewed output':'Review track output') : 'Save track'
+      : 'Create track'
+    $('#video-track-save').disabled=blocked || moving || pendingPosition || (outputEdit && outputLocked) || !fields.name.trim() || (track?!editingTrack:last>128)
     const clips=track?videoTrackClips(track):[]
     $('#video-track-remove').hidden=!track
     $('#video-track-remove').disabled=blocked || pending || Boolean(track?.locked) || !projection || clips.length>0
@@ -12117,7 +12140,7 @@ function syncVideoTracks() {
 function openVideoTracks(id='',opener=document.activeElement) {
   if (mode!=='video' || !doc?.timeline || videoTrackSession || busy || videoSpanGesture) return
   const tracks=videoTrackRows()
-  videoTrackSession={id:id || tracks?.video[0]?.id || tracks?.audio[0]?.id || '',kind:'video',fields:{},message:'',opener}
+  videoTrackSession={project:projectPrefix,id:id || tracks?.video[0]?.id || tracks?.audio[0]?.id || '',kind:'video',fields:{},message:'',opener}
   syncVideoTracks()
   $('#video-tracks-dialog').showModal()
   $(tracks?'#video-track-select':'#video-save-tracks').focus()
@@ -12125,6 +12148,7 @@ function openVideoTracks(id='',opener=document.activeElement) {
 
 function clearVideoTrackDraft(session) {
   session.fields={}
+  session.outputReviewed=false
   session.revision=session.clip=session.destination=undefined
 }
 
@@ -12141,7 +12165,7 @@ function selectVideoTrack(id) {
 
 async function saveVideoTrack(action) {
   const session=videoTrackSession, track=session&&videoTrackForId(session.id)
-  if (!session || mode!=='video' || !doc?.timeline || busy || session.saving || session.id && !track ||
+  if (!session || session.project!==projectPrefix || mode!=='video' || !doc?.timeline || busy || session.saving || session.id && !track ||
     session.revision!==undefined && session.revision!==doc.revision) return
   const revision=session.revision ?? doc.revision
   let change
@@ -12185,10 +12209,26 @@ async function saveVideoTrack(action) {
       change={op:'add_track',id:kind+'-'+next,kind,name:trimmed,...fields}
     }
   }
+  const review=change.op==='set_track' && !session.outputReviewed &&
+    videoTrackOutputFields.some(key=>Object.hasOwn(change,key))
   session.saving=true
-  session.message='Saving tracks…'
+  session.message=review?'Reviewing track output…':'Saving tracks…'
   syncVideoTracks()
   try {
+    if (review) {
+      const plan=await request(session.project+'/preview-edit',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({change,revision}),
+      })
+      if (session!==videoTrackSession || session.project!==projectPrefix || revision!==doc.revision) return
+      const {before,after}=plan
+      const output = state => state.kind==='video'
+        ? (state.enabled?'picture enabled':'picture disabled')
+        : [state.mute?'muted':'unmuted',state.solo?'solo on':'solo off'].join(', ')
+      session.outputReviewed=true
+      session.message=`${after.name}: ${output(before)} → ${output(after)}. ${after.members.length} associated clips keep their timing and individual settings.`
+      return
+    }
     if (!await apply([change],revision,error=>{session.message=error})) return
     const result=videoTrackRows()
     const id=change.op==='add_track'?change.id:change.op==='move_to_track'?change.track
@@ -12227,6 +12267,7 @@ function setupVideoTracks() {
     if (!session || !name || session.saving) return
     session.revision ??=doc.revision
     session.fields[name]=event.target.type==='checkbox'?event.target.checked:value
+    session.outputReviewed=false
     if (name==='kind') delete session.fields.position
     session.message=''
     syncVideoTracks()
@@ -12242,7 +12283,8 @@ function setupVideoTracks() {
   $('#video-track-review').addEventListener('click',()=>{
     const session=videoTrackSession
     session.revision=doc.revision
-    session.message='Latest revision reviewed. Apply to save your changes.'
+    session.outputReviewed=false
+    session.message='Latest revision loaded. Review pending output changes before applying.'
     syncVideoTracks()
   })
   $('#video-track-discard').addEventListener('click',()=>selectVideoTrack(videoTrackForId(videoTrackSession.id)?.id ?? ''))
@@ -12570,11 +12612,12 @@ function renderVideoLanes(projection) {
     return [...rows].sort(([a], [b]) => kind === 'video' ? b - a : a - b).map(([lane, clips]) => {
       const label = prefix + lane, track=tracks?.[kind]?.[lane-1]
       const state=track?.locked?'Locked':track?.sync_lock===false?'Holds position':''
-      const caption=track?[label,track.name,state].filter(Boolean).join(' · '):label
+      const output = track?.enabled===false?'Picture disabled':[track?.mute?'Muted':'',track?.solo?'Solo':''].filter(Boolean).join(' · ')
+      const caption=track?[label,track.name,state,output].filter(Boolean).join(' · '):label
       const badge=state?`<i class="video-track-badge" aria-hidden="true">${icon(track.locked?'lock':'pause')}</i>`:''
       const heading=track?`<button type="button" class="video-lane-name" data-track-id="${escape(track.id)}"
         aria-haspopup="dialog" title="${escape(caption)}" aria-label="Manage ${escape(caption)}">
-        <strong>${label}</strong><span>${escape(track.name)}</span>${badge}</button>`
+        <strong>${label}</strong><span>${escape(output?track.name+' · '+output:track.name)}</span>${badge}</button>`
         :`<span class="video-lane-name" aria-hidden="true">${label}</span>`
       return `<div class="video-lane-row video-lane-row-${kind}" data-video-lane="${label}" role="group" aria-label="${escape(caption)}">
         ${heading}
@@ -15615,7 +15658,8 @@ function renderVideoTintGroup(nodes, defs, layer) {
 
 function nativeVideoAdjustmentFrame(art,board) {
   const composing = mode==='video' && !playback && !drag && !currentVideoKeyDraft()
-    && doc.layers.some(layer=>layer.adjustment?.amount>0 && layer.visible && layer.opacity>0 && videoSpanContains(layer,videoFrame))
+    && (doc.disabled_picture_clips?.length ||
+      doc.layers.some(layer=>layer.adjustment?.amount>0 && layer.visible && layer.opacity>0 && videoSpanContains(layer,videoFrame)))
   const key = composing ? JSON.stringify([projectPrefix,doc.revision,board.id,videoFrame]) : ''
   if (videoAdjustmentFrameImage?.key !== key) {
     const prior = videoAdjustmentFrameImage
@@ -35726,6 +35770,7 @@ function scene(art, draft) {
   const dashBudget={remaining:strokeDashPreviewBudget,fixed:[]}
   const poseDraft = mode === 'video' && !playback ? currentVideoKeyDraft() : null
   const boardPalette = boardPaintPalette(activeBoard())
+  const disabledPicture = new Set(mode==='video' ? doc.disabled_picture_clips : undefined)
   const layerAtFrame = id => {
     let layer = draft?.id === id ? draft : layers.get(id)
     if (boardPalette && layer && (layer.fill_token || layer.stroke_token)) {
@@ -35738,6 +35783,7 @@ function scene(art, draft) {
     }
     if (id===lineId && draftStroke) layer={...layer,stroke_style:draftStroke}
     if (mode !== 'video') return layer
+    if (disabledPicture.has(id)) return {...layer, visible:false, videoInactive:true}
     if (!videoSpanContains(layer, videoFrame)) {
       const sequence = layer.raster?.sequence
       if (sequence && layer.visible && layer.span.start - videoFrame <= 2 && videoFrame < layer.span.start) {
@@ -35865,7 +35911,7 @@ function scene(art, draft) {
   for (const id of boardArtwork || roots) {
     const layer = layers.get(id)
     if (layer?.adjustment) {
-      if (mode==='video' && layer.visible && videoSpanContains(layer,videoFrame)) renderVideoTintGroup(nodes,defs,layer)
+      if (mode==='video' && !disabledPicture.has(id) && layer.visible && videoSpanContains(layer,videoFrame)) renderVideoTintGroup(nodes,defs,layer)
       continue
     }
     const node = render(id)
