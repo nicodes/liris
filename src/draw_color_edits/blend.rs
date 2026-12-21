@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub(super) mod expansion;
+
 use super::{ColorRow, format_rgb, parse_rgb};
 use crate::{
     Document,

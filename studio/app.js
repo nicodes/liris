@@ -1744,7 +1744,7 @@ function groupTools() {
   return `<div class="group-tools">
     <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Done' : 'Select multiple'}</button>
     ${mode==='draw' ? `<button type="button" data-action="draw-color-edits" aria-haspopup="dialog"
-      ${(grouping ? !groupPicks.size : !doc.selection || focusedGroup) ? 'disabled' : ''}>Edit colors…</button>
+      ${(grouping ? !groupPicks.size : !(doc.selection || focusedGroup)) ? 'disabled' : ''}>Edit colors…</button>
       <button type="button" data-action="draw-selection-sets" aria-haspopup="dialog">Saved selections…</button><button type="button" data-action="draw-find-similar" aria-haspopup="dialog" ${!doc.selection || focusedGroup ? 'disabled' : ''}>Find similar…</button>` : ''}
     ${grouping ? `${canGroup ? `<button type="button" data-action="group-create" title="${escape(problem || 'Group selected items')}" ${problem ? 'disabled' : ''}>Group</button>` : ''}
       ${mode === 'canvas' ? `<button type="button" id="canvas-frame-create" data-action="canvas-frame-create" title="${escape(problem || 'Arrange selected items in a frame')}" ${problem ? 'disabled' : ''}>Create frame</button>` : ''}

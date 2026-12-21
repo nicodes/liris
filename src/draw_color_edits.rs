@@ -15,11 +15,21 @@ const MAX_TARGETS: usize = 128;
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum ColorOperation {
-    Balance { red: f64, green: f64, blue: f64 },
-    Saturate { intensity: f64 },
+    Balance {
+        red: f64,
+        green: f64,
+        blue: f64,
+    },
+    Saturate {
+        intensity: f64,
+    },
     Invert,
     Grayscale,
-    Blend { direction: blend::Direction },
+    Blend {
+        direction: blend::Direction,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        expand_groups: bool,
+    },
 }
 
 impl ColorOperation {
@@ -84,6 +94,8 @@ pub struct DrawColorReview {
     changed_paints: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     blend: Option<blend::Order>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    expanded_groups: Vec<blend::expansion::GroupReview>,
 }
 
 #[derive(Serialize)]
@@ -190,13 +202,16 @@ impl Document {
             ));
         }
         let blend_direction = match edit.operation {
-            ColorOperation::Blend { direction } => {
+            ColorOperation::Blend {
+                direction,
+                expand_groups,
+            } => {
                 if !edit.fill || edit.stroke {
                     return Err(
                         "Color blending uses fills only. Choose fill true and stroke false".into(),
                     );
                 }
-                Some(direction)
+                Some((direction, expand_groups))
             }
             _ => None,
         };
@@ -207,13 +222,25 @@ impl Document {
             .variant_nodes()
             .chain(self.components.replica_nodes())
             .collect();
-        let mut seen = HashSet::new();
+        let requested: Vec<_> = edit
+            .ids
+            .iter()
+            .map(|id| self.resolve_selection(id))
+            .collect::<Result<_, _>>()?;
+        if requested.iter().collect::<HashSet<_>>().len() != requested.len() {
+            return Err("Choose distinct Draw object IDs".into());
+        }
+        let (targets, expanded_groups) = if blend_direction.is_some_and(|(_, expand)| expand) {
+            let expanded = blend::expansion::expand(self, &tree, &components, &requested)?;
+            (expanded.leaves, expanded.groups)
+        } else {
+            (
+                requested.into_iter().map(str::to_owned).collect(),
+                Vec::new(),
+            )
+        };
         let mut rows = Vec::new();
-        for id in &edit.ids {
-            let id = self.resolve_selection(id)?;
-            if !seen.insert(id) {
-                return Err("Choose distinct Draw object IDs".into());
-            }
+        for id in targets.iter().map(String::as_str) {
             let node = tree
                 .nodes
                 .get(id)
@@ -260,13 +287,14 @@ impl Document {
             }
         }
         let blend = blend_direction
-            .map(|direction| blend::review(self, &tree, direction, &mut rows))
+            .map(|(direction, _)| blend::review(self, &tree, direction, &mut rows))
             .transpose()?;
         let changed_paints = rows.iter().filter(|row| row.status == "changed").count();
         Ok(DrawColorReview {
             rows,
             changed_paints,
             blend,
+            expanded_groups,
         })
     }
 

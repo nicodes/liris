@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 99d847fa39c543d74af19b012941e8622472c3981030df2f3cd4d46fa5695aa1 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0087d3b95ad6554401b802ddec410a0e632aeba9c11c21c4a02ef73427c6756b -->
 
 # Liris
 
@@ -484,6 +484,17 @@ liris draw detach-symbol drawing.json second --if-revision 5
 ```
 
 Use a visible, unlocked stage instance of a static one-frame graphic with flat vector layers. Placement, affine transforms and opacity carry over. The definition and other instances stay linked. Animated or nested symbols, nested groups, protected or effected artwork, compositions and layer-only dependencies must remain linked. PNG review compares the two saved stage renders at frame 0 on stages up to 4,194,304 pixels. The editable group plan is available at larger sizes.
+
+### Include grouped objects in a Draw fill blend
+
+Open **Draw → Layers → Edit colors**, choose **Blend fills**, then turn on **Include group contents**. Inspect the ordered fills and the included or skipped groups. Ordinary nested groups can contribute their eligible shapes. Choosing a group and one of its children counts the child once.
+
+```text
+liris draw preview-color-edit poster.json --spec '{"ids":["left","motifs","right"],"fill":true,"stroke":false,"operation":{"kind":"blend","direction":"horizontal","expand_groups":true}}' --if-revision 4
+liris draw edit-colors poster.json --spec '{"ids":["left","motifs","right"],"fill":true,"stroke":false,"operation":{"kind":"blend","direction":"horizontal","expand_groups":true}}' --if-revision 4
+```
+
+The blend preserves the hierarchy, transforms and strokes. Locked and hidden shapes and protected structures such as clipping groups or live blends are skipped. Three eligible fills are required. Turning off group expansion keeps group selections skipped as before.
 
 ### Blend fill colors across selected Draw objects
 
