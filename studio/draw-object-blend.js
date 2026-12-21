@@ -12,7 +12,12 @@ const DrawObjectBlend=(()=>{
         <label>Second shape<select id="object-blend-second"></select></label>
         <p>Choose two adjacent, ungrouped shapes with solid fills. Their paint order determines which shape comes first.</p>
       </fieldset>
-      <label>Intermediate steps<input id="object-blend-steps" type="number" inputmode="numeric" min="1" max="32" step="1" value="3"></label>
+      <label id="object-blend-edit-label" hidden>Blend edit<select id="object-blend-edit"></select></label>
+      <div id="object-blend-spine-fields" hidden>
+        <label>Spine path<select id="object-blend-path"></select></label>
+        <p>Choose one open path. The edit consumes it and moves the two shape centers to its ends. Undo restores the path and prior blend.</p>
+      </div>
+      <label id="object-blend-steps-label">Intermediate steps<input id="object-blend-steps" type="number" inputmode="numeric" min="1" max="32" step="1" value="3"></label>
       <figure id="object-blend-result" hidden>
         <img id="object-blend-image" alt="Rendered Draw artwork with the proposed object blend">
         <figcaption id="object-blend-summary"></figcaption>
@@ -78,12 +83,28 @@ const DrawObjectBlend=(()=>{
       field(id).disabled=blocked
     }
     field('sources').hidden=Boolean(session.target)
+    field('edit-label').hidden=!target
+    const editOptions=[['set_steps','Change steps'],['replace_spine','Replace spine']]
+    if (target?.object_blend.spine) editOptions.push(['reverse_spine','Reverse spine'],['clear_spine','Clear spine'])
+    if (!editOptions.some(([id])=>id===session.action)) editOptions.push([session.action,'Unavailable edit'])
+    options(field('edit'),editOptions,session.action)
+    field('edit').disabled=blocked
+    const replacing=Boolean(target) && session.action==='replace_spine'
+    const paths=shapes.filter(shape=>shape.kind==='path').map(shape=>[shape.id,shape.name || shape.id])
+    field('spine-fields').hidden=!replacing
+    field('steps-label').hidden=Boolean(target) && session.action!=='set_steps'
+    options(field('path'),[['','Choose an open path'],...paths],session.path)
+    field('path').disabled=blocked
     field('target').disabled=blocked
     field('steps').disabled=blocked
     if (field('steps')!==document.activeElement) field('steps').value=session.steps
     const steps=Number(session.steps)
-    const valid=Number.isInteger(steps) && steps>=1 && steps<=32
-      && (session.target?Boolean(target):known.has(session.first)&&known.has(session.second)&&session.first!==session.second)
+    const stepValid=Number.isInteger(steps) && steps>=1 && steps<=32
+    const valid=target ? (
+      replacing ? paths.some(([id])=>id===session.path)
+      : session.action==='set_steps' ? stepValid
+      : Boolean(target.object_blend.spine)
+    ) : !session.target && stepValid && known.has(session.first)&&known.has(session.second)&&session.first!==session.second
     field('preview').disabled=blocked || !valid
     field('apply').disabled=blocked || !session.review
     field('latest').hidden=!stale
@@ -108,8 +129,10 @@ const DrawObjectBlend=(()=>{
     if (field('preview').disabled) return
     const current=session
     resetPreview()
-    const edit=current.target?{action:'set_steps',id:current.target,steps:Number(current.steps)}
-      :{action:'create',id:nextId(),members:[current.first,current.second],steps:Number(current.steps)}
+    const edit=current.target?{action:current.action,id:current.target}
+      :{action:'create',id:nextId(),members:[current.first,current.second]}
+    if (['create','set_steps'].includes(edit.action)) edit.steps=Number(current.steps)
+    if (edit.action==='replace_spine') edit.path=current.path
     const controller=current.pending=new AbortController()
     const revision=current.revision
     current.message='Rendering blend preview…'
@@ -118,12 +141,15 @@ const DrawObjectBlend=(()=>{
       const result=await hooks.request({revision,board:hooks.context().board,edit},controller.signal)
       if (session!==current || controller.signal.aborted || hooks.context().revision!==revision) return
       const [blend]=result.blends
-      if (result.revision!==revision || blend?.id!==edit.id || blend.steps!==edit.steps)
+      if (result.revision!==revision || blend?.id!==edit.id || (edit.steps!==undefined && blend.steps!==edit.steps))
         throw Error('Studio returned a different blend preview.')
       current.review=edit
       current.url=URL.createObjectURL(new Blob([result.svg],{type:'image/svg+xml'}))
       field('image').src=current.url
       field('summary').textContent=`${blend.steps} intermediate ${blend.steps===1?'step':'steps'} between ${blend.keys[0]} and ${blend.keys[1]}.`
+      if (edit.action==='replace_spine') field('summary').textContent+=' The chosen path will be consumed.'
+      if (edit.action==='reverse_spine') field('summary').textContent+=' The endpoint destinations are reversed.'
+      if (edit.action==='clear_spine') field('summary').textContent+=' The endpoints keep their positions. Steps follow a straight line.'
       field('result').hidden=false
       current.message='Review the proposed blend before applying.'
     } catch(error) {
@@ -156,12 +182,14 @@ const DrawObjectBlend=(()=>{
   function setup(options) {
     hooks=options
     const dialog=field('dialog')
-    for (const id of ['target','first','second','steps']) {
+    for (const id of ['target','first','second','steps','path','edit']) {
       field(id).addEventListener(id==='steps'?'input':'change',event=>{
-        session[id]=event.target.value
+        session[id==='edit'?'action':id]=event.target.value
         if (id==='target') {
           const group=artwork().blends.find(group=>group.id===session.target)
           session.steps=String(group?.object_blend.steps ?? 3)
+          session.action='set_steps'
+          session.path=''
         }
         resetPreview()
         session.message=''
@@ -197,7 +225,7 @@ const DrawObjectBlend=(()=>{
     session={
       opener,project:state.project,revision:state.revision,target:persisted?.id ?? '',
       first:picks[0] ?? (known.has(state.selected)?state.selected:''),second:picks[1] ?? '',
-      steps:String(persisted?.object_blend.steps ?? 3),message:'',
+      steps:String(persisted?.object_blend.steps ?? 3),message:'',action:'set_steps',path:'',
     }
     sync()
     field('dialog').showModal()

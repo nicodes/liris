@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 22d33f39d7585dac772fe942caabf18f7418b79731ec4307f6448d41cc61ee87 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 87a2c74cccf6c54614a781c45a6e4f766c82ec5d3f14468ab39c985b651f6b12 -->
 
 # Liris
 
@@ -3394,6 +3394,21 @@ liris draw replace-artwork-text card.json orchard grove --whole-word --occurrenc
 ```
 
 Use the saved revision and plan from your own preview. Omit the occurrence to review all matches. An empty replacement deletes the matched characters. Find searches ordinary editable text layers and reports skipped protected type. It leaves layer names, publication stories, linked component type, text on paths, outlines and image text outside the search.
+
+### Place a blend along a path
+
+In **Draw → Projects → Object blend**, choose an existing rectangle or ellipse blend, then choose **Replace spine** from **Blend edit**. Select one standalone open path. Preview the proposed distribution and apply the edit. The path is consumed. Shape centers follow approximate equal arc length between the curve endpoints while color and size follow the saved keys. Shapes keep their orientation on the page.
+
+```text
+liris draw preview-object-blend-spine drawing.json blend replace sweep --if-revision 5
+liris draw replace-object-blend-spine drawing.json blend sweep --if-revision 5
+liris draw preview-object-blend-spine drawing.json blend reverse --if-revision 6
+liris draw reverse-object-blend-spine drawing.json blend --if-revision 6
+```
+
+Use **Reverse spine** to swap endpoint destinations while retaining the key IDs and their appearances. **Clear spine** keeps the current key positions and returns to a straight blend. Undo restores the previous blend and, after replacement, the consumed path. Expand keeps the positions and appearance of the preview.
+
+Use a single open contour with at most 64 M/L/Q/C commands and 4 KiB of normalized geometry. The path can be transformed and the blend group must be untransformed when attaching a new spine. Clear the spine before moving or resizing the endpoints independently. Closed paths, multiple contours, path-shape endpoints and tangent rotation are outside this workflow.
 
 ### Blend two editable shapes
 

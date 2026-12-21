@@ -13,6 +13,10 @@ pub(crate) const VERBS: &[&str] = &[
     "set-object-blend",
     "release-object-blend",
     "expand-object-blend",
+    "preview-object-blend-spine",
+    "replace-object-blend-spine",
+    "reverse-object-blend-spine",
+    "clear-object-blend-spine",
 ];
 
 #[derive(Deserialize)]
@@ -26,6 +30,44 @@ pub(crate) struct PreviewRequest {
 pub(crate) fn describe(verb: &str) -> Option<Value> {
     if !VERBS.contains(&verb) {
         return None;
+    }
+    if verb.ends_with("-spine") {
+        let preview = verb == "preview-object-blend-spine";
+        let replace = verb == "replace-object-blend-spine";
+        let action = if preview {
+            " {replace PATH|reverse|clear}"
+        } else if replace {
+            " PATH"
+        } else {
+            ""
+        };
+        let example = if preview {
+            " replace arch"
+        } else if replace {
+            " arch"
+        } else {
+            ""
+        };
+        let mut arguments = vec![
+            argument("file", "project-file", true),
+            argument("id", "blend-id", true),
+        ];
+        if preview {
+            arguments.push(argument("action", "replace-reverse-or-clear", true));
+        }
+        if preview || replace {
+            arguments.push(argument("path", "open-path-layer-id", replace));
+        }
+        let mut options = vec![option("if-revision", "nonnegative-integer", true)];
+        if preview {
+            options.push(option("board", "artboard-id", false));
+        }
+        return Some(json!({
+            "verb":verb,"syntax":format!("liris draw {verb} PROJECT ID{action} --if-revision N{}",if preview {" [--board ID]"}else{""}),
+            "arguments":arguments,"options":options,"requires_revision":true,
+            "examples":[format!("liris draw {verb} art.json spring{example} --if-revision 3")],
+            "behavior":"Replace consumes a selected open path and fits the blend's rectangle or ellipse centers to both ends. Steps follow approximate equal arc length with page orientation. Supported spines are one M/L/Q/C contour of at most 64 commands and 4096 normalized bytes. Reverse swaps endpoint destinations while keeping each key and its appearance. Clear removes the spine, leaving the endpoints at their current positions. Replace requires an untransformed blend group. Apply is one Undo step."
+        }));
     }
     let create = matches!(verb, "preview-object-blend" | "make-object-blend");
     let read = verb == "read-object-blends";
@@ -67,7 +109,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "arguments":arguments,"options":options,"requires_revision":true,
         "examples":[format!("liris draw {verb} {example}")],
         "object_blend":{
-            "scope":"Two adjacent root shapes in paint order. Use two rectangles, two ellipses, or two paths with matching commands and fill rule. Solid RGB fill, no stroke, live effects, animation, path spine, or custom easing. Endpoints can be translated.",
+            "scope":"Two adjacent root shapes in paint order. Use two rectangles, two ellipses, or two paths with matching commands and fill rule. Solid RGB fill, no stroke, live effects, animation or custom easing. Endpoints can be translated.",
             "steps":"Specify 1 to 32 strictly interior shapes. Position, geometry and RGB channels interpolate evenly.",
             "edits":"Edit either endpoint with normal compatible geometry and fill edits. Derived steps are read-only. Release restores the endpoint IDs as ordinary artwork. Expand retains the group and makes all steps editable.",
             "export":"Normal SVG, PNG and vector PDF carry the current artwork. The native project retains the live blend."
@@ -121,7 +163,8 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
                 .ok_or("Object blend steps must be a nonnegative integer from 1 to 32")
         })
         .transpose()?;
-    let board = if verb == "preview-object-blend" {
+    let previewing = matches!(verb, "preview-object-blend" | "preview-object-blend-spine");
+    let board = if previewing {
         options.remove("--board")
     } else {
         None
@@ -138,9 +181,23 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
         }
         ("release-object-blend", [id], None) => json!({"action":"release","id":id}),
         ("expand-object-blend", [id], None) => json!({"action":"expand","id":id}),
+        ("replace-object-blend-spine", [id, path], None) => {
+            json!({"action":"replace_spine","id":id,"path":path})
+        }
+        ("reverse-object-blend-spine", [id], None) => json!({"action":"reverse_spine","id":id}),
+        ("clear-object-blend-spine", [id], None) => json!({"action":"clear_spine","id":id}),
+        ("preview-object-blend-spine", [id, action, path], None) if action == "replace" => {
+            json!({"action":"replace_spine","id":id,"path":path})
+        }
+        ("preview-object-blend-spine", [id, action], None) if action == "reverse" => {
+            json!({"action":"reverse_spine","id":id})
+        }
+        ("preview-object-blend-spine", [id, action], None) if action == "clear" => {
+            json!({"action":"clear_spine","id":id})
+        }
         _ => return Err("Invalid object blend arguments; see the command's --help".into()),
     };
-    if verb == "preview-object-blend" {
+    if previewing {
         let mut preview = snapshot.document.preview_draw_object_blend(edit, board)?;
         preview["revision"] = json!(revision);
         return Ok(Some(preview));

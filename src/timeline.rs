@@ -47,7 +47,7 @@ mod motion_path;
 pub(crate) mod motion_scene;
 mod shift_keys;
 pub(crate) mod velocity;
-pub(crate) use motion_path::MotionPathEdit;
+pub(crate) use motion_path::{MotionPathEdit, sample_blend_spine};
 pub use shift_keys::{DrawKeyShift, DrawKeyShiftReport, MAX_SHIFT_DRAW_KEYS};
 mod shape;
 pub(crate) use lanes::VideoLane;

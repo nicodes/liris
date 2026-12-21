@@ -211,6 +211,28 @@ impl MotionPath {
     }
 }
 
+// Draw uses the same bounded arc-length sampler as motion paths, without easing.
+pub(crate) fn sample_blend_spine(d: &str, steps: u8) -> Result<Vec<[f64; 2]>, String> {
+    let path = MotionPath::new(Wire {
+        d: d.to_owned(),
+        duration: u32::from(steps) + 1,
+        guide: None,
+        orient: false,
+        ease: None,
+        pins: Vec::new(),
+    })?;
+    let mut samples = path
+        .samples()?
+        .iter()
+        .map(|&[x, y, _]| [x, y])
+        .collect::<Vec<_>>();
+    let start = path.0.segments.first().expect("validated spine").start();
+    let end = path.0.segments.last().expect("validated spine").end();
+    samples[0] = [start.x, start.y];
+    *samples.last_mut().expect("spine includes both ends") = [end.x, end.y];
+    Ok(samples)
+}
+
 #[derive(Serialize)]
 pub(crate) struct InspectedPath<'a> {
     from: u32,
