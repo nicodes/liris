@@ -8436,20 +8436,21 @@ function syncPublicationRelink() {
   const graphics=publicationArtwork(), chosen=graphics.find(item=>item.id===state.id)
   const placement=chosen?.placement, preview=state.preview
   const busy=Boolean(state.working)
-  libraryOptions(field('slot'),graphics.map(item=>[item.id,`${item.name} · ${item.status==='unverified'?'Unverified frame':item.status==='resolved'?'Resolved':'Missing'}`]),state.id)
+  libraryOptions(field('slot'),graphics.map(item=>[item.id,`${item.name} · ${item.status==='unsupported'?'Unsupported image clip':item.status==='unverified'?'Unverified frame':item.status==='resolved'?'Resolved':'Missing'}`]),state.id)
   field('slot').disabled=busy
   const cached=state.kind==='cached'
+  const supported=chosen?.status!=='unsupported'
   const eligible=chosen?.cached_artwork_format==='image/jpeg'&&chosen.status==='missing'
   field('kind-label').hidden=!eligible
   field('kind').disabled=busy
   field('kind').value=state.kind
   field('file-label').textContent=cached?'Original local INDD or INDT file':'Replacement PNG or JPEG'
   field('file').accept=cached?'.indd,.indt':'.png,.jpg,.jpeg,image/png,image/jpeg'
-  field('file').disabled=busy||!placement||(cached&&!eligible)
+  field('file').disabled=busy||!placement||!supported||(cached&&!eligible)
   field('preview').textContent=cached?'Preview cached picture':'Preview replacement'
   field('apply').textContent=cached?'Place cached picture':'Apply replacement'
   field('close').disabled=state.working==='apply'
-  field('preview').disabled=busy||!state.file||!placement
+  field('preview').disabled=busy||!state.file||!placement||!supported
   field('apply').disabled=busy||!preview
   field('image').hidden=!preview
   if (preview) field('image').src=preview.url
@@ -8463,9 +8464,13 @@ function syncPublicationRelink() {
     'The import did not verify a rectangular page frame for this graphic.'
   field('fit').textContent=!placement
     ? 'Only the file you choose is read.'
-    : placement.image_crop && !cached
-      ? 'Verified IDML crop. Choose the same image aspect ratio to preserve its original position and scale in the frame.'
-      : 'Centered cover. The source did not provide a supported image crop for this frame.'
+    : chosen.fit==='unsupported-native-clipping'
+      ? 'The source image uses an unsupported clipping path. This artwork stays unresolved.'
+      : chosen.fit==='verified-native-crop'
+        ? 'Verified native crop from saved project geometry. This uses the recorded scale and offset, with transparent space beyond the source image.'
+        : placement.image_crop && !cached
+          ? 'Verified IDML crop. Choose the same image aspect ratio to preserve its original position and scale in the frame.'
+          : 'Centered cover. The source did not provide a supported image crop for this frame.'
   field('status').textContent=state.message
 }
 
@@ -8511,7 +8516,7 @@ async function previewPublicationRelink() {
       const info=report.cached_rendition
       state.preview={revision,id,bytes,plan:report.plan,url:'data:image/png;base64,'+report.proof_png}
       const dimensions=(width,height)=>width+' × '+height
-      state.message=(info.reduced_proxy?'Reduced cached JPEG':'Cached JPEG')+' · '+dimensions(info.width,info.height)+' pixels (source '+dimensions(info.source_width,info.source_height)+'). Centered cover may crop pixels. Review this page before placing.'
+      state.message=(info.reduced_proxy?'Reduced cached JPEG':'Cached JPEG')+' · '+dimensions(info.width,info.height)+' pixels (source '+dimensions(info.source_width,info.source_height)+'). '+(report.fit==='verified-native-crop'?'Verified crop preserves any transparent padding.':'Centered cover may crop pixels.')+' Review this page before placing.'
     } else {
       if (!png.type.startsWith('image/png')) throw Error('Studio did not return an artwork preview.')
       state.preview={revision,id,bytes,url:URL.createObjectURL(png)}

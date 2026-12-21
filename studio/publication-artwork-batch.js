@@ -16,7 +16,7 @@ const PublicationArtworkBatch = (() => {
         <div id="publication-artwork-batch-results" hidden>
           <h3>Selected files</h3><ul id="publication-artwork-batch-file-list"></ul>
           <h3>Artwork placements</h3>
-          <p>Choose verified placements. A verified IDML crop needs a same-aspect source. Other placements use centered cover.</p>
+          <p>Choose verified placements. Verified native and IDML crops need a same-aspect source. Unsupported native clipping paths stay unresolved.</p>
           <ul id="publication-artwork-batch-use-list"></ul>
           <div class="publication-actions" id="publication-artwork-batch-proof-actions" hidden>
             <label>Proof page<select id="publication-artwork-batch-page"></select></label>
@@ -113,7 +113,10 @@ const PublicationArtworkBatch = (() => {
         const expected = [`X ${mm(place.x_mm)}, Y ${mm(place.y_mm)} mm`, `${mm(place.width_mm)} × ${mm(place.height_mm)} mm`]
         if (place.rotation_degrees) expected.push(`Frame rotation ${mm(place.rotation_degrees)}°`)
         if (place.image_quarter_turns) expected.push(`Image rotation ${90 * place.image_quarter_turns}°`)
-        expected.push(use.fit==='verified-idml-crop'?'Verified IDML crop':'Centered cover')
+        expected.push({ 'verified-idml-crop':'Verified IDML crop',
+          'verified-native-crop':'Saved native crop with transparent padding',
+          'unsupported-native-clipping':'Unsupported image clipping'
+        }[use.fit] ?? 'Centered cover')
         geometry.textContent = expected.join(' · ')
         row.append(geometry)
       }

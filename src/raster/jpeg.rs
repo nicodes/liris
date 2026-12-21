@@ -63,6 +63,23 @@ pub(crate) fn validate_cached_jpeg(
     Ok(())
 }
 
+/// Decode a digest-bound native cache in its recorded pixel axes, then discard metadata.
+pub(crate) fn normalize_cached_jpeg_placement(
+    bytes: &[u8],
+    dimensions: (u32, u32),
+) -> Result<Vec<u8>, String> {
+    // The existing cache parser recognizes only the exact InDesign Adobe suffix.
+    // Placement still requires ordinary sRGB components without an embedded profile.
+    let jpeg = Jpeg::parse_profile(bytes, false, true)?;
+    if (jpeg.width as u32, jpeg.height as u32) != dimensions {
+        return Err("JPEG does not match the verified rendition dimensions".into());
+    }
+    if jpeg.orientation != 1 {
+        return Err("A native crop requires cached JPEG pixels in the original orientation".into());
+    }
+    Ok(std::sync::Arc::unwrap_or_clone(normalize(jpeg)?.png))
+}
+
 fn normalize(jpeg: Jpeg) -> Result<Image, String> {
     let pixels = decode_samples(&jpeg)?;
     let (width, height, rgba) = oriented_rgba(&jpeg, &pixels);

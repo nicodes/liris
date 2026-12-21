@@ -39,7 +39,7 @@ pub(super) const COMMANDS: &[Command] = &[
 pub(super) fn help() -> Value {
     json!({
         "scope":"Review recovered graphic records. Only verified page-local rectangular frames can be resolved. Imported attachment paths and cached proxies are never opened.",
-        "placement":"A verified IDML crop uses the saved normalized image viewport and requires a replacement of the same source aspect ratio. When the source does not prove a supported viewport, centered cover uses rounded source pixels. Read artwork to inspect each fit. Frame rotation and right-angle image orientation are kept where verified. Image effects are unavailable. Relinking an existing replacement preserves its layer geometry.",
+        "placement":"Verified IDML and native raster crops require a replacement of the same source aspect ratio. Native viewports preserve transparent padding. Unsupported native clipping paths are refused. When the source does not prove a supported viewport, centered cover uses rounded source pixels. Read artwork to inspect each fit. Frame rotation and right-angle image orientation are kept where verified. Image effects are unavailable. Relinking an existing replacement preserves its layer geometry.",
         "limits":{"input_bytes":PUBLICATION_ARTWORK_SOURCE_MAX_BYTES,"source_pixels":4_000_000},
         "preview":"Renders the publication page with the replacement staged. Review and apply the same selected file with the same revision.",
         "export":"Resolved replacements are ordinary editable raster layers in the publication. Use PNG or PDF proof to include the resolved pixels. Editable IDML graphic exchange still requires loss acknowledgement."
@@ -140,7 +140,7 @@ pub(super) fn describe_batch(verb: &str) -> Option<Value> {
         "exactly_one_of":["--file","--folder"],
         "behavior":"Match supplied exact basenames to verified missing artwork. Multiple proved placements of the same source may share a file. The default refuses ambiguous or invalid inputs. With repeatable --use SLOT, only the selected, verified placements are staged. Other files and uses stay visible in the report, including remaining missing placements. Ambiguous targets cannot be selected.",
         "review":"Review preview-publication-relink-batch first. Set $plan to the returned plan token, then repeat the same file and placement selection and revision. Apply is one Undo step. Supply both proof options to render the selected page as a PNG without saving the project.",
-        "placement":"The page-local frame position, size and verified orientation are preserved. Each placement reports either a verified IDML crop or centered cover. Verified crops require a same-aspect replacement; unresolved transform or bounds evidence keeps centered cover. Image effects are unavailable.",
+        "placement":"The page-local frame position, size and verified orientation are preserved. Each placement reports its fit. Verified IDML and native crops require a same-aspect replacement. Native crops can leave transparent padding. Unsupported clipping paths are refused. Unverified transform or bounds evidence keeps centered cover. Image effects are unavailable.",
         "inputs":"An explicit file opens only its own path. A user-selected folder reads immediate regular PNG or JPEG files and lists unsupported entries. Imported paths never open.",
         "limits":{"files":liris::ARTWORK_BATCH_MAX_FILES,"input_bytes":liris::ARTWORK_BATCH_MAX_BYTES,"placements":liris::ARTWORK_BATCH_MAX_USES}
     }))
@@ -260,7 +260,7 @@ pub(super) fn describe_cached(verb: &str) -> Option<Value> {
         "options":[crate::option("if-revision","nonnegative-integer",true),if applying {crate::option("plan","review-token",true)} else {crate::option("proof-output","new-png-file",false)}],
         "requires_revision":true,
         "examples":[format!("liris canvas {verb} book.json imported-graphic-1 original.indd --if-revision 0 {action}")],
-        "behavior":"After a fresh native Story recovery, review the cached JPEG belonging to a verified missing artwork frame. Supply the exact original source and revision. Review reports cached and original pixel sizes and whether the JPEG is reduced. Optional PNG proof shows centered cover, which can crop the JPEG. Original image scale, crop and effects are unavailable. Apply repeats the source and uses the returned plan token as one Undo step. TIFF can be extracted separately. Linked files are never opened.",
+        "behavior":"After a fresh native Story recovery, review the cached JPEG belonging to a verified missing artwork frame. Supply the exact original source and revision. Review reports cached and original pixel sizes and whether the JPEG is reduced. Optional PNG proof shows the verified native crop including transparent padding, or centered cover when the viewport is unavailable. Native clipping paths and effects are unsupported. Apply repeats the source and uses the returned plan token as one Undo step. TIFF can be extracted separately. Linked files are never opened.",
         "maximum_source_bytes":liris::IDML_MAX_BYTES
     }))
 }
@@ -351,7 +351,7 @@ pub(super) fn describe_native_batch(verb: &str) -> Option<Value> {
         "syntax":format!("liris canvas {verb} PROJECT ORIGINAL_INDD_OR_INDT --use SLOT [--use SLOT …] --if-revision N {suffix}"),
         "arguments":[crate::argument("project","project-file",true),crate::argument("source","original-indd-or-indt-file-or-stdin",true)],
         "options":options, "requires_revision":true,
-        "behavior":"Review 1–8 explicitly selected artwork slots against the exact original native source. Read diagnostics for every selected or skipped slot. Every selected slot must be ready before you can apply. Reuse the same source, selection and revision with the returned token. Restore saved JPEG caches in one Undo step. Combined proofs show all selected placements on the chosen page. Cached JPEGs can be reduced and centered cover can crop. Original crop, image transform and effects are unavailable.",
+        "behavior":"Review 1–8 explicitly selected artwork slots against the exact original native source. Read diagnostics for every selected or skipped slot. Every selected slot must be ready before you can apply. Reuse the same source, selection and revision with the returned token. Restore saved JPEG caches in one Undo step. Combined proofs show all selected placements on the chosen page. Cached JPEGs can be reduced. Verified native viewports retain scale, offset and padding. Other supported placements use centered cover. Native clipping paths and effects are unsupported.",
         "examples":[format!("liris canvas {verb} book.json original.indt --use imported-graphic-1 --use imported-graphic-2 --if-revision 0 {}",if applying {r#"--plan "$plan""#} else {"--proof-page page-1 --proof-output review.png"})],
         "maximum_source_bytes":liris::IDML_MAX_BYTES,
     }))

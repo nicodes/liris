@@ -25,14 +25,22 @@ pub(super) fn inspect(
         return;
     };
     for asset in &mut assets {
-        if let Some(placement) = &asset.native_placement
-            && let Ok(raster) = super::raster::read(index, placement.graphic_uid, false)
-        {
+        let Some(placement) = &asset.native_placement else {
+            continue;
+        };
+        asset.native_image_geometry = native_image_geometry(index, placement);
+        if let Ok(raster) = super::raster::read(index, placement.graphic_uid, false) {
             asset.cached_rendition = Some(raster.info().clone());
         }
     }
     if !assets.is_empty() {
         model.warnings.insert("Verified page graphic links retain their source frame bounds for explicit PNG or JPEG resolution. Graphic pixels are omitted until you provide a replacement. Asset locations are never opened.".into());
+    }
+    if assets
+        .iter()
+        .any(|asset| asset.native_image_geometry.is_some())
+    {
+        model.warnings.insert("Simple native raster viewports retain verified scale and offset for explicit replacement or supported JPEG caches. Native image clipping paths are unsupported.".into());
     }
     if omitted != 0 {
         model.warnings.insert(format!(
@@ -40,6 +48,18 @@ pub(super) fn inspect(
         ));
     }
     model.linked_assets = assets;
+}
+
+pub(super) fn native_image_geometry(
+    index: &Index<'_>,
+    placement: &NativeAssetPlacement,
+) -> Option<crate::raster::NativeImageGeometry> {
+    if index.kind(placement.graphic_uid) != Some(IMAGE) {
+        return None;
+    }
+    let graphic = index.object(placement.graphic_uid, IMAGE).ok()?;
+    let frame = index.object(placement.frame_uid, FRAME).ok()?;
+    super::crop::inspect(index.profile, &graphic, &frame)
 }
 
 pub(super) fn scan(
@@ -212,6 +232,7 @@ fn asset(format: &str, name: String, placement: NativeAssetPlacement) -> IdmlLin
         native_placement: Some(placement),
         idml_placement: None,
         cached_rendition: None,
+        native_image_geometry: None,
     }
 }
 

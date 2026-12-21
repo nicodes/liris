@@ -103,6 +103,7 @@ impl ProjectFile {
             .ok_or_else(|| {
                 invalid("The page-local frame no longer matches the verified native artwork record")
             })?;
+        frame.check_supported_image().map_err(InvalidEdit)?;
         let index = record_index(id)
             .ok_or_else(|| invalid("This slot has no original native graphic record"))?;
         if source.is_empty() || source.len() > IDML_MAX_BYTES {
@@ -121,7 +122,9 @@ impl ProjectFile {
                 "Cached TIFF placement is unsupported. Export the verified rendition and provide a reviewed PNG or JPEG through Imported artwork",
             ));
         }
-        let raster = verify_cached_artwork(source, index, &binding.record).map_err(InvalidEdit)?;
+        let raster =
+            verify_cached_artwork(source, index, &binding.record, frame.native_image_geometry)
+                .map_err(InvalidEdit)?;
         let info = raster.info().clone();
         if info.media_type != "image/jpeg" || info.media_type != binding.media_type {
             return Err(invalid("Only a verified cached JPEG can be placed"));
@@ -132,19 +135,30 @@ impl ProjectFile {
             .canonicalize()
             .map_err(|_| ProjectError::InvalidPath("Artwork review project path is unavailable"))?;
         let mut review = Sha256::new();
-        review.update(b"liris-native-artwork-review-v1\0");
+        review.update(b"liris-native-artwork-review-v2\0");
         review.update(path.as_os_str().as_encoded_bytes());
         review.update([0]);
         review.update(revision.to_le_bytes());
         review.update(id.as_bytes());
         review.update([0]);
         review.update(source_digest.as_bytes());
+        review.update([0]);
+        review.update(serde_json::to_vec(&frame.native_image_geometry).expect("valid native crop"));
         let token = format!("{:x}", review.finalize());
-        let change = json!({"op":"relink_publication_artwork","id":id,"image_data":STANDARD.encode(raster.into_bytes())});
+        let bytes = frame
+            .verify_cache_image(info.width, info.height, raster.into_bytes())
+            .map_err(InvalidEdit)?;
+        let change =
+            json!({"op":"relink_publication_artwork","id":id,"image_data":STANDARD.encode(bytes)});
         let mut report = json!({
             "revision":revision, "slot":id, "plan":token, "placement":frame, "cached_rendition":info,
-            "fit":"centered-cover",
-            "warning":"Cached artwork can have lower resolution than the original. Centered cover may crop pixels. The original crop, image transform, and effects are unavailable."
+            "fit":frame.fit(),
+            "fit_provenance":verified_fit_provenance(frame),
+            "warning":if frame.fit() == "verified-native-crop" {
+                "Cached artwork may be reduced. Verified native scale and offset are preserved, including transparent padding. Native effects are omitted."
+            } else {
+                "Cached artwork may be reduced. Centered cover may crop pixels when no verified native viewport is carried by this project."
+            }
         });
         if let Some(plan) = plan {
             if plan != token || proof {
@@ -181,6 +195,14 @@ impl ProjectFile {
             None
         };
         Ok((report, png))
+    }
+}
+
+fn verified_fit_provenance(frame: &Frame) -> &'static str {
+    if frame.native_image_geometry.is_some() {
+        "source-reverified-native-viewport"
+    } else {
+        "centered-cover"
     }
 }
 

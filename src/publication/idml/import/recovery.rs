@@ -81,6 +81,7 @@ pub(super) fn record_assets(
             native_placement: None,
             idml_placement,
             cached_rendition: None,
+            native_image_geometry: None,
         });
     }
 }

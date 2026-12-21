@@ -13,7 +13,7 @@ use super::{
 mod export;
 mod import;
 mod native;
-pub(super) use native::{verify_cached_artwork, verify_cached_artworks};
+pub(super) use native::{SOURCE_CLIPPING_REFUSAL, verify_cached_artwork, verify_cached_artworks};
 
 pub use native::{
     NativeCachedRaster, NativeCachedRasterInfo, NativeInDesignProvenance,
@@ -70,6 +70,8 @@ pub struct IdmlLinkedAsset {
     pub idml_placement: Option<IdmlAssetPlacement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cached_rendition: Option<NativeCachedRasterInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) native_image_geometry: Option<crate::raster::NativeImageGeometry>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, PartialEq, Serialize)]

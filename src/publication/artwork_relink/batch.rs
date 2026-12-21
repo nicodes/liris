@@ -11,9 +11,7 @@ use sha2::{Digest, Sha256};
 use super::{ArtworkSlot, Frame, PUBLICATION_ARTWORK_SOURCE_MAX_BYTES};
 use crate::{
     Document,
-    raster::{
-        Image, MAX_RASTER_EDIT_PIXELS, fit_publication_artwork, normalize_publication_artwork,
-    },
+    raster::{Image, MAX_RASTER_EDIT_PIXELS, normalize_publication_artwork},
     recordings::RecordingRoot,
 };
 
@@ -68,6 +66,8 @@ struct UseReview<'a> {
     placement: Option<&'a Frame>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fit: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fit_provenance: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     file: Option<usize>,
     status: &'static str,
@@ -394,6 +394,10 @@ impl Document {
                 name: &slot.name,
                 placement: slot.placement.as_ref(),
                 fit: slot.placement.as_ref().map(Frame::fit),
+                fit_provenance: slot
+                    .placement
+                    .as_ref()
+                    .and_then(Frame::saved_fit_provenance),
                 file: None,
                 status: "unmatched",
                 selectable: false,
@@ -407,6 +411,13 @@ impl Document {
                 row.status = "resolved";
             } else if slot.placement.is_none() {
                 row.status = "unverified";
+            } else if let Some(error) = slot
+                .placement
+                .as_ref()
+                .and_then(|frame| frame.check_supported_image().err())
+            {
+                row.status = "unsupported";
+                row.diagnostic = Some(error);
             } else if let Some(name) = exact_name(slot) {
                 let selected = by_name.get(name).map_or(&[][..], Vec::as_slice);
                 match matching_file(slot, &uses_by_name[name], selected) {
@@ -462,17 +473,15 @@ impl Document {
                 let image = normalized[*index]
                     .as_ref()
                     .expect("matched files were decoded");
-                let result =
-                    candidate.install_publication_artwork(uses[*at].id, |aspect, turns, crop| {
-                        work =
-                            work.saturating_add(u64::from(image.width) * u64::from(image.height));
-                        if work > MAX_RASTER_EDIT_PIXELS {
-                            return Err(
-                                "Batch artwork placement exceeds the total pixel work limit".into(),
-                            );
-                        }
-                        fit_publication_artwork(image, aspect, turns, crop)
-                    });
+                let result = candidate.install_publication_artwork(uses[*at].id, |frame| {
+                    work = work.saturating_add(u64::from(image.width) * u64::from(image.height));
+                    if work > MAX_RASTER_EDIT_PIXELS {
+                        return Err(
+                            "Batch artwork placement exceeds the total pixel work limit".into()
+                        );
+                    }
+                    frame.fit_image(image, &mut work)
+                });
                 if let Err(error) = result {
                     uses[*at].status = "blocked";
                     uses[*at].selectable = false;
@@ -519,6 +528,7 @@ mod tests {
             rotation_degrees: Some(15.0),
             image_quarter_turns: Some(1),
             image_crop: None,
+            native_image_geometry: None,
         }
     }
 
@@ -747,14 +757,10 @@ mod tests {
             doc.review_artwork_batch(&input).unwrap().report["rejected_uses"],
             json!(["back"])
         );
-        doc.install_publication_artwork("front", |aspect, turns, crop| {
+        doc.install_publication_artwork("front", |frame| {
             let mut work = 0;
-            fit_publication_artwork(
-                &normalize_publication_artwork(&chart(), &mut work)?,
-                aspect,
-                turns,
-                crop,
-            )
+            let image = normalize_publication_artwork(&chart(), &mut work)?;
+            frame.fit_image(&image, &mut work)
         })
         .unwrap();
         let plan = doc.review_artwork_batch(&input).unwrap();

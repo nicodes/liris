@@ -32,15 +32,95 @@ impl ImportedImageCrop {
     }
 }
 
-pub(crate) fn prepare_publication_artwork(
-    bytes: &[u8],
-    aspect: f64,
-    turns: u8,
-    crop: Option<ImportedImageCrop>,
+/// Rectangular frame in native image coordinates, including transparent margins.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativeImageViewport {
+    pub(crate) source: [u32; 2],
+    pub(crate) rect: [f64; 4],
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum NativeImageGeometry {
+    Verified { viewport: NativeImageViewport },
+    UnsupportedClipping,
+}
+
+impl NativeImageViewport {
+    pub(crate) fn matches_aspect(self, width: u32, height: u32) -> bool {
+        let aspect = f64::from(self.source[0]) / f64::from(self.source[1]);
+        width != 0
+            && height != 0
+            && (f64::from(width) / f64::from(height) / aspect - 1.0).abs() <= 0.001
+    }
+
+    pub(crate) fn valid(self) -> bool {
+        let [left, top, right, bottom] = self.rect;
+        self.source.into_iter().all(|n| (1..=65_535).contains(&n))
+            && self.rect.into_iter().all(|n| (-1.0..=2.0).contains(&n))
+            && left.max(0.0) < right.min(1.0)
+            && top.max(0.0) < bottom.min(1.0)
+            && (0.000_001..=2.0).contains(&(right - left))
+            && (0.000_001..=2.0).contains(&(bottom - top))
+    }
+}
+
+pub(crate) fn fit_native_publication_artwork(
+    image: &Image,
+    viewport: NativeImageViewport,
     pixels: &mut u64,
 ) -> Result<Image, String> {
-    let image = normalize_publication_artwork(bytes, pixels)?;
-    fit_publication_artwork(&image, aspect, turns, crop)
+    if !viewport.valid() {
+        return Err("Invalid verified native image viewport".into());
+    }
+    let width = f64::from(image.width);
+    let height = f64::from(image.height);
+    if !viewport.matches_aspect(image.width, image.height) {
+        return Err("Replacement does not match the verified native image aspect ratio".into());
+    }
+    if viewport.rect == [0.0, 0.0, 1.0, 1.0] {
+        return Ok(image.clone());
+    }
+    let [left, top, right, bottom] = viewport.rect;
+    let region_width = (right - left) * width;
+    let region_height = (bottom - top) * height;
+    let columns = region_width.round().max(1.0) as u32;
+    let rows = region_height.round().max(1.0) as u32;
+    let count = u64::from(columns) * u64::from(rows);
+    if count > MAX_SOURCE_PIXELS
+        || pixels.saturating_add(count) > super::MAX_RASTER_EDIT_PIXELS
+        || columns > super::PNG_MAX_DIMENSION
+        || rows > super::PNG_MAX_DIMENSION
+    {
+        return Err("Native artwork crop with padding exceeds the pixel limit".into());
+    }
+    *pixels += count;
+    let (_, _, source) = decode_rgba(&image.png, true)?;
+    let last_x = image.width as i32 - 1;
+    let last_y = image.height as i32 - 1;
+    let sample = |column: i32, row: i32| {
+        let column = column.clamp(0, last_x) as usize;
+        let row = row.clamp(0, last_y) as usize;
+        let offset = (row * image.width as usize + column) * 4;
+        source[offset..offset + 4]
+            .try_into()
+            .expect("RGBA image sample")
+    };
+    let mut output = Vec::with_capacity(count as usize * 4);
+    for row in 0..rows {
+        let y = top * height + (f64::from(row) + 0.5) * region_height / f64::from(rows);
+        for column in 0..columns {
+            let x = left * width + (f64::from(column) + 0.5) * region_width / f64::from(columns);
+            let pixel = if (0.0..width).contains(&x) && (0.0..height).contains(&y) {
+                bilinear_sample(x - 0.5, y - 0.5, &sample)
+            } else {
+                [0; 4]
+            };
+            output.extend_from_slice(&pixel);
+        }
+    }
+    encode_image(columns, rows, output)
 }
 
 pub(crate) fn normalize_publication_artwork(
@@ -242,5 +322,43 @@ impl Document {
         layer.raster = Some(replacement);
         self.prune_raster_asset(&previous);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod native_crop_tests {
+    use super::*;
+
+    #[test]
+    fn padded_native_crop_keeps_paint_and_exact_transparent_margins() {
+        let pixels = [255, 0, 0, 255, 0, 0, 255, 255].repeat(2);
+        let image = encode_image(2, 2, pixels).unwrap();
+        let viewport = NativeImageViewport {
+            source: [8, 8],
+            rect: [-0.5, 0.0, 1.0, 1.5],
+        };
+        let fitted = fit_native_publication_artwork(&image, viewport, &mut 0).unwrap();
+        let (width, height, pixels) = decode_rgba(&fitted.png, true).unwrap();
+        assert_eq!((width, height), (3, 3));
+        assert_eq!(&pixels[..12], &[0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 255]);
+        assert_eq!(&pixels[24..], &[0; 12]);
+        assert!(
+            fit_native_publication_artwork(
+                &image,
+                NativeImageViewport {
+                    source: [4, 8],
+                    ..viewport
+                },
+                &mut 0
+            )
+            .unwrap_err()
+            .contains("aspect ratio")
+        );
+        let mut exhausted = super::super::MAX_RASTER_EDIT_PIXELS;
+        assert!(
+            fit_native_publication_artwork(&image, viewport, &mut exhausted,)
+                .unwrap_err()
+                .contains("pixel limit")
+        );
     }
 }

@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dd172870c6fd75d3c93b57f3a8c42e9b9177d1443858a5b50ff8f6abedc27b5c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e24ea1470765f9ec63c8c11be7b0e21fff31fbef1b8ece44419f8b6c01b4c5b8 -->
 
 # Liris
 
@@ -7745,3 +7745,16 @@ liris draw proof-artboard drawing.json next detail.png --from id:main --if-revis
 ```
 
 Board numbers start at one. Use an exact name or ID, or prefix a selector with `name:`, `id:` or `number:`. Relative commands require a starting board, and previous or next stops at the ends. Navigation reads the saved revision and fits locally without saving a camera. The transparent PNG proof fits within 1536 pixels per edge and protects existing destinations. Use `-` for PNG bytes on stdout.
+
+### Preserve a native InDesign raster crop
+
+When native story recovery verifies a simple raster viewport, **Imported artwork** keeps the image's saved scale and offset. Supply a PNG or JPEG with the same source aspect ratio. The page proof shows transparent padding where the frame extends beyond the image.
+
+```text
+liris canvas inspect-indd-stories brochure.indd
+liris canvas import-indd-stories book.json brochure.indd --allow-loss true
+liris canvas preview-publication-relink book.json imported-graphic-1 replacement.png review.png --if-revision 0
+liris canvas relink-publication-artwork book.json imported-graphic-1 replacement.png --if-revision 0
+```
+
+For an approved cached JPEG, choose the original native publication in **Restore cached artwork**. Cached JPEGs can be reduced. For a supplied replacement, the crop comes from the saved project. Cache review checks it against the original native file, revision and placement before saving. Complex native image clips are refused. Older recovered projects and frames without verified viewports keep the labeled centered-cover behavior. Native artwork and linked files are never opened implicitly.

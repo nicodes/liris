@@ -9,7 +9,7 @@ const PublicationNativeBatch = (() => {
     <dialog id="publication-native-batch-dialog" aria-labelledby="publication-native-batch-title">
       <header class="line between"><h2 id="publication-native-batch-title">Restore cached artwork</h2>
         <button type="button" id="publication-native-batch-close">Close</button></header>
-      <p>Choose the original INDD or INDT file and up to eight placements. Reduced cached JPEGs use centered cover.</p>
+      <p>Choose the original INDD or INDT file and up to eight placements. Verified native crops keep scale and transparent padding. Other supported placements use centered cover.</p>
       <label>Original native publication<input id="publication-native-batch-source" type="file" accept=".indd,.indt"></label>
       <fieldset id="publication-native-batch-placements"><legend>Artwork placements</legend>
         <ul id="publication-native-batch-slots"></ul>
@@ -84,7 +84,7 @@ const PublicationNativeBatch = (() => {
     for (const node of field('slots').querySelectorAll('small')) {
       const info = result.placements[node.dataset.statusSlot]
       const cache = info?.cached_rendition
-      const format = cache ? `Verified ${cache.width} × ${cache.height} JPEG${cache.reduced_proxy?' · Reduced':''} · ${info.placement.page}` : info?.detail
+      const format = cache ? `Verified ${cache.width} × ${cache.height} JPEG${cache.reduced_proxy?' · Reduced':''} · ${info.placement.page} · ${info.fit==='verified-native-crop'?'Verified native crop':'Centered cover'}` : info?.detail
       node.textContent = format || ''
     }
     const diagnosed = Object.values(result.placements).filter(item=>item.status !== 'skipped' && item.status !== 'ready')

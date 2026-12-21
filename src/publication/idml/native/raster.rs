@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::{DOCUMENT, Index, NativeResult, Profile, assets, read_pages};
-use crate::raster::{depth::validate_cached_tiff, validate_cached_jpeg};
+use crate::raster::{NativeImageGeometry, depth::validate_cached_tiff, validate_cached_jpeg};
 
 const IMAGE: u32 = 0x1702;
 const RENDITION: u32 = 0x1708;
@@ -15,6 +15,9 @@ const MAX_SIDE: u32 = 2048;
 const MAX_PIXELS: u64 = 2_000_000;
 const UNSUPPORTED: &str =
     "No supported cached JPEG or TIFF rendition for this verified page graphic.";
+
+pub(in crate::publication) const SOURCE_CLIPPING_REFUSAL: &str =
+    "The original native image has an unsupported clipping path. Its frame stays unresolved.";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct NativeCachedRasterInfo {
@@ -85,23 +88,35 @@ pub(in crate::publication) fn verify_cached_artwork(
     bytes: &[u8],
     slot_index: usize,
     expected: &crate::publication::idml::NativeAssetPlacement,
+    viewport: Option<NativeImageGeometry>,
 ) -> Result<NativeCachedRaster, String> {
-    extract(bytes, expected.graphic_uid, Some((slot_index, expected))).map_err(str::to_owned)
+    extract(
+        bytes,
+        expected.graphic_uid,
+        Some((slot_index, expected, viewport)),
+    )
+    .map_err(str::to_owned)
 }
 
 pub(in crate::publication) fn verify_cached_artworks<'a>(
     bytes: &[u8],
-    bindings: impl IntoIterator<Item = (usize, &'a crate::publication::idml::NativeAssetPlacement)>,
+    bindings: impl IntoIterator<
+        Item = (
+            usize,
+            &'a crate::publication::idml::NativeAssetPlacement,
+            Option<NativeImageGeometry>,
+        ),
+    >,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Vec<Result<NativeCachedRaster, String>>, String> {
     let (index, links) = verified_links(bytes).map_err(str::to_owned)?;
     bindings
         .into_iter()
-        .map(|(slot, expected)| {
+        .map(|(slot, expected, viewport)| {
             if cancelled() {
                 return Err("Native artwork review was cancelled".into());
             }
-            Ok(verified_binding(&index, &links, slot, expected).map_err(str::to_owned))
+            Ok(verified_binding(&index, &links, slot, expected, viewport).map_err(str::to_owned))
         })
         .collect()
 }
@@ -123,6 +138,7 @@ fn verified_binding(
     links: &[crate::publication::idml::IdmlLinkedAsset],
     slot: usize,
     expected: &crate::publication::idml::NativeAssetPlacement,
+    viewport: Option<NativeImageGeometry>,
 ) -> NativeResult<NativeCachedRaster> {
     if links
         .get(slot)
@@ -141,17 +157,39 @@ fn verified_binding(
     {
         return Err("The native graphic record does not match this verified artwork slot");
     }
+    verify_native_image_geometry(viewport, assets::native_image_geometry(index, expected))?;
     read(index, expected.graphic_uid, true)
+}
+
+fn verify_native_image_geometry(
+    saved: Option<NativeImageGeometry>,
+    source: Option<NativeImageGeometry>,
+) -> NativeResult<()> {
+    if source == Some(NativeImageGeometry::UnsupportedClipping) {
+        return Err(SOURCE_CLIPPING_REFUSAL);
+    }
+    if saved.is_some() && saved != source {
+        return Err(
+            "The saved native crop does not match the original graphic. Recover the original stories again.",
+        );
+    }
+    // Older saved placements may have no viewport. Leave that geometry absent.
+    // The placement layer permits centered cover only for a JPEG in this case.
+    Ok(())
 }
 
 fn extract(
     bytes: &[u8],
     graphic_uid: u32,
-    binding: Option<(usize, &crate::publication::idml::NativeAssetPlacement)>,
+    binding: Option<(
+        usize,
+        &crate::publication::idml::NativeAssetPlacement,
+        Option<NativeImageGeometry>,
+    )>,
 ) -> NativeResult<NativeCachedRaster> {
     let (index, links) = verified_links(bytes)?;
-    if let Some((slot, expected)) = binding {
-        return verified_binding(&index, &links, slot, expected);
+    if let Some((slot, expected, viewport)) = binding {
+        return verified_binding(&index, &links, slot, expected, viewport);
     }
     if !links.iter().any(|link| {
         link.native_placement
@@ -217,7 +255,7 @@ fn field(profile: Profile, bytes: &[u8]) -> NativeResult<u32> {
     profile.u32(bytes, 0)
 }
 
-fn dimensions(profile: Profile, bytes: &[u8]) -> NativeResult<[u32; 2]> {
+pub(super) fn dimensions(profile: Profile, bytes: &[u8]) -> NativeResult<[u32; 2]> {
     let count = profile.u32(bytes, 0)?;
     if !(2..=64).contains(&count) {
         return Err(UNSUPPORTED);
@@ -247,4 +285,39 @@ fn dimensions(profile: Profile, bytes: &[u8]) -> NativeResult<[u32; 2]> {
         return Err(UNSUPPORTED);
     }
     Ok(dimensions)
+}
+
+#[cfg(test)]
+mod geometry_binding_tests {
+    use super::*;
+    use crate::raster::NativeImageViewport;
+
+    fn crop(rect: [f64; 4]) -> Option<NativeImageGeometry> {
+        Some(NativeImageGeometry::Verified {
+            viewport: NativeImageViewport {
+                source: [480, 320],
+                rect,
+            },
+        })
+    }
+
+    #[test]
+    fn source_geometry_checks_saved_crop_and_detects_omitted_clipping() {
+        let verified = crop([0.125, -0.25, 0.875, 1.25]);
+        let substituted = crop([0.25, 0.0, 0.75, 1.0]);
+        let clipping = Some(NativeImageGeometry::UnsupportedClipping);
+        assert!(verify_native_image_geometry(verified, verified).is_ok());
+        assert!(verify_native_image_geometry(substituted, verified).is_err());
+        assert!(verify_native_image_geometry(verified, None).is_err());
+        assert_eq!(
+            verify_native_image_geometry(None, clipping),
+            Err(SOURCE_CLIPPING_REFUSAL)
+        );
+        assert_eq!(
+            verify_native_image_geometry(verified, clipping),
+            Err(SOURCE_CLIPPING_REFUSAL)
+        );
+        assert!(verify_native_image_geometry(None, verified).is_ok());
+        assert!(verify_native_image_geometry(None, None).is_ok());
+    }
 }

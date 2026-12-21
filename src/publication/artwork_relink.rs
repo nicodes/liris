@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use crate::{
     Document, ImportedImageCrop, Shape,
     groups::{Hierarchy, Matrix},
+    raster::{
+        Image, NativeImageGeometry, fit_native_publication_artwork, fit_publication_artwork,
+        normalize_publication_artwork,
+    },
 };
 
 use super::{CSS_PX_PER_MM, Publication, idml::IdmlLinkedAsset};
@@ -51,6 +55,8 @@ struct Frame {
     image_quarter_turns: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_crop: Option<ImportedImageCrop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_image_geometry: Option<NativeImageGeometry>,
 }
 
 impl Frame {
@@ -62,6 +68,11 @@ impl Frame {
                 .all(|size| (0.25..=2400.0).contains(&size))
             || layout.page_index(&self.page).is_err()
             || self.image_crop.is_some_and(|crop| !crop.valid())
+            || self.native_image_geometry.is_some_and(|geometry| {
+                self.image_crop.is_some() || self.image_quarter_turns.is_some()
+                    || self.rotation_degrees.is_some()
+                    || matches!(geometry, NativeImageGeometry::Verified { viewport } if !viewport.valid())
+            })
             || self
                 .image_quarter_turns
                 .is_some_and(|turns| !(1..=3).contains(&turns))
@@ -91,11 +102,63 @@ impl Frame {
     }
 
     fn fit(&self) -> &'static str {
-        if self.image_crop.is_some() {
-            "verified-idml-crop"
-        } else {
-            "centered-cover"
+        match self.native_image_geometry {
+            Some(NativeImageGeometry::Verified { .. }) => "verified-native-crop",
+            Some(NativeImageGeometry::UnsupportedClipping) => "unsupported-native-clipping",
+            None if self.image_crop.is_some() => "verified-idml-crop",
+            None => "centered-cover",
         }
+    }
+
+    fn saved_fit_provenance(&self) -> Option<&'static str> {
+        matches!(
+            self.native_image_geometry,
+            Some(NativeImageGeometry::Verified { .. })
+        )
+        .then_some("saved-native-viewport")
+    }
+
+    fn check_supported_image(&self) -> Result<(), String> {
+        if self.native_image_geometry == Some(NativeImageGeometry::UnsupportedClipping) {
+            return Err(
+                "This native image has an unsupported clipping path. Its frame stays unresolved."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn fit_image(&self, image: &Image, pixels: &mut u64) -> Result<Image, String> {
+        self.check_supported_image()?;
+        if let Some(NativeImageGeometry::Verified { viewport }) = self.native_image_geometry {
+            fit_native_publication_artwork(image, viewport, pixels)
+        } else {
+            fit_publication_artwork(
+                image,
+                (self.width_mm * CSS_PX_PER_MM) / (self.height_mm * CSS_PX_PER_MM),
+                self.image_quarter_turns.unwrap_or(0),
+                self.image_crop,
+            )
+        }
+    }
+
+    fn verify_cache_image(
+        &self,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
+        let Some(NativeImageGeometry::Verified { viewport }) = self.native_image_geometry else {
+            return Ok(bytes);
+        };
+        if !viewport.matches_aspect(width, height) {
+            return Err("Cached JPEG does not match the verified native image aspect ratio".into());
+        }
+        let png = crate::raster::normalize_cached_jpeg_placement(&bytes, (width, height))?;
+        if png.len() > PUBLICATION_ARTWORK_SOURCE_MAX_BYTES {
+            return Err("Normalized native cache exceeds the 8 MiB placement limit".into());
+        }
+        Ok(png)
     }
 
     fn raster_transform(&self, x: f64, y: f64) -> Option<Matrix> {
@@ -177,6 +240,7 @@ impl ArtworkSlot {
                                 rotation_degrees,
                                 image_quarter_turns,
                                 image_crop,
+                                native_image_geometry: asset.native_image_geometry,
                             })
                         },
                     )
@@ -255,6 +319,9 @@ impl ArtworkSlot {
             map.remove("native_cache");
             if let Some(frame) = &self.placement {
                 map.insert("fit".into(), json!(frame.fit()));
+                if let Some(provenance) = frame.saved_fit_provenance() {
+                    map.insert("fit_provenance".into(), json!(provenance));
+                }
             }
             if let Some(binding) = &self.native_cache {
                 map.insert("cached_artwork_format".into(), json!(binding.media_type));
@@ -262,6 +329,12 @@ impl ArtworkSlot {
         }
         value["status"] = json!(if self.layer.is_some() {
             "resolved"
+        } else if self
+            .placement
+            .as_ref()
+            .is_some_and(|frame| frame.check_supported_image().is_err())
+        {
+            "unsupported"
         } else if self.placement.is_some() {
             "missing"
         } else {
@@ -415,25 +488,23 @@ impl Document {
                 "Replacement artwork must contain 1 byte to 8 MiB of PNG or JPEG data".into(),
             );
         }
-        self.install_publication_artwork(id, |aspect, turns, crop| {
-            crate::raster::prepare_publication_artwork(bytes, aspect, turns, crop, pixels)
+        self.install_publication_artwork(id, |frame| {
+            let image = normalize_publication_artwork(bytes, pixels)?;
+            frame.fit_image(&image, pixels)
         })
     }
 
     fn install_publication_artwork(
         &mut self,
         id: &str,
-        replacement: impl FnOnce(
-            f64,
-            u8,
-            Option<ImportedImageCrop>,
-        ) -> Result<crate::raster::Image, String>,
+        replacement: impl FnOnce(&Frame) -> Result<Image, String>,
     ) -> Result<(), String> {
         let slot = self.imported_artwork_slot(id)?;
         let frame = slot
             .placement
             .as_ref()
             .ok_or("This artwork has no verified rectangular frame")?;
+        frame.check_supported_image()?;
         let boards = self.artboards();
         let board = boards
             .iter()
@@ -462,11 +533,7 @@ impl Document {
             }
         }
         let transform = frame.raster_transform(x, y);
-        let raster = replacement(
-            w / h,
-            frame.image_quarter_turns.unwrap_or(0),
-            frame.image_crop,
-        )?;
+        let raster = replacement(frame)?;
         let layer = if let Some(layer) = existing {
             self.replace_publication_raster(&layer, raster)?;
             layer

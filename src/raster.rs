@@ -89,11 +89,13 @@ mod publication;
 mod resample;
 pub use publication::ImportedImageCrop;
 pub(crate) use publication::{
-    fit_publication_artwork, normalize_publication_artwork, prepare_publication_artwork,
+    NativeImageGeometry, NativeImageViewport, fit_native_publication_artwork,
+    fit_publication_artwork, normalize_publication_artwork,
 };
 mod sequence;
 pub(crate) use adjust::Adjustment;
 pub use jpeg::JPEG_IMPORT_MAX_BYTES;
+pub(crate) use jpeg::normalize_cached_jpeg_placement;
 pub(crate) use jpeg::validate_cached_jpeg;
 pub(crate) use sequence::{DurationPolicy, Retime, Sequence, SequencePlacement};
 pub use sequence::{

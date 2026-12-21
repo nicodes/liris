@@ -1,8 +1,8 @@
 //! Revision-locked batch recovery of verified native JPEGs.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{digest, matches_frame, record_index};
-use crate::publication::idml::{IDML_MAX_BYTES, verify_cached_artworks};
+use super::{digest, matches_frame, record_index, verified_fit_provenance};
+use crate::publication::idml::{IDML_MAX_BYTES, SOURCE_CLIPPING_REFUSAL, verify_cached_artworks};
 use crate::{EditBatch, ProjectEdit, ProjectError, ProjectFile};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -86,6 +86,12 @@ impl ProjectFile {
                         "unsupported",
                         "Only verified cached JPEG placement is supported. Use a reviewed PNG or JPEG replacement for TIFF",
                     )
+                } else if let Some(error) = slot
+                    .placement
+                    .as_ref()
+                    .and_then(|frame| frame.check_supported_image().err())
+                {
+                    status("unsupported", &error)
                 } else if let Some((index, frame)) = record_index(id)
                     .zip(slot.placement.as_ref())
                     .filter(|(_, frame)| matches_frame(layout, frame, &binding.record))
@@ -121,12 +127,13 @@ impl ProjectFile {
         let mut pages = BTreeSet::new();
         let mut bytes = 0;
         let mut pixels = 0;
+        let mut placement_bytes = 0;
         if !verified.is_empty() {
             let rasters = verify_cached_artworks(
                 source,
-                verified
-                    .iter()
-                    .map(|(_, index, _, record)| (*index, *record)),
+                verified.iter().map(|(_, index, frame, record)| {
+                    (*index, *record, frame.native_image_geometry)
+                }),
                 &mut cancelled,
             );
             match rasters {
@@ -141,10 +148,32 @@ impl ProjectFile {
                                     rows.insert(id,status("over_budget","Combined JPEGs exceed 8 MiB or eight million decoded pixels"));
                                     continue;
                                 }
-                                rows.insert(id,json!({"status":"ready","placement":frame,"cached_rendition":info,"fit":"centered-cover"}));
+                                let reviewed = match frame.verify_cache_image(
+                                    info.width,
+                                    info.height,
+                                    raster.into_bytes(),
+                                ) {
+                                    Ok(bytes) => bytes,
+                                    Err(error) => {
+                                        rows.insert(id, status("unsupported", &error));
+                                        continue;
+                                    }
+                                };
+                                placement_bytes += reviewed.len();
+                                if placement_bytes > MAX_JPEG_BYTES {
+                                    rows.insert(
+                                        id,
+                                        status(
+                                            "over_budget",
+                                            "Normalized artwork placement bytes exceed 8 MiB",
+                                        ),
+                                    );
+                                    continue;
+                                }
+                                rows.insert(id,json!({"status":"ready","placement":frame,"cached_rendition":info,"fit":frame.fit(),"fit_provenance":verified_fit_provenance(frame)}));
                                 pages.insert(frame.page.as_str());
                                 changes.push(json!({"op":"relink_publication_artwork","id":id,
-                                "image_data":STANDARD.encode(raster.into_bytes())}));
+                                "image_data":STANDARD.encode(reviewed)}));
                             }
                             Ok(_) => {
                                 rows.insert(
@@ -156,7 +185,12 @@ impl ProjectFile {
                                 );
                             }
                             Err(error) => {
-                                rows.insert(id, status("unverifiable", &error));
+                                let kind = if error == SOURCE_CLIPPING_REFUSAL {
+                                    "unsupported"
+                                } else {
+                                    "unverifiable"
+                                };
+                                rows.insert(id, status(kind, &error));
                             }
                         }
                     }
@@ -174,7 +208,7 @@ impl ProjectFile {
         let ready = changes.len() == selected.len();
         let mut report = json!({
             "revision":revision,"selected":selected,"ready":ready,"placements":rows,"pages":pages,
-            "warning":"Cached JPEGs may be reduced. Centered cover can crop pixels. The original image crop, transform and effects are unavailable."
+            "warning":"Cached JPEGs may be reduced. Verified native crops retain scale, offset and transparent padding. Placements without a verified viewport use centered cover. Native effects are omitted."
         });
         if !ready {
             if plan.is_some() {
@@ -194,7 +228,7 @@ impl ProjectFile {
             .canonicalize()
             .map_err(|_| ProjectError::InvalidPath("Artwork review project path is unavailable"))?;
         let mut review = Sha256::new();
-        review.update(b"liris-native-artwork-batch-v1\0");
+        review.update(b"liris-native-artwork-batch-v2\0");
         review.update(path.as_os_str().as_encoded_bytes());
         review.update([0]);
         review.update(revision.to_le_bytes());
@@ -202,6 +236,11 @@ impl ProjectFile {
         for id in selected {
             review.update([0]);
             review.update(id.as_bytes());
+            review.update([0]);
+            review.update(
+                serde_json::to_vec(&rows[id]["placement"]["native_image_geometry"])
+                    .expect("valid native crop"),
+            );
         }
         let token = format!("{:x}", review.finalize());
         report["plan"] = json!(token);
