@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6ab385fc7abf9e694532f93c71501486f8fdc5d659033e4e97e215fe29f543ae -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f4f2404e876601c300c768eea19f67806381a4aef6e6559cece7f9ee8a087c8a -->
 
 # Liris
 
@@ -4987,6 +4987,21 @@ liris video lanes review.json --if-revision 9
 The CLI returns `video` and `audio` arrays from the same saved revision. Use the item IDs for edits. By default, lane numbers are calculated from overlaps and can change when clips move. Higher video lanes appear above lower ones. Untimed artwork stays in the Layers panel. The CLI includes audio beyond the video duration. Studio shows only the visible time range.
 
 For example, a clip with `start` 3 and `end` 5 covers frames 3 and 4. The same exclusive-end convention applies to `source_in` and `source_out` for sequences, and to `sample_start` and `sample_end` for audio. The sound's `offset` counts sample frames from the start of its source. For linked sound, `linked_layer` identifies the picture. Independent clips round outward to the frames they touch. Use sample positions for precise audio edits.
+
+### Trace source frames and repeated footage
+
+In **Video → Timeline lanes → Source frames**, choose a clip and a zero-based timeline frame, then select **Match frame**. The dialog shows the original sampled frame before effects and compositing. Use **Find timeline uses** with an original source frame number to see every active occurrence, including repeated samples within a slow clip. Choose a range to move the playhead without saving an edit.
+
+Choose **List reused frames** to find ranges drawn from the same source frame in two or more clips. **Show reused ranges in timeline lanes** marks those ranges without changing the project. Saved hidden clips are included.
+
+```text
+liris video match-source-frame edit.json take 14 --if-revision 8
+liris video reverse-match-source-frame edit.json take 12 --if-revision 8
+liris video list-duplicate-frames edit.json --if-revision 8
+liris video render-source-frame edit.json take 14 --if-revision 8 > original.png
+```
+
+CLI ranges use an inclusive start and exclusive end. The source key uses the entire ordered manifest of original image assets, so one shared image alone cannot match unrelated footage. Identical complete manifests share a key. Ordinary trimmed, retimed and reversed image sequences and supported imported movies are included. Static or generated images, grouped and nested footage, and multicamera programs do not have an editable source mapping here. Each timeline scan allows up to 256 clips, 128,000 active frames and 4,096 ranges.
 
 ### Move to a cut or a clip boundary
 

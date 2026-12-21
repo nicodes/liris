@@ -1438,6 +1438,27 @@ function mount() {
   setupVideoSpeed()
   setupMoviePlacement()
   setupVideoLanes()
+  VideoSourceFrames.mount({
+    available:()=>mode==='video' && Boolean(doc?.timeline), prefix:()=>projectPrefix, revision:()=>doc?.revision,
+    reload:reloadState, request, selected:()=>videoLayer()?.id, frame:()=>videoFrame, total:()=>doc.timeline.frames,
+    clips:()=>[...layers.values()].filter(layer=>layer.raster?.sequence && layer.span)
+      .map(layer=>({id:layer.id,label:`${videoLaneClipName('video',layer.id)} [${layer.id}]`,...layer.span})),
+    label:id=>videoLaneClipName('video',id),
+    seek:(id,frame)=>{
+      if (mode!=='video') return
+      videoNavigationClip='video:'+id
+      seekVideo(frame)
+      syncVideoLaneSelection()
+      $('#video-lanes-rows').querySelector(`[data-video-lane-kind="video"][data-video-lane-id="${CSS.escape(id)}"]`)?.focus({preventScroll:true})
+    },
+    redraw:()=>{
+      const projection=videoLanes.projection
+      if (projection?.revision!==doc?.revision || mode!=='video') return
+      renderVideoLanes(projection)
+      syncVideoLaneSelection()
+      syncVideoLanePlayhead()
+    },
+  })
   setupVideoCaptions()
   MulticamStudio.bind()
   MotionStudio.bind()
@@ -11172,6 +11193,7 @@ function videoTransport() {
     ${videoSequenceDialog()}
     ${moviePlacementDialog()}
     ${videoCutDialog()}
+    ${VideoSourceFrames.markup()}
     ${VideoThroughEdits.markup()}
     ${videoSpeedDialog()}
     <div id="video-span-row" hidden>
@@ -12525,6 +12547,7 @@ function videoLanesPanel() {
     <div class="video-lane-utilities">
       <button type="button" id="video-tracks-open" aria-haspopup="dialog">Tracks</button>
       <button type="button" id="video-gaps-open" aria-haspopup="dialog">Gaps…</button>
+      <button type="button" id="video-source-frames-open" aria-haspopup="dialog">Source frames</button>
       <button type="button" id="video-clip-labels-open" aria-haspopup="dialog">Clip labels…</button>
       <label class="video-lanes-zoom-control" for="video-lanes-zoom">Zoom<select id="video-lanes-zoom">
         <option value="1">Fit</option><option value="4">4×</option><option value="16">16×</option>
@@ -12632,7 +12655,8 @@ function renderVideoLanes(projection) {
             const source = Number.isInteger(item.source_in) && Number.isInteger(item.source_out)
               ? `Source ${videoSpanLabel({start:item.source_in, end:item.source_out}).toLowerCase()}` : ''
             const label = labels.get(item.label)
-            const description = [name, caption, range, source, linked, label && `Label: ${label.name}`, trackLocked?'Track locked':locked?'Clip locked':'',
+            const reused=kind==='video' ? VideoSourceFrames.ranges(projectPrefix,projection.revision,id) : []
+            const description = [name, caption, range, source, reused.length && 'Reused source frames', linked, label && `Label: ${label.name}`, trackLocked?'Track locked':locked?'Clip locked':'',
               muted ? 'Muted' : '', visible === false ? 'Hidden' : ''].filter(Boolean).join(' · ')
             videoLanes.items.set(`${kind}:${id}`, item)
             const canEdit = kind === 'video' && !locked && !trackLocked && !itemLocked(linkedAudioForLayer(id))
@@ -12643,6 +12667,8 @@ function renderVideoLanes(projection) {
               style="--clip-start:${videoLanePosition(start, frames)}%;--clip-width:${videoLanePosition(end - start, frames)}%${label?`;--editorial-label:${label.color}`:''}">
               ${canEdit ? '<span data-video-span-grip="start" aria-hidden="true"></span>' : ''}
               <span class="video-lane-clip-name">${escape(name)}</span>
+              ${reused.map(([first,last])=>`<span class="video-source-reuse" aria-hidden="true"
+                style="left:${videoLanePosition(first-start,end-start)}%;width:${videoLanePosition(last-first,end-start)}%"></span>`).join('')}
               ${canEdit ? '<span data-video-span-grip="end" aria-hidden="true"></span>' : ''}
             </button>`
           }).join('')}

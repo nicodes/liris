@@ -27,6 +27,7 @@ pub(crate) mod recording_preview;
 pub(crate) mod recording_slate;
 pub(crate) mod recordings;
 pub(crate) mod sequence;
+pub(crate) mod source_frames;
 pub(crate) mod speech;
 pub(crate) mod sprite_sheet;
 pub(crate) mod symbols;
@@ -256,6 +257,10 @@ pub(super) const VERBS: &[&str] = &[
     "move-span",
     "retime-clip",
     "split-layer",
+    "match-source-frame",
+    "reverse-match-source-frame",
+    "list-duplicate-frames",
+    "render-source-frame",
     "find-through-edits",
     "preview-join-through-edit",
     "join-through-edit",

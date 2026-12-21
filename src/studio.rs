@@ -418,6 +418,7 @@ pub(super) fn help() -> Value {
         "timeline_export":"GET [PROJECT_PREFIX]/export.png?frame=N[&revision=N][&burn_captions=TRACK]",
         "freeze_panes":{"read":"GET [PROJECT_PREFIX]/state (docs.sheets[].freeze_panes)","edit":"POST [PROJECT_PREFIX]/apply with revision","example":{"op":"set_freeze_panes","sheet":"sheet-1","anchor":"B2"}},
         "video_through_edits":{"read":"GET [PROJECT_PREFIX]/through-edits?revision=N","preview":"POST [PROJECT_PREFIX]/preview-edit","edit":"POST [PROJECT_PREFIX]/apply","example":{"op":"join_through_edit","left":"take","right":"take-tail"}},
+        "video_source_frames":{"match":"GET [PROJECT_PREFIX]/video-source-frame?revision=N&clip=ID&frame=N","image":"GET [PROJECT_PREFIX]/video-source-frame.png?revision=N&clip=ID&frame=N","reverse_match":"GET [PROJECT_PREFIX]/video-source-uses?revision=N&clip=ID&frame=SOURCE_FRAME","duplicates":"GET [PROJECT_PREFIX]/video-duplicate-frames?revision=N"},
         "video_clip_labels":{"read":"GET [PROJECT_PREFIX]/video-clip-labels?revision=N[&label=rose][&kind=video]","edit":"POST [PROJECT_PREFIX]/apply","example":{"op":"set_clip_label","clips":["video:cutaway"],"label":"rose"}},
         "draw_detach_symbol":"GET [PROJECT_PREFIX]/draw-detach-symbol?revision=N&id=ID with optional png=true",
         "draw_selection_sets":"GET [PROJECT_PREFIX]/draw-selection-sets?revision=N with optional name",
@@ -1759,6 +1760,10 @@ impl Studio {
                 | "mix-strip-preset"
                 | "monitor-filter-plan"
                 | "video-lanes"
+                | "video-source-frame"
+                | "video-source-frame.png"
+                | "video-source-uses"
+                | "video-duplicate-frames"
                 | "through-edits"
                 | "video-gaps"
                 | "video-clip-labels"
@@ -2757,6 +2762,54 @@ impl Studio {
                     .map_err(render_error)?;
                 report["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, report))
+            }
+            "video-source-frame"
+            | "video-source-frame.png"
+            | "video-source-uses"
+            | "video-duplicate-frames" => {
+                let (revision, mut fields) = revision_query_fields(query, "Video source frames")?;
+                let point = if endpoint == "video-duplicate-frames" {
+                    None
+                } else {
+                    let clip = fields
+                        .remove("clip")
+                        .ok_or_else(|| ApiError::invalid("Expected clip ID"))?;
+                    let frame = fields
+                        .remove("frame")
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .ok_or_else(|| ApiError::invalid("Expected a nonnegative frame number"))?;
+                    Some((clip, frame))
+                };
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid(
+                        "Unexpected video source frame query options",
+                    ));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let document = &snapshot.document;
+                if let ("video-source-frame.png", Some((id, frame))) = (endpoint, point.as_ref()) {
+                    let png = document
+                        .source_frame_png(id, *frame)
+                        .map_err(render_error)?;
+                    return Ok(response(StatusCode::OK, PNG, Bytes::copy_from_slice(png)));
+                }
+                let mut data = match point {
+                    Some((id, frame)) if endpoint == "video-source-uses" => {
+                        document.reverse_match_source_frame(&id, frame as usize)
+                    }
+                    Some((id, frame)) => document.match_source_frame(&id, frame),
+                    None => document.duplicate_source_frames(),
+                }
+                .map_err(render_error)?;
+                data["revision"] = json!(revision);
+                Ok(json_reply(StatusCode::OK, data))
             }
             "video-gaps" => {
                 let (revision, mut fields) = revision_query_fields(query, "Video gaps")?;
@@ -8553,6 +8606,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/video-through-edits.js" => (
             include_bytes!("../studio/video-through-edits.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/video-source-frames.js" => (
+            include_bytes!("../studio/video-source-frames.js"),
             "text/javascript; charset=utf-8",
         ),
         "/video-captions.js" => (

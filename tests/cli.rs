@@ -46956,3 +46956,173 @@ fn video_through_join_retains_linked_samples_and_animated_picture() {
     assert_eq!(read["candidates"][0]["right"], "tail");
     assert_eq!(frames(), original);
 }
+
+#[test]
+fn video_source_frames_use_saved_ordinals_with_trim_reverse_and_distinct_manifests() {
+    let workspace = Workspace::new();
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let reject = |args: &[&str]| workspace.workspace_fails("video", args);
+    let revision = || video(&["inspect", PROJECT])["revision"].to_string();
+    let markers = || {
+        video(&[
+            "list-duplicate-frames",
+            PROJECT,
+            "--if-revision",
+            &revision(),
+        ])["markers"]
+            .clone()
+    };
+    for id in ["source", "other"] {
+        let folder = workspace.0.join(id);
+        fs::create_dir(&folder).unwrap();
+        for index in 0..6 {
+            let green = if id == "other" && index > 0 { 207 } else { 97 };
+            fs::write(
+                folder.join(format!("frame-{index}.png")),
+                support::photo_png([index * 31, green, 54, 255]),
+            )
+            .unwrap();
+        }
+    }
+    video(&["new", PROJECT, "--width", "2", "--height", "2"]);
+    video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "32"]);
+    for (clip, directory, start) in [
+        ("take", "source", "0"),
+        ("reuse", "source", "8"),
+        ("other", "other", "20"),
+    ] {
+        video(&["place-sequence", PROJECT, clip, directory, "--start", start]);
+    }
+    video(&["set-span", PROJECT, "reuse", "--start", "10", "--end", "14"]);
+    let initial = revision();
+    let before = fs::read(workspace.0.join(PROJECT)).unwrap();
+    let matching = video(&[
+        "match-source-frame",
+        PROJECT,
+        "reuse",
+        "11",
+        "--if-revision",
+        &initial,
+    ]);
+    assert_eq!(matching["source"]["frame"], 3);
+    assert_eq!(matching["source"]["frames"], 6);
+    let reverse = video(&[
+        "reverse-match-source-frame",
+        PROJECT,
+        "reuse",
+        "4",
+        "--if-revision",
+        &initial,
+    ]);
+    assert_eq!(
+        reverse["uses"],
+        json!([
+            {"clip":"take","ranges":[[4,5]],"visible":true},
+            {"clip":"reuse","ranges":[[12,13]],"visible":true}
+        ])
+    );
+    let found = markers();
+    assert_eq!(
+        found,
+        json!([
+            {"clip":"take","ranges":[[2,6]],"visible":true},
+            {"clip":"reuse","ranges":[[10,14]],"visible":true}
+        ])
+    );
+    reject(&[
+        "match-source-frame",
+        PROJECT,
+        "reuse",
+        "9",
+        "--if-revision",
+        &initial,
+    ]);
+    reject(&[
+        "reverse-match-source-frame",
+        PROJECT,
+        "reuse",
+        "6",
+        "--if-revision",
+        &initial,
+    ]);
+    reject(&["list-duplicate-frames", PROJECT]);
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
+
+    video(&[
+        "retime-clip",
+        PROJECT,
+        "reuse",
+        "--rate",
+        "50",
+        "--reverse",
+        "true",
+        "--if-revision",
+        &initial,
+    ]);
+    let changed = revision();
+    reject(&[
+        "match-source-frame",
+        PROJECT,
+        "reuse",
+        "11",
+        "--if-revision",
+        &initial,
+    ]);
+    let mapped = video(&[
+        "match-source-frame",
+        PROJECT,
+        "reuse",
+        "12",
+        "--if-revision",
+        &changed,
+    ]);
+    assert_eq!(mapped["source"]["frame"], 4);
+    assert_eq!(mapped["source"]["manifest"], matching["source"]["manifest"]);
+    let reverse = video(&[
+        "reverse-match-source-frame",
+        PROJECT,
+        "reuse",
+        "4",
+        "--if-revision",
+        &changed,
+    ]);
+    assert_eq!(reverse["uses"][1]["ranges"], json!([[12, 14]]));
+    let png = workspace
+        .workspace_command(
+            "video",
+            &[
+                "render-source-frame",
+                PROJECT,
+                "reuse",
+                "12",
+                "--if-revision",
+                &changed,
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(
+        png.status.success(),
+        "{}",
+        String::from_utf8_lossy(&png.stderr)
+    );
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png.stdout))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
+    decoder.next_frame(&mut pixels).unwrap();
+    assert_eq!(&pixels[..4], &[124, 97, 54, 255]);
+    assert_eq!(markers()[1]["ranges"], json!([[10, 18]]));
+    video(&[
+        "retime-clip",
+        PROJECT,
+        "reuse",
+        "--rate",
+        "150",
+        "--if-revision",
+        &changed,
+    ]);
+    let read = markers();
+    assert_eq!(read[0]["ranges"], json!([[2, 4], [5, 6]]));
+    assert_eq!(read[1]["ranges"], json!([[10, 13]]));
+}

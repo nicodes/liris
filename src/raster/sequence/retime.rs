@@ -80,14 +80,22 @@ impl Retime {
         self.duration == DurationPolicy::WholeFrames && self.source_out - self.source_in < self.rate
     }
 
-    fn frame_at(&self, frame: u32) -> &String {
+    pub(super) fn source_ordinal(&self, frame: u32) -> usize {
         let traveled = frame * self.rate;
         let position = if self.reverse {
             self.source_out - 1 - traveled
         } else {
             self.source_in + traveled
         };
-        &self.source[(position / UNITS) as usize]
+        (position / UNITS) as usize
+    }
+
+    pub(super) fn original_frames(&self) -> &[String] {
+        &self.source
+    }
+
+    fn frame_at(&self, frame: u32) -> &String {
+        &self.source[self.source_ordinal(frame)]
     }
 
     pub(super) fn validate(&self, conformed: &[String]) -> Result<(), String> {

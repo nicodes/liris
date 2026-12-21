@@ -5993,3 +5993,14 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #video-gaps-status{overflow-wrap:anywhere}
 #video-gaps-dialog .video-gap-actions{display:flex;flex-wrap:wrap;gap:.4rem}
 #video-gaps-result{padding-left:1.5rem;overflow-wrap:anywhere}
+
+#source-frames-dialog { width:min(560px,calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; overflow-wrap:anywhere; }
+#source-frames-dialog :is(label,form) { display:grid; gap:.35rem; min-width:0; margin:.55rem 0; }
+#source-frames-dialog :is(input[type=number],select) { width:100%; min-width:0; padding:.4rem .5rem; border:1px solid var(--line,#3f424d); border-radius:5px; background:var(--input,#191b22); color:inherit; }
+#source-frames-dialog .source-frames-check { display:flex; align-items:start; }
+#source-frames-image { display:block; max-width:100%; max-height:33vh; margin:.6rem auto; object-fit:contain; }
+#source-frames-dialog [hidden] { display:none !important; }
+#source-frames-ranges { display:grid; gap:.35rem; padding-left:1.3rem; }
+#source-frames-ranges button { white-space:normal; text-align:left; }
+.video-source-reuse { position:absolute; height:4px; bottom:1px; background:repeating-linear-gradient(110deg,#ffe49a 0 4px,#694900 4px 7px); pointer-events:none; }
+#video-lanes-view[data-stale] .video-source-reuse { display:none; }

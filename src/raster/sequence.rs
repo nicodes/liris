@@ -108,6 +108,21 @@ impl Sequence {
         Ok(())
     }
 
+    pub(crate) fn original_frames(&self) -> &[String] {
+        self.retime
+            .as_ref()
+            .map_or(self.frames.as_slice(), Retime::original_frames)
+    }
+
+    pub(crate) fn source_ordinal_at(&self, frame: u32) -> Option<usize> {
+        let output = self.index_at(frame)?;
+        Some(
+            self.retime
+                .as_ref()
+                .map_or(output, |retime| retime.source_ordinal(output as u32)),
+        )
+    }
+
     pub(crate) fn index_at(&self, frame: u32) -> Option<usize> {
         let index = usize::try_from(i64::from(frame).checked_sub(self.start)?).ok()?;
         (index < self.frames.len()).then_some(index)
