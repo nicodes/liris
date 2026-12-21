@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f7e86a2fd0cfa8472bf82c0e7b547d29ec90ecd9a01f7aaee1b59648c9e48741 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1871ea3c153c84f6fd3a6f4af5af34c289f0244a687d5c2b8014902a77777bce -->
 
 # Liris
 
@@ -7251,6 +7251,17 @@ liris docs export-report field.json field.pdf --if-revision 7
 ```
 
 An anchor points to the first laid-out page of its paragraph. Entries group by normalized spelling, ignoring capitalization, and repeated printed labels appear once. Hiding the index keeps its marks. Remove a mark before deleting its anchor. Keep the editable project and use the searchable PDF for sharing. DOCX and ODT exchange with index marks or a configured index requires removing them first.
+
+### Restore a batch of verified cached pictures
+
+After recovering native stories, open **Canvas → Projects → Restore cached artwork**. Supply the original local INDD or INDT file and select up to eight artwork placements. Review each selected slot and render the combined proof for each affected page. Restore the verified selection in one edit. Undo restores the previous state of all selected placements.
+
+```text
+liris canvas preview-native-cached-batch book.json original.indt --use imported-graphic-1 --use imported-graphic-2 --if-revision 0 --proof-page page-1 --proof-output review.png
+liris canvas place-native-cached-batch book.json original.indt --use imported-graphic-1 --use imported-graphic-2 --if-revision 0 --plan "$plan"
+```
+
+Use the plan token returned by preview as the value of $plan. Apply rechecks the source, selection, verified frames and revision. Every selected slot must be ready. Cached JPEGs can be reduced and centered cover can crop them. Original cropping, image transforms and effects are unavailable. Linked files remain unopened.
 
 ### Exchange editable report indexes in DOCX
 

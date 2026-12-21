@@ -13,7 +13,7 @@ use super::{
 mod export;
 mod import;
 mod native;
-pub(super) use native::verify_cached_artwork;
+pub(super) use native::{verify_cached_artwork, verify_cached_artworks};
 
 pub use native::{
     NativeCachedRaster, NativeCachedRasterInfo, NativeInDesignProvenance,

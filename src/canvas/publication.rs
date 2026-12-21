@@ -263,6 +263,7 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
         .chain(super::booklet::VERBS.iter().copied())
         .chain(super::relink::BATCH_VERBS.iter().copied())
         .chain(super::relink::CACHED_VERBS.iter().copied())
+        .chain(super::relink::NATIVE_BATCH_VERBS.iter().copied())
         .chain(super::package::VERBS.iter().copied())
         .chain(super::numbering::VERBS.iter().copied())
 }
@@ -308,6 +309,9 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     }
     if let Some(package) = super::package::describe(verb) {
         return Some(package);
+    }
+    if let Some(batch) = super::relink::describe_native_batch(verb) {
+        return Some(batch);
     }
     if let Some(cached) = super::relink::describe_cached(verb) {
         return Some(cached);
@@ -423,6 +427,9 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
     }
     if super::package::VERBS.contains(&verb) {
         return super::package::run(project, verb, args);
+    }
+    if super::relink::NATIVE_BATCH_VERBS.contains(&verb) {
+        return super::relink::run_native_batch(project, verb, args);
     }
     if super::relink::CACHED_VERBS.contains(&verb) {
         return super::relink::run_cached(project, verb, args);

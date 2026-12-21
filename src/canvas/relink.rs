@@ -320,3 +320,98 @@ pub(super) fn run_cached(
     }
     Ok(Some(report))
 }
+
+pub(super) const NATIVE_BATCH_VERBS: &[&str] =
+    &["preview-native-cached-batch", "place-native-cached-batch"];
+
+pub(super) fn describe_native_batch(verb: &str) -> Option<Value> {
+    if !NATIVE_BATCH_VERBS.contains(&verb) {
+        return None;
+    }
+    let applying = verb == NATIVE_BATCH_VERBS[1];
+    let suffix = if applying {
+        "--plan TOKEN"
+    } else {
+        "[--proof-page PAGE --proof-output NEW.png]"
+    };
+    let mut options = vec![
+        crate::option("use", SLOT.1, true),
+        crate::option("if-revision", "nonnegative-integer", true),
+    ];
+    if applying {
+        options.push(crate::option("plan", "review-token", true));
+    } else {
+        options.extend([
+            crate::option("proof-page", "page-id", false),
+            crate::option("proof-output", "new-png-file", false),
+        ]);
+    }
+    Some(json!({
+        "verb":verb,
+        "syntax":format!("liris canvas {verb} PROJECT ORIGINAL_INDD_OR_INDT --use SLOT [--use SLOT …] --if-revision N {suffix}"),
+        "arguments":[crate::argument("project","project-file",true),crate::argument("source","original-indd-or-indt-file-or-stdin",true)],
+        "options":options, "requires_revision":true,
+        "behavior":"Review 1–8 explicitly selected artwork slots against the exact original native source. Read diagnostics for every selected or skipped slot. Every selected slot must be ready before you can apply. Reuse the same source, selection and revision with the returned token. Restore saved JPEG caches in one Undo step. Combined proofs show all selected placements on the chosen page. Cached JPEGs can be reduced and centered cover can crop. Original crop, image transform and effects are unavailable.",
+        "examples":[format!("liris canvas {verb} book.json original.indt --use imported-graphic-1 --use imported-graphic-2 --if-revision 0 {}",if applying {r#"--plan "$plan""#} else {"--proof-page page-1 --proof-output review.png"})],
+        "maximum_source_bytes":liris::IDML_MAX_BYTES,
+    }))
+}
+
+pub(super) fn run_native_batch(
+    project: &ProjectFile,
+    verb: &str,
+    args: &[String],
+) -> Result<Option<Value>> {
+    let [source, fields @ ..] = args else {
+        return Err("Supply the exact original native source".into());
+    };
+    let applying = verb == NATIVE_BATCH_VERBS[1];
+    let mut ids = Vec::new();
+    let (mut revision, mut plan, mut page, mut output) = (None, None, None, None);
+    for pair in fields.chunks(2) {
+        match pair {
+            [flag, value] if flag == "--use" => ids.push(value.clone()),
+            [flag, value] if flag == "--if-revision" && revision.is_none() => {
+                revision = Some(value.parse::<u64>().map_err(|_| "Invalid revision")?)
+            }
+            [flag, value] if flag == "--plan" && applying && plan.is_none() => {
+                plan = Some(value.as_str())
+            }
+            [flag, value] if flag == "--proof-page" && !applying && page.is_none() => {
+                page = Some(value.as_str())
+            }
+            [flag, value] if flag == "--proof-output" && !applying && output.is_none() => {
+                output = Some(Path::new(value))
+            }
+            _ => return Err("Unknown or repeated native cache batch option".into()),
+        }
+    }
+    let revision = revision.ok_or("Native cache batch requires --if-revision")?;
+    if page.is_some() != output.is_some() {
+        return Err("Supply both --proof-page and --proof-output for a combined proof".into());
+    }
+    if applying
+        && plan
+            .is_none_or(|token| token.len() != 64 || !token.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err("Supply the reviewed native cache batch --plan".into());
+    }
+    let snapshot = project.read().map_err(|e| e.to_string())?;
+    if snapshot.revision != revision {
+        return Err(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    let bytes = super::idml::read_source(source)?;
+    let (mut report, proof) = project
+        .publication_cached_artwork_batch(revision, &ids, &bytes, plan, page, || false)
+        .map_err(|e| e.to_string())?;
+    if let Some((path, png)) = output.zip(proof) {
+        let bytes = snapshot
+            .write_publication_relink_preview(path, &png)
+            .map_err(|e| e.to_string())?;
+        report["proof"] = json!({"page":page,"output":path,"bytes":bytes});
+    }
+    Ok(Some(report))
+}

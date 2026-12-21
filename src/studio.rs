@@ -1310,6 +1310,12 @@ pub(super) fn help() -> Value {
         "options":["from","through","rate","include_citations"],
         "cli_describe":"liris docs describe read-aloud-script"
     });
+    help["publication_native_cache_batch"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-native-cached-batch?revision=N&slots=ID,ID[&proof_page=PAGE]",
+        "apply":"POST [PROJECT_PREFIX]/place-native-cached-batch?revision=N&slots=ID,ID&plan=TOKEN",
+        "body":"application/octet-stream with exact original native source",
+        "cli_describe":"liris canvas describe preview-native-cached-batch"
+    });
     help["local_library"] = library_cli::help();
     help["audio_recording"] = audio_recording::help();
     help["scene_detection"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-scene-detection","apply":"POST [PROJECT_PREFIX]/apply-scene-detection","payload":{"preview":"{revision,options}","apply":"{revision,edit}"},"cli_describe":"liris video describe preview-scene-detection"});
@@ -5386,6 +5392,13 @@ enum Post {
     PublicationRelinkBatch(Option<String>, u64, bool),
     FontSession(Option<String>, bool),
     PublicationCachedArtwork(Option<String>, u64, String, Option<String>),
+    PublicationCachedArtworkBatch {
+        project: Option<String>,
+        revision: u64,
+        ids: Vec<String>,
+        plan: Option<String>,
+        proof_page: Option<String>,
+    },
     PublicationPackage(Option<String>, bool),
     ImportLayeredPhoto(LayeredFormat),
     ImportRaster(RasterInput),
@@ -6374,6 +6387,46 @@ impl Post {
                         id.map(str::to_owned),
                         operation == "export-publication-package",
                     ));
+                }
+                if matches!(
+                    operation,
+                    "preview-native-cached-batch" | "place-native-cached-batch"
+                ) {
+                    let (revision, mut fields) =
+                        revision_query_fields(query, "Native artwork batch")?;
+                    let ids = fields
+                        .remove("slots")
+                        .filter(|raw| !raw.is_empty() && raw.len() <= 1032)
+                        .ok_or_else(|| ApiError::invalid("Supply explicit artwork slot IDs"))?
+                        .split(',')
+                        .map(str::to_owned)
+                        .collect();
+                    let plan = fields.remove("plan");
+                    let proof_page = fields.remove("proof_page");
+                    let apply = operation == "place-native-cached-batch";
+                    let valid = if apply {
+                        proof_page.is_none()
+                            && plan.as_ref().is_some_and(|value| {
+                                value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+                            })
+                    } else {
+                        plan.is_none()
+                            && proof_page
+                                .as_deref()
+                                .is_none_or(liris::Artboard::is_valid_id)
+                    };
+                    if !valid || !fields.is_empty() {
+                        return Err(ApiError::invalid(
+                            "Review the slots before applying the same revision with its plan",
+                        ));
+                    }
+                    return Ok(Self::PublicationCachedArtworkBatch {
+                        project: id.map(str::to_owned),
+                        revision,
+                        ids,
+                        plan,
+                        proof_page,
+                    });
                 }
                 if matches!(
                     operation,
@@ -8794,6 +8847,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/publication-package.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/publication-native-batch.js" => (
+            include_bytes!("../studio/publication-native-batch.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/publication-artwork-batch.js" => (
             include_bytes!("../studio/publication-artwork-batch.js"),
             "text/javascript; charset=utf-8",
@@ -9563,7 +9620,7 @@ where
             liris::ARTWORK_BATCH_MAX_BYTES.div_ceil(3) * 4 + 32 * 1024,
             "Choose up to 12 local artwork files totaling 8 MiB",
         ),
-        Post::PublicationCachedArtwork(..) => (
+        Post::PublicationCachedArtwork(..) | Post::PublicationCachedArtworkBatch { .. } => (
             "application/octet-stream",
             liris::IDML_MAX_BYTES,
             "Choose the original local INDD or INDT file of at most 16 MiB",

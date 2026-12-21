@@ -89,35 +89,71 @@ pub(in crate::publication) fn verify_cached_artwork(
     extract(bytes, expected.graphic_uid, Some((slot_index, expected))).map_err(str::to_owned)
 }
 
-fn extract(
+pub(in crate::publication) fn verify_cached_artworks<'a>(
     bytes: &[u8],
-    graphic_uid: u32,
-    binding: Option<(usize, &crate::publication::idml::NativeAssetPlacement)>,
-) -> NativeResult<NativeCachedRaster> {
+    bindings: impl IntoIterator<Item = (usize, &'a crate::publication::idml::NativeAssetPlacement)>,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Vec<Result<NativeCachedRaster, String>>, String> {
+    let (index, links) = verified_links(bytes).map_err(str::to_owned)?;
+    bindings
+        .into_iter()
+        .map(|(slot, expected)| {
+            if cancelled() {
+                return Err("Native artwork review was cancelled".into());
+            }
+            Ok(verified_binding(&index, &links, slot, expected).map_err(str::to_owned))
+        })
+        .collect()
+}
+
+fn verified_links(
+    bytes: &[u8],
+) -> NativeResult<(Index<'_>, Vec<crate::publication::idml::IdmlLinkedAsset>)> {
     let (index, _) = Index::open(bytes)?;
     let document = index.object(1, DOCUMENT)?;
     let profile = index.profile;
     let spreads = profile.list(profile.component(&document, 0x501)?, 64)?;
     let pages = read_pages(&index, &spreads)?;
     let (links, _) = assets::scan(&index, &document, &pages)?;
-    if let Some((slot, expected)) = binding {
-        if links
-            .get(slot)
-            .and_then(|link| link.native_placement.as_ref())
-            != Some(expected)
-            || links
-                .iter()
-                .filter(|link| {
-                    link.native_placement.as_ref().is_some_and(|place| {
-                        place.graphic_uid == graphic_uid || place.frame_uid == expected.frame_uid
-                    })
+    Ok((index, links))
+}
+
+fn verified_binding(
+    index: &Index<'_>,
+    links: &[crate::publication::idml::IdmlLinkedAsset],
+    slot: usize,
+    expected: &crate::publication::idml::NativeAssetPlacement,
+) -> NativeResult<NativeCachedRaster> {
+    if links
+        .get(slot)
+        .and_then(|link| link.native_placement.as_ref())
+        != Some(expected)
+        || links
+            .iter()
+            .filter(|link| {
+                link.native_placement.as_ref().is_some_and(|place| {
+                    place.graphic_uid == expected.graphic_uid
+                        || place.frame_uid == expected.frame_uid
                 })
-                .count()
-                != 1
-        {
-            return Err("The native graphic record does not match this verified artwork slot");
-        }
-    } else if !links.iter().any(|link| {
+            })
+            .count()
+            != 1
+    {
+        return Err("The native graphic record does not match this verified artwork slot");
+    }
+    read(index, expected.graphic_uid, true)
+}
+
+fn extract(
+    bytes: &[u8],
+    graphic_uid: u32,
+    binding: Option<(usize, &crate::publication::idml::NativeAssetPlacement)>,
+) -> NativeResult<NativeCachedRaster> {
+    let (index, links) = verified_links(bytes)?;
+    if let Some((slot, expected)) = binding {
+        return verified_binding(&index, &links, slot, expected);
+    }
+    if !links.iter().any(|link| {
         link.native_placement
             .as_ref()
             .is_some_and(|place| place.graphic_uid == graphic_uid)

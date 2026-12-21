@@ -157,6 +157,7 @@ impl Studio {
             | Post::PublicationRelinkBatch(..)
             | Post::FontSession(..)
             | Post::PublicationCachedArtwork(..)
+            | Post::PublicationCachedArtworkBatch { .. }
             | Post::PublicationPackage(..)
             | Post::ImportSvg
             | Post::ImportSheet(..)
@@ -1407,6 +1408,35 @@ impl Studio {
                     }
                     report
                 };
+                Ok(json_reply(StatusCode::OK, report))
+            }
+            Post::PublicationCachedArtworkBatch {
+                project,
+                revision,
+                ids,
+                plan,
+                proof_page,
+            } => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let _slot = Arc::clone(&self.png_exports)
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        ApiError::unavailable("Studio is rendering another export. Try again.")
+                    })?;
+                let (mut report, png) = ProjectFile::new(path)
+                    .publication_cached_artwork_batch(
+                        revision,
+                        &ids,
+                        &body,
+                        plan.as_deref(),
+                        proof_page.as_deref(),
+                        || cancelled.load(Ordering::Relaxed),
+                    )
+                    .map_err(ApiError::edit)?;
+                if let Some(png) = png {
+                    use base64::{Engine, engine::general_purpose::STANDARD};
+                    report["proof"] = json!({"page":proof_page,"png":STANDARD.encode(png)});
+                }
                 Ok(json_reply(StatusCode::OK, report))
             }
             Post::PublicationCachedArtwork(project, revision, id, plan) => {

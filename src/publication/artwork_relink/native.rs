@@ -1,5 +1,7 @@
 //! Review and place a verified native frame's own cached artwork.
 
+mod batch;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -101,10 +103,7 @@ impl ProjectFile {
             .ok_or_else(|| {
                 invalid("The page-local frame no longer matches the verified native artwork record")
             })?;
-        let index = id
-            .strip_prefix("imported-graphic-")
-            .and_then(|value| value.parse::<usize>().ok())
-            .and_then(|value| value.checked_sub(1))
+        let index = record_index(id)
             .ok_or_else(|| invalid("This slot has no original native graphic record"))?;
         if source.is_empty() || source.len() > IDML_MAX_BYTES {
             return Err(invalid(
@@ -183,4 +182,10 @@ impl ProjectFile {
         };
         Ok((report, png))
     }
+}
+
+fn record_index(id: &str) -> Option<usize> {
+    id.strip_prefix("imported-graphic-")
+        .and_then(|value| value.parse::<usize>().ok())
+        .and_then(|value| value.checked_sub(1))
 }

@@ -6,7 +6,7 @@ mod raster;
 
 pub use raster::{NativeCachedRaster, NativeCachedRasterInfo, extract_indesign_cached_raster};
 
-pub(in crate::publication) use raster::verify_cached_artwork;
+pub(in crate::publication) use raster::{verify_cached_artwork, verify_cached_artworks};
 
 use std::collections::{BTreeMap, BTreeSet};
 
