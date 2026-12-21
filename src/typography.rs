@@ -14,6 +14,8 @@ use super::{
     default_stroke_width, present,
 };
 
+mod activation;
+pub use activation::FONT_SESSION_MAX_FACES;
 mod baseline;
 use baseline::{Baseline, BaselinePatch, BaselinePlan};
 mod browser;

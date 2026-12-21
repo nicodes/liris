@@ -863,6 +863,11 @@ pub(super) fn help() -> Value {
         "edit": "POST [PROJECT_PREFIX]/apply with changes containing op=edit_font_labels and a guarded revision",
         "cli": "liris canvas describe edit-project-font-labels"
     });
+    help["font_session"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-font-session with revision and fonts",
+        "export":"POST [PROJECT_PREFIX]/export-font-session with revision, fonts, plan and acknowledge_rights=true",
+        "cli":"liris canvas describe preview-font-session"
+    });
     help["font_tools"] = json!({
         "inspect":"POST /inspect-font",
         "preview":"POST /preview-font.svg",
@@ -5276,6 +5281,7 @@ enum Post {
     PublicationDuplicatePreview(Option<String>),
     PublicationRelinkPreview(Option<String>, u64, String),
     PublicationRelinkBatch(Option<String>, u64, bool),
+    FontSession(Option<String>, bool),
     PublicationCachedArtwork(Option<String>, u64, String, Option<String>),
     PublicationPackage(Option<String>, bool),
     ImportLayeredPhoto(LayeredFormat),
@@ -6226,6 +6232,14 @@ impl Post {
                         revision,
                         library_only,
                         allow_loss,
+                    ));
+                }
+                if matches!(operation, "preview-font-session" | "export-font-session")
+                    && query.is_none()
+                {
+                    return Ok(Self::FontSession(
+                        id.map(str::to_owned),
+                        operation == "export-font-session",
                     ));
                 }
                 if matches!(
@@ -8688,6 +8702,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/draw-shift-keys.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/font-session.js" => (
+            include_bytes!("../studio/font-session.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/font-labels.js" => (
             include_bytes!("../studio/font-labels.js"),
             "text/javascript; charset=utf-8",
@@ -9385,6 +9403,7 @@ where
             "Choose a standalone XML .sbs file of at most 4 MiB",
         ),
         Post::ApplyMaterial(..) => (JSON, 4096, "Expected material application JSON"),
+        Post::FontSession(..) => (JSON, 4096, "Provide a bounded font session review request"),
         Post::Font { .. } => (
             "application/octet-stream",
             liris::FONT_MAX_BYTES,

@@ -6112,3 +6112,12 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #audio-return-test{min-width:0;margin:.6rem 0}
 #audio-return-test .roundtrip-field{margin:.35rem 0}
 #audio-return-test select{width:100%;min-width:0}
+
+#font-session-dialog{width:min(490px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:12px;font-size:13px}
+#font-session-dialog[open]{display:flex;flex-direction:column;gap:7px;overflow:hidden}
+.font-session-body{min-height:0;overflow:auto;scrollbar-width:thin}
+#font-session-dialog fieldset{min-width:0;margin:0;padding:6px;border:1px solid var(--line)}
+#font-session-dialog :is(p,h3){margin:4px 0;overflow-wrap:anywhere}
+#font-session-dialog .font-session-check{display:flex;align-items:flex-start;gap:5px;padding:3px 0;overflow-wrap:anywhere}
+#font-session-dialog .font-session-check input{flex:none}
+#font-session-details{padding-inline-start:20px;overflow-wrap:anywhere}

@@ -4314,7 +4314,7 @@ function fontCollectionsDialog() {
   return `<dialog id="font-collections-dialog" aria-labelledby="font-collections-heading">
     <header class="font-collection-header"><h2 id="font-collections-heading">Project fonts</h2><button type="button" id="font-collection-close">Close</button></header>
     <p class="muted">Organize fonts for Canvas and Draw. Collection faces are available in the text editor.</p>
-    <div class="font-collection-actions" id="font-labels-link" hidden><button id="font-labels-open" type="button" aria-haspopup="dialog">Family tags and filters…</button></div>
+    <div class="font-collection-actions" id="font-labels-link" hidden><button id="font-labels-open" type="button" aria-haspopup="dialog">Family tags and filters…</button><button id="font-session-open" type="button" aria-haspopup="dialog">Font session kit…</button></div>
     <div class="font-collection-picker">
       <label>Collection<select id="font-collection-select"></select></label>
       <button type="button" id="font-collection-new">New collection</button>
@@ -4375,6 +4375,7 @@ function collectionSelectOptions(select,items,selected) {
 
 function syncFontCollections() {
   FontLabelsStudio.sync()
+  FontSessionStudio.sync()
   const session=fontCollectionSession
   if (!session) return
   const collection=activeFontCollection(session)
@@ -4757,7 +4758,8 @@ function typeDialogs() {
   </dialog>
   ${fontBrowserDialog()}
   ${fontCollectionsDialog()}
-  ${FontLabelsStudio.markup()}`
+  ${FontLabelsStudio.markup()}
+  ${FontSessionStudio.markup()}`
 }
 
 function ordinaryPathTypeInspector(layer) {
@@ -5087,6 +5089,11 @@ function openTypeOutline(layer, opener) {
 function setupType() {
   setupFontBrowser()
   setupFontCollections()
+  FontSessionStudio.setup({
+    context:()=>({active:mode==='canvas',project:projectPrefix,revision:doc?.revision}),
+    read:(project,revision)=>request(project+'/project-font-labels?'+new URLSearchParams({revision})),
+    refresh:reloadState,
+  })
   FontLabelsStudio.setup({
     context:()=>({active:mode==='canvas',project:projectPrefix,revision:doc?.revision}),
     read:(project,revision,filter)=>request(project+'/project-font-labels?'+new URLSearchParams(filter?{revision,filter}:{revision})),

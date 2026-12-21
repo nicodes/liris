@@ -418,6 +418,7 @@ pub use timeline::{
     TimelineClock, VIDEO_MAX_TRACKS_PER_KIND, VIDEO_TRACK_MAX_NAME_CHARS, VideoAudioRange,
     VideoSeekMatch, VideoSeekOptions, VideoSeekResult, VideoSeekTarget,
 };
+pub use typography::FONT_SESSION_MAX_FACES;
 use typography::{
     AddFont, AddFontCollection, AddFontFamily, AddText, FontCollection, FontPool, FontRecord,
     LayoutValidation, SetFontCollection, SetText, TextOnPath, Typography,

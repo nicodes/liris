@@ -155,6 +155,7 @@ impl Studio {
             | Post::PlaceIdml(..)
             | Post::PublicationRelinkPreview(..)
             | Post::PublicationRelinkBatch(..)
+            | Post::FontSession(..)
             | Post::PublicationCachedArtwork(..)
             | Post::PublicationPackage(..)
             | Post::ImportSvg
@@ -1293,6 +1294,46 @@ impl Studio {
                         .map_err(render_error)?;
                     Ok(json_reply(StatusCode::OK, report))
                 }
+            }
+            Post::FontSession(project, exporting) => {
+                let (_, path) = self.map_project(project.as_deref())?;
+                let request: crate::fonts_cli::activation::Request =
+                    serde_json::from_slice(&body).map_err(ApiError::invalid)?;
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if request.revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                if exporting {
+                    let plan = request.plan.as_deref().ok_or_else(|| {
+                        ApiError::invalid("Supply the reviewed font session plan")
+                    })?;
+                    let slot = Arc::clone(&self.png_exports)
+                        .try_acquire_owned()
+                        .map_err(|_| {
+                            ApiError::unavailable("Studio is handling another export. Try again.")
+                        })?;
+                    let bytes = snapshot
+                        .export_font_session(&request.fonts, plan, request.acknowledge_rights)
+                        .map_err(render_error)?;
+                    return attachment(
+                        "application/zip",
+                        Bytes::from_owner(SlottedBody { bytes, _slot: slot }),
+                        "font-session.zip",
+                    );
+                }
+                if request.plan.is_some() || request.acknowledge_rights {
+                    return Err(ApiError::invalid(
+                        "Preview takes only revision and selected font faces",
+                    ));
+                }
+                let report = snapshot
+                    .preview_font_session(&request.fonts)
+                    .map_err(render_error)?;
+                Ok(json_reply(StatusCode::OK, report))
             }
             Post::PublicationRelinkBatch(project, revision, applying) => {
                 use base64::{Engine, engine::general_purpose::STANDARD};

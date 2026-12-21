@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d00f0cfecb4f7639c68e89022990a19937fd16859e948f85cfb1cd699afcee27 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 3aec9dba04df53faf8ed09a3f9d1974da919b1bbd116028fd8efbfca5b8f69d8 -->
 
 # Liris
 
@@ -1317,6 +1317,20 @@ liris canvas read-project-font-labels design.json --filter shortlist --if-revisi
 Set `FONT` to a real face digest returned by the first command. The family edit replaces its tags and favorite state together. Use the same saved filter ID to update it, or use `remove_filter` to remove it. Use `@favorites` in place of a filter ID to read starred families.
 
 Families and tags compare exact Unicode spellings. Unnamed fallback faces remain separate. New faces join a saved filter as soon as they meet its family criteria. Labels can survive a temporarily absent family without retaining its font file. These project edits support Undo and leave the existing manual collections independent.
+
+### Export a temporary font session kit
+
+In **Canvas → Project fonts → Font session kit**, choose up to eight embedded faces. Review each face’s technical embedding flags. Download only after confirming your permission to copy and share every full font file. A missing OS/2 table or nonzero `fsType` blocks full-file kit export. The flags alone do not establish permission. The kit carries each chosen original face, including its own variation ranges.
+
+```text
+liris canvas read-project-font-labels design.json --if-revision 3
+liris canvas preview-font-session design.json --font "$FONT" --if-revision 3
+liris canvas export-font-session design.json fonts.zip --font "$FONT" --if-revision 3 --plan "$PLAN" --acknowledge-rights true
+```
+
+Set `FONT` to a real face digest from the first command and `PLAN` to the review token. Repeat `--font` for several faces. Use a new ZIP destination. If the saved revision changes, preview again.
+
+On a Fontconfig system, extract the ZIP into a new private directory and follow its README. Set `FONTCONFIG_FILE` to the extracted `fonts.conf`, `FONTCONFIG_PATH` to the extraction directory, and `XDG_CACHE_HOME` to a separate temporary cache for a new process. Use `fc-list` to verify what that process can see. This configuration discovers only the kit fonts. End the process and start normally to leave the session. Liris leaves existing font directories and settings untouched.
 
 ### Save fonts with a project
 
