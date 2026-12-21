@@ -13,6 +13,7 @@ pub(crate) mod print;
 mod render;
 mod routing;
 pub(crate) mod sidechain;
+pub(crate) mod split_mono;
 pub(crate) mod strip;
 pub(crate) mod thin;
 pub(crate) mod transfer;

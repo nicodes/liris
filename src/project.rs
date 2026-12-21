@@ -4268,6 +4268,15 @@ impl ProjectFile {
                 if expected_revision.is_none()
                     && changes
                         .iter()
+                        .any(|change| matches!(change, Change::SplitAudioTrackMono(_)))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Splitting an Audio track into mono requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
                         .any(|change| matches!(change, Change::PrintAudioTrack(_)))
                 {
                     return Err(ProjectError::InvalidEdit(

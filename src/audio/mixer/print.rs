@@ -201,7 +201,7 @@ impl Document {
         original.mute = true;
         original.solo = false;
         let position = plan.position;
-        self.add_audio_print_track(edit.track.clone(), edit.name, edit.clip, position)?;
+        self.add_audio_derived_track(edit.track.clone(), edit.name, vec![edit.clip], position)?;
         self.apply_wav(placement)?;
         let audio = self.audio_mut()?;
         audio

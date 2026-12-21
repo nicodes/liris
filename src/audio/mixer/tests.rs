@@ -798,3 +798,110 @@ fn mixer_transfer_moves_one_lane_atomically_and_rejects_ambiguous_or_locked_edit
     assert!(doc.preview_edit(move_pan).unwrap_err().contains("locked"));
     assert_eq!(take(&doc, None, None), moved);
 }
+
+#[test]
+fn stereo_split_preserves_trim_fade_impulses_and_unaffected_mix() {
+    let mut samples = [[0., 0.]; 48];
+    samples[5][0] = 0.25;
+    samples[24][1] = -0.125;
+    let input = wave(48_000, 2, &samples);
+    let mut doc = Document::from_wav(&input, "interview").unwrap();
+    doc.apply_wav(
+        WavPlacement::new(&wave(48_000, 2, &[[0.03125, 0.0625]; 72]), "companion", 10).unwrap(),
+    )
+    .unwrap();
+    doc.edit(&[
+        json!({"op":"trim_clip","id":"interview","start":2,"end":44}),
+        json!({"op":"fade_clip","id":"interview","side":"in","length":7,"shape":"linear"}),
+    ])
+    .unwrap();
+    let original = take(&doc, Some(0), Some(90));
+    let asset = doc.audio.as_ref().unwrap().clips[0].asset.clone();
+    let initial = doc.audio_assets.0[&asset].bytes.clone();
+    let edit = json!({"op":"split_audio_track_mono","source":"audio-1","left":"speech-left","right":"speech-right"});
+    let report = doc.preview_edit(edit.clone()).unwrap();
+    assert_eq!(report["saves_track_layout"], true);
+    assert_eq!(report["clips"][0]["offset"], 2);
+    assert_eq!(report["outputs"][0]["pan"], -1);
+    assert_eq!(take(&doc, Some(0), Some(90)), original);
+    doc.edit(&[edit]).unwrap();
+    assert_eq!(take(&doc, Some(0), Some(90)), original);
+    assert_eq!(doc.audio_assets.0[&asset].bytes, initial);
+    let clips = &doc.audio.as_ref().unwrap().clips;
+    for (index, derived) in clips[2..].iter().enumerate() {
+        assert_eq!(
+            (
+                derived.channels,
+                derived.start,
+                derived.offset,
+                derived.length
+            ),
+            (1, 2, 2, 42)
+        );
+        assert_eq!(derived.fade_in.as_ref().unwrap().length, 7);
+        let mono = &doc.audio_assets.0[&derived.asset];
+        let pcm: Vec<_> = samples
+            .iter()
+            .flat_map(|frame| frame[index].to_le_bytes())
+            .collect();
+        assert_eq!(mono.samples(0, 48), pcm);
+    }
+    doc.edit(&[json!({"op":"set_clip","id":"speech-left-clip-1","muted":true})])
+        .unwrap();
+    let edited = take(&doc, Some(0), Some(90));
+    assert_eq!(edited[5][0], 0.0);
+    assert_ne!(edited[5], original[5]);
+    assert_eq!(edited[24], original[24]);
+    assert_eq!(edited[50], original[50]);
+}
+
+#[test]
+fn stereo_split_transfers_solo_and_refuses_muted_or_mixed_sources() {
+    let input = wave(44_100, 2, &[[0.25, -0.125]; 24]);
+    let mut doc = Document::from_wav(&input, "recording").unwrap();
+    doc.apply_wav(
+        WavPlacement::new(&wave(44_100, 2, &[[0.125, 0.125]; 24]), "companion", 32).unwrap(),
+    )
+    .unwrap();
+    doc.edit(&[json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"mute":true}})])
+        .unwrap();
+    let edit = json!({"op":"split_audio_track_mono","source":"audio-1","left":"separate-left","right":"separate-right"});
+    let snapshot = doc.inspect();
+    assert!(
+        doc.edit(std::slice::from_ref(&edit))
+            .unwrap_err()
+            .contains("muted")
+    );
+    assert_eq!(doc.inspect(), snapshot);
+    doc.edit(&[
+        json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"mute":false,"solo":true}}),
+    ])
+    .unwrap();
+    let original = take(&doc, None, None);
+    assert_eq!(original[33], [0., 0.]);
+    doc.edit(std::slice::from_ref(&edit)).unwrap();
+    let routes = doc.read_mixer().unwrap();
+    assert_eq!(routes["tracks"][0]["mix"]["mute"], true);
+    assert_eq!(routes["tracks"][0]["mix"]["solo"], false);
+    assert_eq!(routes["tracks"][1]["mix"]["solo"], true);
+    assert_eq!(routes["tracks"][2]["mix"]["solo"], true);
+    assert_eq!(take(&doc, None, None), original);
+    doc.edit(&[
+        json!({"op":"set_mix_track","track":"audio:separate-left","mix":{"solo":false}}),
+        json!({"op":"set_mix_track","track":"audio:separate-right","mix":{"solo":false}}),
+    ])
+    .unwrap();
+    assert_eq!(take(&doc, None, None)[33], [0.125, 0.125]);
+
+    let mut mixed = Document::from_wav(&input, "stereo").unwrap();
+    mixed
+        .apply_wav(WavPlacement::new(&wave(44_100, 1, &[[0.25, 0.]; 24]), "mono", 32).unwrap())
+        .unwrap();
+    mixed
+        .edit(&[
+            json!({"op":"save_audio_tracks"}),
+            json!({"op":"move_to_track","id":"mono","track":"audio-1"}),
+        ])
+        .unwrap();
+    assert!(mixed.preview_edit(edit).unwrap_err().contains("not stereo"));
+}

@@ -393,6 +393,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         && let Some(description) = audio::strip_silence::describe(verb)
             .or_else(|| audio::strip_preset::describe(verb))
             .or_else(|| audio::track_print::describe(verb))
+            .or_else(|| audio::split_mono::describe(verb))
             .or_else(|| audio::take_timing::describe(verb))
             .or_else(|| audio::mix_range::describe(verb))
             .or_else(|| audio::mix_transfer::describe(verb))
@@ -6438,6 +6439,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && audio::mix_range::VERBS.contains(&input[0].as_str()) {
         return audio::mix_range::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Audio && audio::split_mono::VERBS.contains(&input[0].as_str()) {
+        return audio::split_mono::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Audio && audio::track_print::VERBS.contains(&input[0].as_str()) {
         return audio::track_print::run(&input[0], &input[1..]);

@@ -90,6 +90,25 @@ function audioMixerDialog() {
         </details>
       </div>
     </details>
+    <details id="audio-mixer-split-mono">
+      <summary>Split stereo to mono</summary>
+      <fieldset id="audio-mixer-split-controls" class="mix-section">
+        <legend>New mono tracks</legend>
+        <p class="muted">Keep the stereo source muted and edit two hard-panned mono copies. The selected source must use centered, direct-master routing.</p>
+        <div class="mix-fields">
+          <label>Left track ID<input id="audio-mixer-split-left" maxlength="48" required></label>
+          <label>Right track ID<input id="audio-mixer-split-right" maxlength="48" required></label>
+          <label>Left track name<input id="audio-mixer-split-left-name" maxlength="128"></label>
+          <label>Right track name<input id="audio-mixer-split-right-name" maxlength="128"></label>
+        </div>
+        <div class="mix-actions">
+          <button type="button" id="audio-mixer-split-preview">Preview mono split</button>
+          <button type="button" id="audio-mixer-split-apply" class="cta">Split into mono tracks</button>
+        </div>
+        <p id="audio-mixer-split-status" role="status"></p>
+        <ul id="audio-mixer-split-plan" aria-label="Mono split preview" hidden></ul>
+      </fieldset>
+    </details>
     <details id="audio-mixer-thin">
       <summary>Thin automation keys</summary>
       <div class="mix-section">
@@ -213,7 +232,7 @@ function createAudioMixer(hooks) {
   const dialog = node('dialog'), form = node('form'), drafts = new Map()
   let state, busy = false, epoch = 0, editedFrame, stripPreview, printPreview, printInput = 0
   let writePreview, writeInput = 0, thinPreview, thinInput = 0
-  let transferPreview, transferInput = 0
+  let transferPreview, transferInput = 0, splitPreview, splitInput = 0
   const select = node('track'), lane = node('automation')
   const chosen = () => state?.tracks.find(track => track.id === select.value)
   const pending = () => drafts.get(select.value)
@@ -270,6 +289,13 @@ function createAudioMixer(hooks) {
     if (printPreview && (stale || printPreview.change.source !== channel?.id.slice(6) || draft)) {
       clearPrint('Preview again after reviewing the saved mixer.')
     }
+    const canSplit = !disabled && !draft && channel?.kind==='audio' && channel.clips.length
+    if (splitPreview && (stale || draft || splitPreview.change.source !== channel?.id.slice(6))) {
+      clearSplit('Preview again after reviewing the saved mixer.')
+    }
+    node('split-controls').disabled = !canSplit
+    node('split-preview').disabled = !canSplit
+    node('split-apply').disabled = !canSplit || !splitPreview
     const canWrite = !disabled && !draft
     node('write-head').disabled = !canWrite
     node('write-preview').disabled = !canWrite
@@ -320,6 +346,27 @@ function createAudioMixer(hooks) {
     thinPreview = undefined
     node('thin-status').textContent = message
     node('thin-apply').disabled = true
+  }
+
+  function clearSplit(message = '') {
+    splitInput++
+    splitPreview = undefined
+    node('split-status').textContent = message
+    node('split-plan').hidden = true
+    node('split-plan').replaceChildren()
+    node('split-apply').disabled = true
+  }
+
+  function fillSplitNames() {
+    if (chosen()?.kind !== 'audio') return
+    const id = select.value.slice(6,44)
+    for (const side of ['left','right']) {
+      const taken = new Set(state.tracks.map(track=>track.id))
+      let target = `${id}-${side}`, suffix = 1
+      while (taken.has('audio:' + target)) target = `${id}-${side}-${++suffix}`
+      node('split-' + side).value = target
+      node('split-' + side + '-name').value = side === 'left' ? 'Left channel' : 'Right channel'
+    }
   }
 
   function clearTransfer(message = '') {
@@ -608,6 +655,7 @@ function createAudioMixer(hooks) {
     paintKeys()
     if (node('write').open) fillWriteStart(false)
     if (node('transfer').open) paintTransfer()
+    if (node('split-mono').open && !node('split-left').value) fillSplitNames()
     paintSignal()
     paintRack()
     paintDucking()
@@ -808,6 +856,7 @@ function createAudioMixer(hooks) {
   node('write').addEventListener('toggle',()=>{
     if (node('write').open) fillWriteStart(false)
     if (node('transfer').open) paintTransfer()
+    if (node('split-mono').open && !node('split-left').value) fillSplitNames()
     else clearWrite()
     sync()
   })
@@ -912,6 +961,7 @@ function createAudioMixer(hooks) {
   })
   node('transfer').addEventListener('toggle',()=>{
     if (node('transfer').open) paintTransfer()
+    if (node('split-mono').open && !node('split-left').value) fillSplitNames()
     else clearTransfer()
     sync()
   })
@@ -965,8 +1015,53 @@ function createAudioMixer(hooks) {
     clearTransfer()
     await commit([next.change])
   })
+  node('split-mono').addEventListener('toggle',()=>{
+    if (node('split-mono').open) fillSplitNames()
+    else clearSplit()
+    sync()
+  })
+  node('split-mono').addEventListener('input',()=>{clearSplit();sync()})
+  node('split-preview').addEventListener('click',async()=>{
+    clearSplit()
+    const token=splitInput
+    const fields=['left','right'].map(side=>node('split-'+side))
+    if (!fields.every(field=>field.reportValidity())) return
+    const [left,right]=fields.map(field=>field.value.trim())
+    const left_name=node('split-left-name').value.trim() || null
+    const right_name=node('split-right-name').value.trim() || null
+    const result=await readSavedChannel(async(track,revision)=>{
+      const change={op:'split_audio_track_mono',source:track.slice(6),left,right,left_name,right_name}
+      return {change,report:await hooks.previewEdit(change,revision),revision}
+    },clearSplit)
+    if (!result || token!==splitInput) return
+    splitPreview=result
+    const preview=result.report
+    const details=[
+      `Stereo source: unmuted → muted${preview.original.solo_before ? ', Solo moves to both copies' : preview.original.excluded_by_solo_before ? ', another track remains soloed' : ''}.`,
+      ...preview.outputs.map(({track,name,pan,solo})=>`${name} (${track}) · mono, hard ${pan<0?'left':'right'}${solo?' · Solo':''}`),
+      ...preview.clips.map(({source,start,end,offset,depth,muted})=>
+        `${source} · samples ${start}–${end-1} · source offset ${offset} · ${depth}${muted?' · muted':''}`),
+    ]
+    const list=node('split-plan')
+    list.replaceChildren(...details.map(text=>{
+      const li=document.createElement('li')
+      li.textContent=text
+      return li
+    }))
+    list.hidden=false
+    node('split-status').textContent=`Reviewed ${preview.clips.length} stereo clips and two mono tracks.`
+    sync()
+  })
+  node('split-apply').addEventListener('click',async()=>{
+    const next=splitPreview
+    if (node('split-apply').disabled || !next || next.revision!==hooks.revision()) return
+    clearSplit()
+    await commit([next.change],undefined,'audio:'+next.change.left)
+  })
   select.addEventListener('change',()=>{
     clearTransfer()
+    clearSplit()
+    if (node('split-mono').open) fillSplitNames()
     if (node('thin').open) fillThinBounds()
     else {node('thin-end').value='';clearThin()}
     clearStrip()
@@ -1051,7 +1146,7 @@ function createAudioMixer(hooks) {
   dialog.addEventListener('close',()=>{
     hooks.stopRange()
     node('audition-status').textContent=''
-    epoch++;busy=false;clearStrip();clearPrint();clearWrite();clearThin();clearTransfer();node('strip-file').value=''
+    epoch++;busy=false;clearStrip();clearPrint();clearWrite();clearThin();clearTransfer();clearSplit();node('split-left').value='';node('strip-file').value=''
   })
   return {
     open(){dialog.showModal();load()},

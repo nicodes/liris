@@ -785,11 +785,46 @@ impl Document {
         Ok(index + 1)
     }
 
-    pub(crate) fn add_audio_print_track(
+    pub(crate) fn check_audio_split_tracks(
+        &self,
+        source: &str,
+        outputs: [(&str, &str); 2],
+    ) -> Result<usize, String> {
+        let routes = self.audio_mix_routes()?;
+        let source = routes
+            .iter()
+            .position(|route| route.id == source)
+            .ok_or("Unknown source Audio track")?;
+        if routes[source].locked {
+            return Err("The source Audio track is locked".into());
+        }
+        if routes.len() + 2 > VIDEO_MAX_TRACKS_PER_KIND {
+            return Err("Splitting needs capacity for two additional Audio tracks".into());
+        }
+        if outputs[0].0 == outputs[1].0 {
+            return Err("Choose distinct left and right Audio track IDs".into());
+        }
+        for (id, name) in outputs {
+            if id.len() > 255
+                || !valid_layer_id(id)
+                || routes.iter().any(|route| route.id == id)
+                || self
+                    .tracks
+                    .as_ref()
+                    .is_some_and(|tracks| tracks.position(id).is_some())
+            {
+                return Err(format!("Invalid or duplicate Audio track ID {id:?}"));
+            }
+            check_name(name)?;
+        }
+        Ok(source + 2)
+    }
+
+    pub(crate) fn add_audio_derived_track(
         &mut self,
         id: String,
         name: String,
-        clip: String,
+        members: Vec<String>,
         position: usize,
     ) -> Result<(), String> {
         self.add_video_track(AddTrack {
@@ -800,9 +835,7 @@ impl Document {
             locked: false,
             sync_lock: true,
         })?;
-        self.saved_tracks_mut()?.audio[position - 1]
-            .members
-            .push(clip);
+        self.saved_tracks_mut()?.audio[position - 1].members = members;
         Ok(())
     }
 

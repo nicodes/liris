@@ -1525,6 +1525,7 @@ enum Change {
     RepeatAudioClip(audio::repeat::RepeatAudioClip),
     PunchAudioRange(audio::punch::PunchAudioRange),
     PrintAudioTrack(audio::mixer::print::PrintAudioTrack),
+    SplitAudioTrackMono(audio::mixer::split_mono::SplitAudioTrackMono),
     WriteMixRange(audio::mixer::write::WriteMixRange),
     ThinMixAutomation(audio::mixer::thin::ThinMixAutomation),
     TransferMixAutomation(audio::mixer::transfer::TransferMixAutomation),
@@ -2384,6 +2385,7 @@ impl Change {
             | Self::RepeatAudioClip(_)
             | Self::PunchAudioRange(_)
             | Self::PrintAudioTrack(_)
+            | Self::SplitAudioTrackMono(_)
             | Self::WriteMixRange(_)
             | Self::ThinMixAutomation(_)
             | Self::TransferMixAutomation(_)
@@ -3745,6 +3747,7 @@ impl Document {
             Change::RepeatAudioClip(edit) => self.repeat_audio_clip(edit)?,
             Change::PunchAudioRange(edit) => self.punch_audio_range(&edit)?,
             Change::PrintAudioTrack(edit) => self.print_audio_track(edit)?,
+            Change::SplitAudioTrackMono(edit) => self.split_audio_track_mono(edit)?,
             Change::WriteMixRange(edit) => self.write_mix_range(edit)?,
             Change::ThinMixAutomation(edit) => self.thin_mix_automation(edit)?,
             Change::TransferMixAutomation(edit) => self.transfer_mix_automation(edit)?,

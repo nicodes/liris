@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6c3f9a66d0f6379255799276cc9bc39af529edbded4446a4dd706f56ae1e8705 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c09c52d6719b96a5a5c8bd4b52e9de18a9ab3a9f5a0e5126823143ad29b85ee4 -->
 
 # Liris
 
@@ -5388,6 +5388,17 @@ liris audio set-mix-track duck.json beats:1 --sidechain off --if-revision 8
 ```
 
 The key can be an audio track, a Beats track or a bus. The detector follows the key's peak after its effects and fader. **Attack** controls how quickly the level falls. **Release** controls how quickly it comes back. Set the key output to **Disconnected** to keep only the control signal. Muting the key also mutes that signal. A track cannot drive itself, even through another bus.
+
+### Split a stereo track into mono tracks
+
+In **Audio → Mixer**, select a stereo track and open **Split stereo to mono**. Name the two destinations, preview their placements, and choose **Split into mono tracks**. The left copy is panned hard left and the right copy hard right. The stereo source and its clips stay available on a muted track. One Undo restores the prior mix and track layout.
+
+```sh
+liris audio preview-split-mono session.json audio-1 voice-left voice-right --if-revision 4
+liris audio split-track-mono session.json audio-1 voice-left voice-right --if-revision 4
+```
+
+Each new mono WAV retains its raw channel samples and bit depth. Clip placement, source offsets, fades, clip gain and clip mute are preserved. Both tracks receive the original gain lane. Solo transfers to both outputs when the original was soloed. This workflow requires a centered, direct-master stereo track and refuses muted or locked source tracks, locked or linked clips, incompatible source metadata, and source effects, sends, pan automation or sidechains. The normal mono pan law still applies during mixing. Unmuting the stereo original while listening to both copies adds the original signal again.
 
 ### Print a wet track and retain the editable source
 

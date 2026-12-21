@@ -1174,6 +1174,12 @@ pub(super) fn help() -> Value {
     });
     help["canvas_penpot"] = crate::canvas::penpot::help();
 
+    help["audio_split_mono"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and a split_audio_track_mono change",
+        "apply":"POST [PROJECT_PREFIX]/apply with the reviewed revision and change",
+        "example":{"op":"split_audio_track_mono","source":"audio-1","left":"voice-left","right":"voice-right"},
+        "scope":"Audio mixer → Split stereo to mono. Preserves the stereo waveform source on a muted track."
+    });
     help["plugin_automation_transfer"] = json!({
         "preview":"POST [PROJECT_PREFIX]/plugin-automation-transfer-preview with revision, packet_base64 and edit",
         "apply":"POST [PROJECT_PREFIX]/plugin-automation-transfer with the same input and the preview review digest",

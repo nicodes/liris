@@ -24,6 +24,7 @@ pub(crate) mod range_audition;
 pub(crate) mod recording;
 pub(crate) mod repeat;
 pub(crate) mod sample_browser;
+pub(crate) mod split_mono;
 pub(crate) mod strip_preset;
 pub(crate) mod strip_silence;
 pub(crate) mod track_print;
@@ -82,6 +83,8 @@ pub(super) const VERBS: &[&str] = &[
     "transfer-mix-automation",
     "preview-track-print",
     "print-track",
+    "preview-split-mono",
+    "split-track-mono",
     "set-mix-track",
     "add-mix-bus",
     "remove-mix-bus",
