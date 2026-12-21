@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 79338c5016e310022427da7e22834caecfe1abfe5c1a194da42e67fc3a79e420 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 6c3f9a66d0f6379255799276cc9bc39af529edbded4446a4dd706f56ae1e8705 -->
 
 # Liris
 
@@ -5695,6 +5695,19 @@ liris sculpt export-sketch offset-ring.json offset-ring.svg --if-revision 3
 ```
 
 The point inside the rim gives a second circle of radius 17. The new geometry is independent. Distances and side coordinates use the saved sketch unit. Preview coordinates use millimeters. Leave out `layer` to use the source layer. Both layers must be visible and unlocked. A point on the boundary or an offset that would collapse a shape is refused.
+
+### Save and restore sketch layer states
+
+In **Sculpt → Drafting → Sketch layers → Layer states**, name and save the current visibility, RGB colors and geometry locks. Later, choose the state and preview its restore. Review the affected layers and any missing or newly added layers, then select **Restore reviewed layers**. Undo restores the prior settings. Rename, replace or delete saved states in the same dialog.
+
+```sh
+liris sculpt save-sketch-layer-state bracket.json issue --name 'Issue drawing' --if-revision 4
+liris sculpt read-sketch-layer-states bracket.json --if-revision 5
+liris sculpt preview-restore-sketch-layer-state bracket.json issue --if-revision 7
+liris sculpt restore-sketch-layer-state bracket.json issue --if-revision 7
+```
+
+A state matches original native layer IDs. A deleted layer stays missing even if its ID was reused later. New and recreated layers retain their current settings. Restoration leaves geometry, layer names and layer order intact. Keep the native project to retain named states. DXF and DWG exchange the current supported layer settings.
 
 ### Keep sketch lines parallel
 

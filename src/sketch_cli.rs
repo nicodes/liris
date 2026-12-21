@@ -195,6 +195,48 @@ fn command(verb: &str) -> Option<Command> {
             "Edit drafting layer appearance, lock or order. Index 0 paints first.",
             "holes --visible false",
         ),
+        "read-sketch-layer-states" => (
+            &[][..],
+            &[][..],
+            None,
+            "Read the draft's named layer states, saved appearances and removed layer identities.",
+            "--if-revision 4",
+        ),
+        "save-sketch-layer-state" => (
+            &["id"][..],
+            &[("name", "string", true), ("replace", "boolean", false)][..],
+            Some("save_layer_state"),
+            "Capture every current sketch layer's visibility, RGB color and geometry lock under a stable state ID.",
+            "issue --name 'Issue drawing' --if-revision 4",
+        ),
+        "rename-sketch-layer-state" => (
+            &["id"][..],
+            &[("name", "string", true)][..],
+            Some("rename_layer_state"),
+            "Rename a saved layer state while preserving its stable ID and saved values.",
+            "issue --name 'Issue two' --if-revision 5",
+        ),
+        "delete-sketch-layer-state" => (
+            &["id"][..],
+            &[][..],
+            Some("delete_layer_state"),
+            "Delete a saved layer state without changing the current layers.",
+            "issue --if-revision 6",
+        ),
+        "preview-restore-sketch-layer-state" => (
+            &["id"][..],
+            &[][..],
+            None,
+            "Review exact changed, missing and new layers without modifying the sketch.",
+            "issue --if-revision 5",
+        ),
+        "restore-sketch-layer-state" => (
+            &["id"][..],
+            &[][..],
+            Some("restore_layer_state"),
+            "Restore saved appearance and lock on matching original layer IDs. New or recreated layers stay as they are.",
+            "issue --if-revision 5",
+        ),
         "add-dimension" => (
             &["id"][..],
             &[
@@ -284,7 +326,7 @@ fn command(verb: &str) -> Option<Command> {
 }
 
 pub(super) fn help() -> Value {
-    json!({
+    let mut help = json!({
         "boundary_edits":{"kinds":["trim","extend"],"boundaries":16,
             "scope":"Explicit visible, unlocked finite literal lines. The pick in the current unit chooses the portion to remove for Trim, or the end for Extend. Trim keeps the first surviving piece under the original ID. A split accepts a new_id or allocates one. Extend uses the nearest forward edge.",
             "tolerance":"Optional perpendicular pick tolerance in the current unit. Default 0.001 mm, maximum 10 mm. Intersections and midpoints have separate ambiguity guards.",
@@ -325,7 +367,17 @@ pub(super) fn help() -> Value {
             "edit_example":{"op":"edit_sketch","edit":{"action":"detail","edit":{"action":"set_plot","spec":{"paper":"a4","landscape":true,"scale":2}}}}
         },
         "batch_example":{"op":"edit_sketch","edit":{"action":"set_dimension","id":"width","value":96}}
-    })
+    });
+    help["layer_states"] = json!({
+        "verbs":["read-sketch-layer-states","save-sketch-layer-state","rename-sketch-layer-state","delete-sketch-layer-state","preview-restore-sketch-layer-state","restore-sketch-layer-state"],
+        "scope":"Native sketch metadata. Captures visibility, RGB and geometry lock by stable layer ID. Layer names, order and geometry stay as they are. Removed and later recreated layers are reported separately.",
+        "batch_example":{"op":"edit_sketch","edit":{"action":"layer_state","edit":{"action":"restore","id":"issue"}}}
+    });
+    help
+}
+
+fn layer_state_verb(verb: &str) -> bool {
+    verb.ends_with("-sketch-layer-state") || verb == "read-sketch-layer-states"
 }
 
 fn syntax(command: &Command, verb: &str) -> String {
@@ -358,22 +410,24 @@ fn syntax(command: &Command, verb: &str) -> String {
         let flag = format!("--{name} {value}");
         parts.push(if required { flag } else { format!("[{flag}]") });
     }
-    if matches!(
-        verb,
-        "set-sketch-array"
-            | "set-sketch-parallel"
-            | "clear-sketch-parallel"
-            | "preview-sketch-corner"
-            | "apply-sketch-corner"
-            | "preview-sketch-offset"
-            | "apply-sketch-offset"
-            | "preview-sketch-boundary"
-            | "apply-sketch-boundary"
-            | "set-radial-measurement"
-            | "read-sketch-window"
-            | "preview-sketch-window-move"
-            | "apply-sketch-window-move"
-    ) {
+    if layer_state_verb(verb)
+        || matches!(
+            verb,
+            "set-sketch-array"
+                | "set-sketch-parallel"
+                | "clear-sketch-parallel"
+                | "preview-sketch-corner"
+                | "apply-sketch-corner"
+                | "preview-sketch-offset"
+                | "apply-sketch-offset"
+                | "preview-sketch-boundary"
+                | "apply-sketch-boundary"
+                | "set-radial-measurement"
+                | "read-sketch-window"
+                | "preview-sketch-window-move"
+                | "apply-sketch-window-move"
+        )
+    {
         parts.push("--if-revision N".into());
     } else if verb != "new-sketch" {
         parts.push("[--if-revision N]".into());
@@ -419,22 +473,23 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
         options.push(option(
             "if-revision",
             "nonnegative-integer",
-            matches!(
-                verb,
-                "set-sketch-array"
-                    | "set-sketch-parallel"
-                    | "clear-sketch-parallel"
-                    | "preview-sketch-corner"
-                    | "apply-sketch-corner"
-                    | "preview-sketch-offset"
-                    | "apply-sketch-offset"
-                    | "preview-sketch-boundary"
-                    | "apply-sketch-boundary"
-                    | "set-radial-measurement"
-                    | "read-sketch-window"
-                    | "preview-sketch-window-move"
-                    | "apply-sketch-window-move"
-            ),
+            layer_state_verb(verb)
+                || matches!(
+                    verb,
+                    "set-sketch-array"
+                        | "set-sketch-parallel"
+                        | "clear-sketch-parallel"
+                        | "preview-sketch-corner"
+                        | "apply-sketch-corner"
+                        | "preview-sketch-offset"
+                        | "apply-sketch-offset"
+                        | "preview-sketch-boundary"
+                        | "apply-sketch-boundary"
+                        | "set-radial-measurement"
+                        | "read-sketch-window"
+                        | "preview-sketch-window-move"
+                        | "apply-sketch-window-move"
+                ),
         ));
     }
     Some(json!({
@@ -509,6 +564,9 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         if required && values.get(option).is_none() {
             return Err(format!("Missing --{option}"));
         }
+    }
+    if layer_state_verb(verb) && revision.is_none() {
+        return Err("Sketch layer states require --if-revision".into());
     }
     if verb == "new-sketch" {
         project
@@ -611,7 +669,10 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
             return Err("Radial measurement edits require --if-revision".into());
         }
         values["action"] = json!(action);
-        let edit = if matches!(
+        let edit = if let Some(action) = action.strip_suffix("_layer_state") {
+            values["action"] = json!(action);
+            json!({"action":"layer_state","edit":values})
+        } else if matches!(
             action,
             "set_measurement"
                 | "set_radial_measurement"
@@ -641,6 +702,17 @@ pub(super) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         .to_string());
     }
     match verb {
+        "read-sketch-layer-states" | "preview-restore-sketch-layer-state" => {
+            let mut report = if verb == "read-sketch-layer-states" {
+                snapshot.document.read_sketch_layer_states()?
+            } else {
+                snapshot
+                    .document
+                    .preview_sketch_layer_state(&positions[0])?
+            };
+            report["revision"] = json!(snapshot.revision);
+            Ok(Some(report))
+        }
         "read-sketch" => {
             let mut state = snapshot.document.sketch_state()?;
             state["revision"] = json!(snapshot.revision);

@@ -208,6 +208,12 @@ impl Document {
                 return serde_json::to_value(self.preview_draw_grid_split(edit)?)
                     .map_err(|error| error.to_string());
             }
+            Change::EditSketch {
+                edit:
+                    crate::sketch::SketchEdit::LayerState {
+                        edit: crate::sketch::layer_states::LayerStateEdit::Restore { id },
+                    },
+            } => return self.preview_sketch_layer_state(id),
             Change::HealAudioClip(edit) => return self.preview_heal_audio_clip(edit),
             Change::RepeatAudioClip(edit) => return self.preview_repeat_audio_clip(edit),
             Change::PunchAudioRange(edit) => return self.preview_punch_audio_range(edit),

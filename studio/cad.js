@@ -75,7 +75,7 @@ const Drafting = (() => {
       <footer class="cad-status" id="cad-status" hidden>
         <span id="cad-instruction"></span><output id="cad-coordinates"></output>
       </footer>
-      ${DraftDxf.markup()}${cornerDialog()}${offsetDialog()}${boundaryDialog()}${windowDialog()}
+      ${DraftDxf.markup()}${DraftLayerStates.markup()}${cornerDialog()}${offsetDialog()}${boundaryDialog()}${windowDialog()}
     </section>`
   }
 
@@ -86,6 +86,7 @@ const Drafting = (() => {
     formsRight = $('#inspector')
     DraftDetails.mount({...app, commit, panels:refreshPanels})
     DraftDxf.mount(app)
+    DraftLayerStates.mount(app)
     for (const target of [stage, formsLeft, formsRight]) {
       target.addEventListener('click', click)
       target.addEventListener('submit', submit)
@@ -119,6 +120,7 @@ const Drafting = (() => {
   function layerList() {
     const layers = sketch()?.layers ?? []
     return `<div class="cad-panel">${panelTitle('Layers', 'new-layer', 'Add layer')}
+      <button type="button" data-cad-action="layer-states" aria-haspopup="dialog">Layer states…</button>
       <div class="cad-layers">${[...layers].reverse().map(layer => `<div class="cad-layer ${layer.id === layerId ? 'cad-layer-current' : ''}">
         <button type="button" class="cad-layer-select" data-cad-action="layer" data-id="${layer.id}" aria-pressed="${layer.id === layerId}">
           <span class="cad-swatch" style="--layer-color:${layer.color}"></span>
@@ -290,6 +292,7 @@ const Drafting = (() => {
   }
 
   function panels(left, right) {
+    DraftLayerStates.sync()
     if (!sketch()) {
       left.innerHTML = '<div class="cad-panel"><h3>Layers</h3></div>'
       right.innerHTML = pendingMarkup()
@@ -1108,6 +1111,7 @@ const Drafting = (() => {
     if (action === 'offset') return openOffset(control)
     if (action === 'boundary') return openBoundary(control)
     if (action === 'window') return openWindow(control)
+    if (action === 'layer-states') return DraftLayerStates.open(control)
     if (action === 'zoom-in' || action === 'zoom-out') return zoom(action === 'zoom-in' ? 0.8 : 1.25)
     if (action === 'export') return exportSvg()
     if (action === 'layer') { layerId = id; selectedLayer = null; first = null }

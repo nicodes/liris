@@ -15,6 +15,7 @@ pub use corner::{SketchCornerRequest, SketchCornerTreatment};
 mod detail;
 pub(crate) mod dxf;
 mod edit;
+pub(crate) mod layer_states;
 mod offset;
 mod parallel;
 pub use offset::SketchOffsetRequest;
@@ -66,6 +67,8 @@ impl SketchUnit {
 pub(crate) struct Sketch {
     unit: SketchUnit,
     layers: Vec<Layer>,
+    #[serde(default, skip_serializing_if = "layer_states::LayerStates::is_empty")]
+    layer_states: layer_states::LayerStates,
     dimensions: Vec<Dimension>,
     entities: Vec<Entity>,
     #[serde(default, skip_serializing_if = "Details::is_empty")]
@@ -291,6 +294,7 @@ impl Sketch {
                 visible: true,
                 locked: false,
             }],
+            layer_states: layer_states::LayerStates::default(),
             dimensions: Vec::new(),
             entities: Vec::new(),
             details: Details::default(),
@@ -301,6 +305,7 @@ impl Sketch {
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
+        self.layer_states.validate(&self.layers)?;
         self.detail_scene().map(|_| ())
     }
 
@@ -340,6 +345,9 @@ impl Sketch {
             "resolved":resolved,
             "view_box_mm":viewport
         });
+        if !self.layer_states.is_empty() {
+            state["layer_states"] = self.layer_states.summary();
+        }
         if !self.parallel_constraints.is_empty() {
             state["parallel_constraints"] = json!(self.parallel_constraints);
         }

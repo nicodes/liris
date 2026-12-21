@@ -6,6 +6,9 @@ pub(crate) enum SketchEdit {
     Detail {
         edit: super::detail::DetailEdit,
     },
+    LayerState {
+        edit: super::layer_states::LayerStateEdit,
+    },
     Init {
         #[serde(default)]
         unit: SketchUnit,
@@ -120,6 +123,7 @@ impl Sketch {
         match edit {
             Init { .. } => unreachable!("initialization is a document operation"),
             Detail { edit } => self.details.edit(&self.layers, self.unit, edit)?,
+            LayerState { edit } => self.layer_states.edit(&mut self.layers, edit)?,
             SetUnit { unit } => self.unit = unit,
             AddLayer { id, name, color } => {
                 checked_id(&id)?;
@@ -278,6 +282,7 @@ impl Sketch {
                 }
                 let index = self.layer_index(id)?;
                 self.layers.remove(index);
+                self.layer_states.removed(id);
             }
             ItemKind::Dimension => {
                 let index = self.dimension_index(id)?;

@@ -9279,6 +9279,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/motion-scene.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/cad-layer-states.js" => (
+            include_bytes!("../studio/cad-layer-states.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/cad.js" => (
             include_bytes!("../studio/cad.js"),
             "text/javascript; charset=utf-8",

@@ -4174,6 +4174,20 @@ impl ProjectFile {
                     ));
                 }
                 if expected_revision.is_none()
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::EditSketch {
+                                edit: crate::sketch::SketchEdit::LayerState { .. }
+                            }
+                        )
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sketch layer states require an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
                     && changes
                         .iter()
                         .any(|change| matches!(change, Change::ApplyWaveformSync(_)))
