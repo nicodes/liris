@@ -4171,6 +4171,15 @@ impl ProjectFile {
                 if expected_revision.is_none()
                     && changes
                         .iter()
+                        .any(|change| matches!(change, Change::PasteToArtboards { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Pasting to artboards requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
+                    && changes
+                        .iter()
                         .any(|change| matches!(change, Change::SetBoardColorMode { .. }))
                 {
                     return Err(ProjectError::InvalidEdit(

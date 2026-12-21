@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 420781ac98b065823ecb072f08aefab1003d0d8d067b3a22b79873747a4ce662 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: a363627c153d4cc99f23230dfdc5b77875557685057a1f7dfd73ca913cac814b -->
 
 # Liris
 
@@ -1898,6 +1898,18 @@ liris draw proof-artwork-view panorama.json Moon moon-detail.png --if-revision 3
 ```
 
 The crop uses fixed document coordinates and can extend outside the artboard. Moving the moon or its artboard leaves the saved rectangle in place. **Update area** changes it. Removing the artboard also removes its views. Undo restores both. A project can hold 25 named views. Each transparent PNG fits within 1,536 pixels per edge.
+
+### Paste editable artwork to artboards
+
+In Draw or Canvas, select visible top-level vector layers or whole ordinary groups. Open **Paste to artboards** in the Layers panel. Confirm the source artboard and choose every other artboard, all artboards, or selected destinations. **Preview artboard copies** shows the new identities and the translation for each board. **Paste artwork** saves the copies in one edit. Undo removes the complete set.
+
+```sh
+liris draw preview-paste-to-artboards poster.json main mark caption --to others --if-revision 6
+liris draw paste-to-artboards poster.json main mark caption --to others --if-revision 6
+liris canvas preview-paste-to-artboards edition.json main @selection --to wide,detail --if-revision 9
+```
+
+Copies keep the same offsets from their board origins. They receive independent layer and group IDs and names while retaining project paint references. Choosing all artboards also creates a copy directly over the artwork on the source, which can change its appearance if it uses transparency. The operation refuses locked or too-small boards and copies that would also appear on another board. It supports ordinary static vector artwork without live effects, clips or frame layouts. Publication page copying uses its own workflow.
 
 ### Fit an artboard to artwork
 

@@ -5496,6 +5496,7 @@ enum Post {
     RefreshPenpotLibrary(Option<String>, u64, Option<bool>),
     ImportIdml(bool, bool),
     PlaceIdml(Option<String>, u64, bool, bool),
+    PasteToArtboardsPreview(Option<String>),
     PublicationDuplicatePreview(Option<String>),
     PublicationRelinkPreview(Option<String>, u64, String),
     PublicationRelinkBatch(Option<String>, u64, bool),
@@ -6808,6 +6809,14 @@ impl Post {
                         ));
                     }
                     return Ok(Self::SlideTimingPreview(id.map(str::to_owned)));
+                }
+                if operation == "preview-paste-to-artboards" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Artboard paste review takes JSON options",
+                        ));
+                    }
+                    return Ok(Self::PasteToArtboardsPreview(id.map(str::to_owned)));
                 }
                 if operation == "preview-publication-duplicate" {
                     if query.is_some() {
@@ -8993,6 +9002,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/publication-booklet.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/paste-boards.js" => (
+            include_bytes!("../studio/paste-boards.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/publication-duplicate.js" => (
             include_bytes!("../studio/publication-duplicate.js"),
             "text/javascript; charset=utf-8",
@@ -9686,6 +9699,11 @@ where
             JSON,
             crate::docs_cli::deck_timing::MAX_BODY,
             "Expected slide timing review JSON of at most 8 KiB",
+        ),
+        Post::PasteToArtboardsPreview(..) => (
+            JSON,
+            crate::paste_boards_cli::MAX_BODY,
+            "Expected a bounded artboard paste review",
         ),
         Post::PublicationDuplicatePreview(..) => (
             JSON,

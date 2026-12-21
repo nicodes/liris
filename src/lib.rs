@@ -170,6 +170,7 @@ mod draw_color_edits;
 mod draw_perspective;
 mod draw_selection_sets;
 mod draw_similar;
+mod paste_boards;
 pub use draw_color_edits::{DrawColorEdit, DrawColorReview};
 use draw_perspective::DrawPerspective;
 pub use draw_perspective::{
@@ -177,6 +178,7 @@ pub use draw_perspective::{
     MAX_PERSPECTIVE_PATH_COMMANDS,
 };
 pub use draw_similar::DRAW_SIMILAR_CRITERIA;
+pub use paste_boards::{PasteBoardDestinations, PasteToArtboards};
 mod design_sketch;
 pub use design_sketch::{PreparedSketchDesign, SKETCH_DESIGN_MAX_BYTES, SketchDesignReport};
 mod penpot;
@@ -1169,6 +1171,9 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    PasteToArtboards {
+        spec: PasteToArtboards,
+    },
     DrawSelectionSet {
         edit: draw_selection_sets::Edit,
     },
@@ -2552,6 +2557,7 @@ impl Change {
             | Self::EditMotionController { .. }
             | Self::EditExpression { .. }
             | Self::EditLayerComps { .. }
+            | Self::PasteToArtboards { .. }
             | Self::DrawSelectionSet { .. }
             | Self::ObjectBlend { .. }
             | Self::EditDrawColors { .. }
@@ -3368,6 +3374,7 @@ impl Document {
         grid_recalculations: &mut usize,
     ) -> Result<(), String> {
         match change {
+            Change::PasteToArtboards { spec } => self.paste_to_artboards(&spec)?,
             Change::DrawSelectionSet { edit } => self.edit_draw_selection_sets(edit)?,
             Change::PublicationDuplicate { edit } => self.apply_publication_duplicate(&edit)?,
             Change::Publication { edit } => self.edit_publication(edit)?,

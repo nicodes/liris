@@ -37,6 +37,7 @@ mod material_comments_cli;
 mod material_sbs_cli;
 mod object_blend_cli;
 mod org_cli;
+mod paste_boards_cli;
 mod path_cli;
 mod pdf_cli;
 mod photo;
@@ -351,6 +352,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if workspace == Workspace::Draw && draw_color_edits_cli::VERBS.contains(&verb) {
         return Ok(draw_color_edits_cli::describe(verb));
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && paste_boards_cli::VERBS.contains(&verb)
+    {
+        return Ok(paste_boards_cli::describe(workspace.name(), verb));
     }
     if workspace == Workspace::Draw && draw_similar_cli::VERBS.contains(&verb) {
         return Ok(draw_similar_cli::describe());
@@ -4670,6 +4676,12 @@ fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
                 .copied()
                 .filter(move |_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
         )
+        .chain(
+            paste_boards_cli::VERBS
+                .iter()
+                .copied()
+                .filter(move |_| matches!(workspace, Workspace::Draw | Workspace::Canvas)),
+        )
         .chain(canvas::publication::verbs().filter(move |_| workspace == Workspace::Canvas))
         .chain(
             compound_cli::verbs()
@@ -6071,7 +6083,8 @@ fn run() -> Result<Option<Value>> {
                 ) && asset_links_cli::VERBS.contains(&verb.as_str())
                 || matches!(workspace, Workspace::Draw | Workspace::Canvas)
                     && (gradient_presets_cli::verbs().any(|value| value == verb)
-                        || artwork_find_cli::VERBS.contains(&verb.as_str()))
+                        || artwork_find_cli::VERBS.contains(&verb.as_str())
+                        || paste_boards_cli::VERBS.contains(&verb.as_str()))
                 || matches!(workspace, Workspace::Draw | Workspace::Video)
                     && position_velocity_cli::VERBS.contains(&verb.as_str())
                 || workspace == Workspace::Draw
@@ -6178,6 +6191,11 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Draw && draw_color_edits_cli::VERBS.contains(&input[0].as_str()) {
         return draw_color_edits_cli::run(&input[0], &input[1..]);
+    }
+    if matches!(workspace, Workspace::Draw | Workspace::Canvas)
+        && paste_boards_cli::VERBS.contains(&input[0].as_str())
+    {
+        return paste_boards_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Draw && draw_similar_cli::VERBS.contains(&input[0].as_str()) {
         return draw_similar_cli::run(&input[1..]);

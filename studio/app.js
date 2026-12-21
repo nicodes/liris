@@ -876,7 +876,7 @@ function mount() {
       <button type="button" data-action="board-navigation:next"><span>Next artboard</span><kbd>PgDn</kbd></button>
       <button type="button" data-action="board-navigation:last"><span>Last artboard</span><kbd>End</kbd></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationNativeBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${DrawColorEdits.markup()}${VideoLabelPresets.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${VideoGapsStudio.markup()}${VideoRangeStudio.markup()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationNativeBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${PasteBoardsStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${DrawColorEdits.markup()}${VideoLabelPresets.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${VideoGapsStudio.markup()}${VideoRangeStudio.markup()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   ${pathAnchorsDialog()}
   ${DrawSplitGrid.markup()}
@@ -1802,8 +1802,11 @@ function groupTools() {
   const hint = !count ? 'Choose layers or groups from the list.'
     : supportsArrange() ? `${count} picked. ${mode === 'canvas' && !problem ? 'Create a frame or use Arrange.' : 'Use Arrange to align or distribute.'}`
       : problem || 'Ready to group the selected items.'
+  const pasteBoards = supportsArrange() && artboards().length > 1 && !doc.publication
   return `<div class="group-tools">
     <button type="button" data-action="group-mode" aria-pressed="${grouping}">${icon('layers-3')}${grouping ? 'Done' : 'Select multiple'}</button>
+    ${pasteBoards ? `<button type="button" data-action="paste-to-artboards" aria-haspopup="dialog"
+      ${selectionClipboardIds().length ? '' : 'disabled'}>Paste to artboards…</button>` : ''}
     ${mode==='draw' ? `<button type="button" data-action="draw-color-edits" aria-haspopup="dialog"
       ${(grouping ? !groupPicks.size : !(doc.selection || focusedGroup)) ? 'disabled' : ''}>Edit colors…</button>
       <button type="button" data-action="draw-selection-sets" aria-haspopup="dialog">Saved selections…</button><button type="button" data-action="draw-find-similar" aria-haspopup="dialog" ${!doc.selection || focusedGroup ? 'disabled' : ''}>Find similar…</button>` : ''}
@@ -9297,6 +9300,12 @@ async function publicationAction(action,value,control) {
 function setupPublication() {
   setupPublicationEdition()
   setupPublicationPress()
+  PasteBoardsStudio.mount({
+    current:()=>doc && supportsArrange() && !doc.publication && artboards().length > 1
+      ? {revision:doc.revision,project:projectPrefix,board:activeBoard().id,boards:artboards(),ids:selectionClipboardIds()} : null,
+    request,apply,
+    focus:opener=>focusControl(opener)||focusControl($('[data-action=paste-to-artboards]'))||focusControl($('#stage')),
+  })
   PublicationDuplicateStudio.mount({
     current:()=>{
       const page=mode==='canvas' && publicationPage()
@@ -38203,6 +38212,7 @@ function update(next) {
   PublicationNativeBatch.sync()
   PublicationPackageStudio.sync()
   PublicationDuplicateStudio.sync()
+  PasteBoardsStudio.sync()
   canvasComponentsPanel?.sync()
   canvasPenpotPanel?.sync()
   drawCompoundPanel?.sync()
@@ -40083,6 +40093,7 @@ document.addEventListener('click', async event => {
   else if (['add-board', 'lock-board', 'earlier-board', 'later-board', 'remove-board', 'review-board', 'discard-board'].includes(action)) boardAction(action)
   else if (action === 'layer') layerChange(value)
   else if (action === 'draw-color-edits') DrawColorEdits.open(control)
+  else if (action === 'paste-to-artboards') PasteBoardsStudio.open(control)
   else if (action === 'draw-find-similar') openDrawSimilar(control)
   else if (action === 'draw-symbol-detach') DrawSymbolDetach.open()
   else if (action === 'draw-selection-sets') DrawSelectionSets.open(control.closest('#inspector') ? '#inspector' : '#layers')

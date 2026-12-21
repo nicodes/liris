@@ -6454,3 +6454,17 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   flex-wrap: wrap;
   gap: .4rem;
 }
+
+
+#paste-boards-dialog {
+  box-sizing: border-box;
+  inline-size: min(34rem, calc(100vw - 1.5rem));
+  max-block-size: calc(100dvh - 1.5rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#paste-boards-dialog h2 { margin: 0; }
+#paste-boards-form { display: grid; gap: 0.5rem; }
+#paste-boards-form :is(select,fieldset) { min-inline-size: 0; max-inline-size: 100%; }
+#paste-boards-picker label { display: flex; align-items: center; gap: 0.4rem; }
+.paste-board-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
