@@ -29,6 +29,7 @@ pub(crate) mod quicktime;
 pub(crate) mod recording_preview;
 pub(crate) mod recording_slate;
 pub(crate) mod recordings;
+pub(crate) mod replace_picture;
 pub(crate) mod reverse_keys;
 pub(crate) mod sequence;
 pub(crate) mod source_frames;
@@ -67,6 +68,8 @@ pub(super) const VERBS: &[&str] = &[
     "read-frame-hold",
     "preview-frame-hold",
     "set-frame-hold",
+    "preview-clip-picture-replacement",
+    "replace-clip-picture",
     "set-clip-label",
     "preview-scene-detection",
     "apply-scene-detection",

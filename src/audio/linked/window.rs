@@ -164,3 +164,60 @@ impl Document {
             .is_some_and(|audio| audio.clips.iter().any(|clip| clip.window_link.is_some()))
     }
 }
+
+impl Document {
+    /// Preserve the complete stored PCM window after changing only the picture raster.
+    pub(crate) fn keep_replaced_picture_audio(
+        &mut self,
+        id: &str,
+    ) -> Result<Option<Value>, String> {
+        let Some(audio) = &self.audio else {
+            return Ok(None);
+        };
+        let Some(index) = audio.linked_index(id) else {
+            return Ok(None);
+        };
+        let clip = &audio.clips[index];
+        let layer = &self.layers[self.layer_index(id)?];
+        let span = layer.span.ok_or("Replacement picture needs a timed span")?;
+        let sequence = layer
+            .raster
+            .as_ref()
+            .and_then(|raster| raster.sequence.as_ref())
+            .ok_or("Linked replacement needs a timed source")?;
+        let fps = self.require_timeline()?.fps;
+        let rate = audio.sample_rate;
+        let stored = Timing::of(clip);
+        let calibrated = if super::project(clip, layer, span, None, fps, rate)
+            .is_ok_and(|value| value == stored)
+        {
+            None
+        } else {
+            clip.require_unlocked()?;
+            let picture_frame = sequence
+                .index_at(span.start)
+                .ok_or("Replacement picture start is outside its source")?
+                as u32;
+            let anchor = WindowLink {
+                picture_frame,
+                audio_sample: clip.offset,
+                phase_frame: span.start,
+            };
+            anchor.validate_clip(clip)?;
+            if !anchor
+                .project(clip, layer, span, None, fps, rate)
+                .is_ok_and(|value| value == stored)
+            {
+                return Err("Replacement cannot keep the exact linked audio window. Choose a compatible source window or unlink the recorder first.".into());
+            }
+            Some(anchor)
+        };
+        let review = json!({"id":clip.id,"timeline_samples":[stored.start,stored.start + stored.length],
+            "source_samples":[stored.offset,stored.offset + stored.length],"sample_rate":rate,
+            "window_recalibrated":calibrated.is_some()});
+        if let Some(anchor) = calibrated {
+            self.audio_mut()?.clips[index].window_link = Some(anchor);
+        }
+        Ok(Some(review))
+    }
+}

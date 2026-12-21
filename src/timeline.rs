@@ -21,6 +21,7 @@ pub use paste_keys::{VideoKeyPaste, VideoKeyPasteReport};
 mod reverse_keys;
 pub use reverse_keys::{VideoKeyReverse, VideoKeyReverseReport};
 pub(crate) mod frame_hold;
+pub(crate) mod replace_picture;
 mod source_frames;
 pub use audio_keys::{
     AUDIO_KEY_MAX_FRAMES, AudioKeyChannel, AudioKeyFrame, AudioKeyOptions, AudioKeyPlan,

@@ -761,6 +761,10 @@ pub(super) fn help() -> Value {
         "workflow":"Queue by revision and local MP4 basename. Run or resume from verified originals and checkpoints. The master is published beside the project.",
         "mastering":{"optional_queue_key":{"mastering":{"max_makeup_db":24.0,"aac_headroom_db":0.5,"recover_limiter_loss":false}},"makeup_range":[0.0,30.0],"aac_headroom_range":[0.5,6.0],"maximum_hours":12,
             "report":"pcm_mastering reports full-program measurements before AAC encoding. Optional limiter recovery measures up to three gain candidates within the same makeup cap. Encoded delivery verification is separate."}});
+    help["video_clip_picture_replacement"] = json!({
+        "preview":"GET [PROJECT_PREFIX]/video-clip-picture-replacement?revision=N&clip=ID&source=ID[&source_frame=N][&view=after-last]",
+        "cli_describe":"liris video describe preview-clip-picture-replacement"
+    });
     help["video_frame_hold"] = json!({"review":"GET [PROJECT_PREFIX]/video-frame-hold?revision=N&id=ID[&hold=JSON]","cli_describe":"liris video describe preview-frame-hold"});
     help["episode_publication"] = json!({"endpoint":"POST [PROJECT_PREFIX]/episode-publication?revision=N","actions":["read","edit","caption_file","metadata_file","frame","caption_pass_read","caption_pass_preview","caption_pass_edit"],"cli_describe":"liris video describe read-episode-publication"});
     help["episode_delivery"] = json!({"verify":"POST [PROJECT_PREFIX]/episode-delivery","download":"GET [PROJECT_PREFIX]/episode-delivery/JOB_ID","preset":liris::render_queue::episode::delivery_preset()});
@@ -1811,6 +1815,7 @@ impl Studio {
                 | "video-source-uses"
                 | "video-duplicate-frames"
                 | "video-frame-hold"
+                | "video-clip-picture-replacement"
                 | "through-edits"
                 | "video-gaps"
                 | "video-clip-labels"
@@ -2920,6 +2925,58 @@ impl Studio {
                 .map_err(render_error)?;
                 data["revision"] = json!(revision);
                 Ok(json_reply(StatusCode::OK, data))
+            }
+            "video-clip-picture-replacement" => {
+                let (revision, mut fields) =
+                    revision_query_fields(query, "Video picture replacement")?;
+                let clip = fields
+                    .remove("clip")
+                    .ok_or_else(|| ApiError::invalid("Expected target clip ID"))?;
+                let source = fields
+                    .remove("source")
+                    .ok_or_else(|| ApiError::invalid("Expected saved donor layer ID"))?;
+                let source_frame = fields
+                    .remove("source_frame")
+                    .map(|raw| raw.parse::<u32>())
+                    .transpose()
+                    .map_err(|_| ApiError::invalid("Invalid donor source frame"))?;
+                let view = fields
+                    .remove("view")
+                    .map(|name| crate::video::replace_picture::view(&name))
+                    .transpose()
+                    .map_err(ApiError::invalid)?;
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid(
+                        "Unexpected picture replacement query fields",
+                    ));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if revision != snapshot.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let replacement = liris::PictureReplacement {
+                    source,
+                    source_frame,
+                };
+                if let Some(view) = view {
+                    let png = snapshot
+                        .document
+                        .render_picture_replacement(&clip, &replacement, view)
+                        .map_err(render_error)?;
+                    return Ok(response(StatusCode::OK, PNG, Bytes::from(png)));
+                }
+                let review = snapshot
+                    .document
+                    .preview_picture_replacement(&clip, &replacement)
+                    .map_err(render_error)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":revision,"review":review}),
+                ))
             }
             "video-frame-hold" => {
                 let (revision, mut fields) = revision_query_fields(query, "Video frame hold")?;
@@ -8896,6 +8953,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/video-gaps.js" => (
             include_bytes!("../studio/video-gaps.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/video-replace-picture.js" => (
+            include_bytes!("../studio/video-replace-picture.js"),
             "text/javascript; charset=utf-8",
         ),
         "/video-frame-hold.js" => (

@@ -6098,3 +6098,13 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #inspection-image-previews[hidden] { display:none; }
 #inspection-image-previews figure { min-width:0; margin:0; }
 #inspection-image-previews img { display:block; max-width:100%; height:auto; background:#202a32; }
+
+#replace-picture-dialog { width: min(44rem, calc(100vw - 1.5rem)); overflow-wrap: anywhere; }
+#replace-picture-dialog form { display: grid; grid-template-columns: minmax(0,1fr); gap: .65rem; }
+#replace-picture-dialog :is(header,.cluster) { flex-wrap: wrap; min-width: 0; }
+#replace-picture-dialog :is(button,input,select) { min-width: 0; max-width: 100%; }
+#replace-picture-dialog button { white-space: normal; }
+#replace-picture-dialog select { width: 100%; }
+#replace-picture-results:not([hidden]) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .6rem; }
+#replace-picture-results figure { margin: 0; min-width: 0; }
+#replace-picture-results img { width: 100%; height: auto; display: block; border: 1px solid var(--line); }

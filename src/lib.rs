@@ -383,6 +383,7 @@ pub use timeline::markers::{
 };
 pub use timeline::motion_scene::{MOTION_MAX_KEYS, MOTION_MAX_LAYERS, MOTION_MAX_PIXELS};
 pub use timeline::multicam::{MULTICAM_MAX_ANGLES, MULTICAM_MAX_CUTS, MULTICAM_MAX_PIXELS};
+pub use timeline::replace_picture::{PictureReplacement, PictureReplacementView};
 use timeline::saved_tracks::{AddTrack, SavedTracks, SetTrack};
 pub use timeline::scene_detection::{
     MAX_SCENE_CUTS, SceneCut, SceneDetectionEdit, SceneDetectionOptions, SceneDetectionPlan,
@@ -1908,6 +1909,10 @@ enum Change {
         id: String,
         hold: VideoFrameHold,
     },
+    ReplaceClipPicture {
+        id: String,
+        replacement: PictureReplacement,
+    },
     RetimeClip {
         id: String,
         rate: f64,
@@ -2255,6 +2260,7 @@ impl Change {
             | Self::ClearSpan { id }
             | Self::MoveSpan { id, .. }
             | Self::RetimeClip { id, .. }
+            | Self::ReplaceClipPicture { id, .. }
             | Self::SetFrameHold { id, .. }
             | Self::RenderClipGain { id }
             | Self::SplitLayer { id, .. }
@@ -4075,6 +4081,10 @@ impl Document {
             Change::ClearSpan { id } => self.clear_span(&id)?,
             Change::MoveSpan { id, start } => self.move_span(&id, start)?,
             Change::SetFrameHold { id, hold } => self.set_frame_hold(&id, hold)?,
+            Change::ReplaceClipPicture { id, replacement } => {
+                self.replace_clip_picture(&id, &replacement)?;
+            }
+
             Change::RetimeClip {
                 id,
                 rate,

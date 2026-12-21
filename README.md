@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5f0af2e64aa542a670d9f43163eb5c0a2bb91da17fe19164810ae42fef7f9134 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 962af7934582e21248af9c716c347c1fae2b7b6541045790c84fa66ea1b93d22 -->
 
 # Liris
 
@@ -592,6 +592,18 @@ liris docs clear-freeze-panes budget.json sheet-1 --if-revision 9
 ```
 
 Workbook notes and cell inputs stay unchanged. Each sheet saves its own boundary, and A1 clears both axes. XLSX exchanges ordinary frozen panes. If an imported worksheet has a split, combined split and frozen, or ambiguous pane layout, the cells open with a diagnostic and the unsupported view is omitted.
+
+### Replace a Video clip’s picture on a fixed cut
+
+With a timed raster clip selected, choose **Layer timing → Replace picture**. Pick another saved picture in the same project. For a moving source, enter its zero-based start frame. Review the current and proposed first and last program frames before applying. Undo restores the original picture. The timeline span, layer geometry, effects and current sound stay in place.
+
+```text
+liris video preview-clip-picture-replacement edit.json shot alternate --source-frame 2 --if-revision 7
+liris video preview-clip-picture-replacement edit.json shot alternate --source-frame 2 --view after-last --if-revision 7 > last.png
+liris video replace-clip-picture edit.json shot alternate --source-frame 2 --if-revision 7
+```
+
+Use a same-aspect still or ordinary moving picture already saved as a root layer. A still uses frame zero. Moving donors need enough frames to cover the cut. Preview uses the complete composited frame, up to 1280 × 720. Retime, holds, grouped artwork and multicamera programs are outside this workflow. A linked clip must retain the same sample window. If it cannot, choose a compatible donor or unlink the recorder first.
 
 ### Hold a single picture across a Video clip
 

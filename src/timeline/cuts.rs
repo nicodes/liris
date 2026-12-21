@@ -181,6 +181,9 @@ impl Document {
                 return serde_json::to_value(self.preview_close_video_gap(edit)?)
                     .map_err(|error| error.to_string());
             }
+            Change::ReplaceClipPicture { id, replacement } => {
+                return self.preview_picture_replacement(id, replacement);
+            }
             Change::SetFrameHold { id, hold } => {
                 return serde_json::to_value(self.preview_frame_hold(id, *hold)?)
                     .map_err(|error| error.to_string());

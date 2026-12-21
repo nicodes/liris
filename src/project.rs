@@ -3475,6 +3475,16 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if (expected_revision.is_none() || changes.len() != 1)
+                    && changes
+                        .iter()
+                        .any(|change| matches!(change, Change::ReplaceClipPicture { .. }))
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Picture replacement requires an expected revision and one standalone edit"
+                            .into(),
+                    ));
+                }
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::PunchAudioRange(_)))
