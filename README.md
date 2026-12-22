@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fb8743c3460bf0ce3dbcaae7f93cfb1146b494595635d3c567abde01f7e87697 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4ab60417291beef5d110c656340cc37fe3b05bc5f70a2a78e26b25bb854fd507 -->
 
 # Liris
 
@@ -3118,7 +3118,7 @@ liris photo preview-repair photo.json image protected.png --points '[[60,34]]' -
 liris photo repair photo.json image --points '[[60,34]]' --size 22 --method texture --context-padding 32 --protect-rects '[[54,30,7,7]]' --if-revision 0
 ```
 
-Rectangles use integer `[x,y,width,height]` coordinates with exclusive right and bottom edges. Overlaps count once. Protected pixels retain their original RGBA values. Edge repair also excludes those pixels when estimating the edge, so adding a rectangle can change or prevent a proposal. Other repair methods keep the same sampling context. A fully protected brush is refused.
+Rectangles use integer `[x,y,width,height]` coordinates with exclusive right and bottom edges. Overlaps count once. Protected pixels retain their original RGBA values. Edge repair and Guided corner also skip protected pixels when estimating a boundary, so adding a rectangle can change or prevent the proposal. A fully protected brush is refused.
 
 ### Retouch with the clone stamp
 
