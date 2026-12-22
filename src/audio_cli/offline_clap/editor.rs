@@ -76,7 +76,11 @@ pub(crate) fn run(args: &[String], interact: bool) -> Result<Value> {
         if cancel.requested() {
             return Err("Native CLAP editor review cancelled".into());
         }
-        let (view, before, after) = unpack(&reply, interact)?;
+        let EditorCapture {
+            view,
+            before,
+            after,
+        } = unpack(&reply, interact)?;
         let catalog = PluginParameterCatalog {
             version: 1,
             effect: effect.clone(),
@@ -193,7 +197,14 @@ pub(super) fn rgb_len(width: u32, height: u32) -> Result<usize> {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-fn unpack(reply: &[u8], interact: bool) -> Result<(View, &[u8], Option<&[u8]>)> {
+struct EditorCapture<'a> {
+    view: View,
+    before: &'a [u8],
+    after: Option<&'a [u8]>,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn unpack(reply: &[u8], interact: bool) -> Result<EditorCapture<'_>> {
     let count = reply
         .get(..4)
         .map(|length| u32::from_le_bytes(length.try_into().unwrap()) as usize)
@@ -210,7 +221,11 @@ fn unpack(reply: &[u8], interact: bool) -> Result<(View, &[u8], Option<&[u8]>)> 
         return Err("Isolated CLAP editor returned an invalid pixel count".into());
     }
     let (before, after) = rgb.split_at(len);
-    Ok((view, before, interact.then_some(after)))
+    Ok(EditorCapture {
+        view,
+        before,
+        after: interact.then_some(after),
+    })
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -292,7 +307,7 @@ mod tests {
         sample.extend(body);
         assert!(unpack(&sample, false).is_err());
         sample.extend([0, 1, 2, 3, 4, 5]);
-        assert_eq!(unpack(&sample, false).unwrap().1, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(unpack(&sample, false).unwrap().before, [0, 1, 2, 3, 4, 5]);
         sample[4 + 9] = b'0';
         assert!(unpack(&sample, false).is_err());
         assert!(rgb_len(1025, 1).is_err());
