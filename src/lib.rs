@@ -46,7 +46,7 @@ mod audio;
 pub use audio::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
 pub use audio::{
     audition_sample, consolidate, plugin_bounce, punch, roundtrip, stereo_review, strip_silence,
-    take_timing, waveform_sync,
+    take_timing, transients, waveform_sync,
 };
 mod boolean;
 mod bounded_output;

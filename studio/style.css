@@ -6533,3 +6533,17 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   top: clamp(0px, var(--guide-position), calc(100% - 1px));
   border-top: 1px dashed;
 }
+
+
+#audio-transient-dialog {
+  box-sizing: border-box;
+  inline-size: min(32rem, calc(100vw - 1.5rem));
+  max-block-size: calc(100dvh - 1.5rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#audio-transient-dialog h2 { margin: 0; }
+#audio-transient-result select { max-inline-size: 100%; }
+.audio-transient-fields { display: grid; gap: 0.4rem; margin-block-end: 0.5rem; }
+.audio-transient-fields input { max-inline-size: 100%; }
+.audio-transient-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-block-start: 0.5rem; }

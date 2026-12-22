@@ -12,6 +12,7 @@ mod punch;
 mod revisions;
 mod roundtrip;
 mod stereo_review;
+mod transients;
 mod vector_pdf;
 use crate::audio::{AudioFormat, beat_export::Format as BeatExport, midi_import};
 use crate::photo::{LayeredFormat, PHOTOSHOP_MEDIA, RasterInput};
@@ -1221,6 +1222,10 @@ pub(super) fn help() -> Value {
         "read_only":true,
         "scope":"Validate a saved CLAP editor observation without loading any module or changing a project."
     });
+    help["audio_transients"] = json!({
+        "review":"GET [PROJECT_PREFIX]/audio-transients?revision=N&clip=ID&from=N&to=N[&sensitivity=0.5]",
+        "scope":"Read-only review of probable attacks in saved dry PCM. Studio seeks the local playhead and can explicitly audition the saved mix."
+    });
     help["audio_stereo_review"] = json!({
         "read":"GET [PROJECT_PREFIX]/stereo-mix-review?revision=N&start=SAMPLE&end=SAMPLE[&window_ms=N]",
         "mono":"GET [PROJECT_PREFIX]/stereo-mix-review.wav?revision=N&start=SAMPLE&end=SAMPLE",
@@ -1827,6 +1832,9 @@ impl Studio {
         }
         if endpoint == "extensions" {
             return extensions::list(self, query);
+        }
+        if endpoint == "audio-transients" {
+            return transients::review(self, id, query);
         }
         if endpoint == "preview-waveform-sync" {
             let (revision, mut fields) =
@@ -9016,6 +9024,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/audio-roundtrip.js" => (
             include_bytes!("../studio/audio-roundtrip.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/audio-transients.js" => (
+            include_bytes!("../studio/audio-transients.js"),
             "text/javascript; charset=utf-8",
         ),
         "/audio-mixer.js" => (

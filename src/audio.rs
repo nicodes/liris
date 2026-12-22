@@ -46,6 +46,7 @@ mod sequence;
 mod stems;
 pub mod stereo_review;
 pub mod strip_silence;
+pub mod transients;
 use sequence::Sequence;
 pub(crate) use sequence::SequenceEdit;
 pub use sequence::{

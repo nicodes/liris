@@ -30,6 +30,7 @@ pub(crate) mod stereo_review;
 pub(crate) mod strip_preset;
 pub(crate) mod strip_silence;
 pub(crate) mod track_print;
+pub(crate) mod transients;
 pub(crate) mod unique_pattern;
 pub(crate) mod vst3;
 
@@ -74,6 +75,7 @@ pub(super) const VERBS: &[&str] = &[
     "render-clip-gain",
     range_audition::VERB,
     stereo_review::VERB,
+    transients::VERB,
     editor_report::VERB,
     "export-mix-strip",
     "inspect-mix-strip",

@@ -134,6 +134,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Audio],
+        &["find-transients"],
+        "audio-transients",
+        "Find audio transients",
+    ),
+    StudioLink::new(
+        &[Audio],
         &["preview-waveform-sync", "apply-waveform-sync"],
         "audio-waveform-sync",
         "Synchronize waveform",

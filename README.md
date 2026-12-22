@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cff23c436df6a80c72c930711875094bf5ecaeb65b17a28a5ced5d5daf64ba37 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0f15b6ec780bfaa93d734568c262828ab2643ea5916bde66788a7188b54ac2ab -->
 
 # Liris
 
@@ -4299,6 +4299,18 @@ liris audio review-stereo-mix session.json --from 48000 --to 96000 --if-revision
 ```
 
 The range includes its first sample and excludes its end. The review uses the saved stereo master mix, including routing, processing and automation. A request covers up to eight seconds and reports windows of 50 to 1000 milliseconds. The mono signal is the arithmetic mean of the left and right samples. Correlation is a normalized zero-lag comparison and is unavailable in a window with a digitally silent channel. Sample peaks above full scale describe the rendered samples. Metering and audition leave the saved project untouched.
+
+### Find transients in a saved clip
+
+In **Audio**, select a recorded PCM clip and open **Find transients** in its inspector. Enter a timeline sample range and sensitivity, then choose **Find transients**. Use **Previous attack**, **Next attack** or **Jump to attack** to place the local playhead. **Play saved mix at attack** auditions up to one second from the selected result. The audition uses the saved mix.
+
+```sh
+liris audio find-transients session.json recording --from 320 --to 6220 --if-revision 1
+liris audio find-transients session.json recording --from 320 --to 6220 --at 800 --seek next --if-revision 1
+liris audio find-transients session.json recording --from 320 --to 6220 --at 2720 --seek exact --if-revision 1
+```
+
+The scan detects probable attacks from abrupt peak rises in the saved PCM, before clip gain, fades and mixer processing. Sensitivity ranges from 0 to 1 and defaults to 0.5. Higher sensitivity can pick up quieter attacks. The detector takes the strongest channel and groups close candidates. Review a half-open range of up to eight seconds inside the clip trim. Each result gives an absolute timeline sample, a source sample and a zero-based channel. Previous and next skip the anchor itself. Exact seek reports a result only where an attack was detected. Review and navigation do not edit the saved project.
 
 ### Listen to a saved mixer range
 

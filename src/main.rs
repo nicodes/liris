@@ -374,6 +374,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Audio && verb == audio::editor_report::VERB {
         return Ok(audio::editor_report::describe());
     }
+    if workspace == Workspace::Audio && verb == audio::transients::VERB {
+        return Ok(audio::transients::describe());
+    }
     if workspace == Workspace::Audio && verb == audio::stereo_review::VERB {
         return Ok(audio::stereo_review::describe());
     }
@@ -6445,6 +6448,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && input[0] == audio::editor_report::VERB {
         return audio::editor_report::run(&input[1..]);
+    }
+    if workspace == Workspace::Audio && input[0] == audio::transients::VERB {
+        return audio::transients::run(&input[1..]);
     }
     if workspace == Workspace::Audio && input[0] == audio::stereo_review::VERB {
         return audio::stereo_review::run(&input[1..]);

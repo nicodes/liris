@@ -1630,6 +1630,12 @@ function mount() {
   setupAudioHeal()
   setupAudioClipGain()
   setupAudioWaveformSync()
+  AudioTransients.mount({
+    current:()=>mode==='audio' && doc ? {prefix:projectPrefix,revision:doc.revision,clip:currentAudioClip(),rate:audioRate()} : null,
+    head:audioPosition,seek:seekAudio,request,play:playSavedAudio,
+    playing:()=>Boolean(audioAudition?.transientReview),stop:()=>stopAudio(false),
+    focus:opener=>focusControl(opener)||focusControl($('[data-action=audio-transients]'))||focusControl($('#audio-stage')),
+  })
   AudioRoundtrip.mount({
     request,download:saveDownload,reload:reloadState,
     scope:()=>mode==='audio' && !doc?.timeline && doc?.audio ? {
@@ -5651,6 +5657,7 @@ const finderButtons = {
   'video-range-edit': ['#video-range-open','#video-range-dialog'],
   'audio-editor-report': ['[data-action="audio-editor-report"]','#audio-editor-report'],
   'audio-roundtrip': ['[data-action="audio-roundtrip"]','#audio-roundtrip-dialog'],
+  'audio-transients': ['[data-action="audio-transients"]','#audio-transient-dialog'],
   'audio-waveform-sync': ['[data-action="audio-waveform-sync"]','#audio-waveform-sync-dialog'],
   'audio-unique-pattern': ['[data-beats="placement-unique"]','#beats-unique-pattern'],
   'audio-pattern-split': ['[data-beats="placement-split-authored"]','#beats-split-pattern'],
@@ -19231,7 +19238,7 @@ function audioStage() {
         <div id="audio-playhead" aria-hidden="true"></div>
       </div>
     </div>
-  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${AudioPunch.markup()}${audioHealDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${AudioRoundtrip.markup()}${beatNoteToolDialog()}${beatUniquePatternDialog()}${beatSplitPatternDialog()}`
+  </section>${midiImportDialog()}${audioRecordingDialog()}${audioMixerDialog()}${audioConsolidateDialog()}${audioRepeatDialog()}${AudioPunch.markup()}${audioHealDialog()}${audioClipGainDialog()}${audioWaveformSyncDialog()}${AudioTransients.markup()}${AudioRoundtrip.markup()}${beatNoteToolDialog()}${beatUniquePatternDialog()}${beatSplitPatternDialog()}`
 }
 
 function audioConsolidateDialog() {
@@ -19981,6 +19988,7 @@ function audioInspector() {
     <div class="audio-clip-actions">
       ${!doc.timeline ? `<button type="button" data-action="audio-punch" aria-haspopup="dialog"
         ${itemLocked(clip) || clip.linked_layer || audioClips().length<2 ? 'disabled' : ''}>Punch in…</button>` : ''}
+      <button type="button" data-action="audio-transients" aria-haspopup="dialog">Find transients…</button>
       <button type="button" data-action="audio-waveform-sync" aria-haspopup="dialog"
         ${itemLocked(clip) || clip.linked_layer || audioClips().length < 2 ? 'disabled' : ''}>Synchronize waveform…</button>
       <button type="button" data-action="audio-mute" ${itemLocked(clip) ? 'disabled' : ''}>${clip.muted ? 'Unmute' : 'Mute'}</button>
@@ -20171,6 +20179,7 @@ function syncAudioTransport() {
   const end = audioLength()
   const position = audioPosition()
   $('#audio-time').textContent = audioTime(position)
+  AudioTransients.syncNavigation(position)
   for (const id of ['audio-frame', 'audio-scrub']) {
     const input = $('#' + id)
     input.max = end
@@ -20773,6 +20782,7 @@ async function audioAction(action, value, control) {
   else if (action === 'audio-consolidate') { if (!busy) openAudioConsolidate() }
   else if (action === 'audio-editor-report') AudioEditorReport.open(control)
   else if (action === 'audio-roundtrip') AudioRoundtrip.open(control)
+  else if (action === 'audio-transients') { if (!busy) AudioTransients.open(control) }
   else if (action === 'audio-waveform-sync') { if (!busy) openAudioWaveformSync() }
   else if (action === 'audio-punch') { if (!busy) AudioPunch.open(control) }
   else if (action === 'audio-repeat') { if (!busy) openAudioRepeat() }
@@ -38134,6 +38144,7 @@ function update(next) {
   const meshPlace = $('#project-menu [data-action="sculpt-place"]')
   meshPlace.disabled = Boolean(doc.sculpt)
   audioHead = Math.min(audioHead, audioLength())
+  AudioTransients.sync()
   audioClipId = currentAudioClip()?.id
   for (const key of audioDrafts.keys()) {
     if (!audioClips().some(clip => key.startsWith(clip.id + ':'))) audioDrafts.delete(key)
