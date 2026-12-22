@@ -37,6 +37,11 @@ const PublicationNativeBatch = (() => {
     for (const node of field('slots').querySelectorAll('small')) node.textContent = ''
   }
 
+  function invalidateSelection() {
+    session.allowPartialPage = false
+    invalidate()
+  }
+
   function sync() {
     field('open').hidden = !available()
     const state = session
@@ -47,13 +52,14 @@ const PublicationNativeBatch = (() => {
     }
     const stale = doc.revision !== state.revision
     if (stale && state.kind !== 'apply') {
-      invalidate()
+      invalidateSelection()
       state.message = 'The publication changed. Review the latest revision and check the selection again.'
     }
     const pending = Boolean(state.kind)
     field('source').disabled = pending
     field('placements').disabled = pending
     field('partial-label').hidden = !slots().some(slot=>slot.cached_artwork_requires_page_trim && state.ids.has(slot.id))
+    field('partial').checked = state.allowPartialPage
     field('preview').disabled = stale || pending || !state.source || !state.ids.size || state.ids.size > 8
     field('refresh').hidden = !stale
     field('refresh').disabled = pending
@@ -135,7 +141,7 @@ const PublicationNativeBatch = (() => {
         state.revision = doc.revision
         const count = state.ids.size
         state.ids.clear()
-        invalidate()
+        invalidateSelection()
         placements()
         state.message = `${count} cached pictures restored · Revision ${doc.revision}. Use Undo to revert the batch.`
       } else if (result.revision === state.revision && doc.revision === state.revision) {
@@ -160,8 +166,7 @@ const PublicationNativeBatch = (() => {
       if (menu.matches(':popover-open')) menu.hidePopover()
       session = {prefix:projectPrefix,revision:doc.revision,ids:new Set(),proofs:new Set(),message:''}
       field('source').value = ''
-      field('partial').checked = false
-      invalidate()
+      invalidateSelection()
       placements()
       field('dialog').showModal()
       sync()
@@ -175,8 +180,8 @@ const PublicationNativeBatch = (() => {
     field('close').addEventListener('click',()=>field('dialog').close())
     field('source').addEventListener('change',event=>{
       const file = event.target.files[0]
-      invalidate()
       session.source = file?.size > 0 && file.size <= sizeLimit ? file : null
+      invalidateSelection()
       session.message = session.source ? 'Select artwork slots to review.' : 'Choose a nonempty native file of at most 16 MiB.'
       sync()
     })
@@ -184,11 +189,7 @@ const PublicationNativeBatch = (() => {
       const input = event.target
       if (input.checked) session.ids.add(input.value)
       else session.ids.delete(input.value)
-      if (!slots().some(slot=>slot.cached_artwork_requires_page_trim && session.ids.has(slot.id))) {
-        session.allowPartialPage = false
-        field('partial').checked = false
-      }
-      invalidate()
+      invalidateSelection()
       session.message = session.ids.size > 8 ? 'Choose at most eight placements.' : 'Review the selected placements.'
       sync()
     })
@@ -210,7 +211,7 @@ const PublicationNativeBatch = (() => {
         state.revision = doc.revision
         const current = new Set(slots().map(slot=>slot.id))
         state.ids = new Set([...state.ids].filter(id=>current.has(id)))
-        invalidate()
+        invalidateSelection()
         placements()
         state.message = `Revision ${state.revision} loaded. Review the selected placements.`
       } catch (error) {
