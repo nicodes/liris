@@ -10,12 +10,21 @@ use crate::{EditBatch, ProjectEdit, ProjectError, ProjectFile};
 use super::{Engine, Frame, IdmlLinkedAsset, Publication, STANDARD, Value, json};
 use crate::publication::idml::{IDML_MAX_BYTES, NativeAssetPlacement, verify_cached_artwork};
 
+/// Options for reviewing a selected set of native artwork caches.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeArtworkBatchOptions<'a> {
+    pub proof_page: Option<&'a str>,
+    pub allow_partial_page: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {
     source_digest: String,
     record: NativeAssetPlacement,
     pub(super) media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) partial_page: Option<[f64; 2]>,
 }
 
 impl Binding {
@@ -29,18 +38,39 @@ impl Binding {
         let record = asset.native_placement.as_ref()?;
         let info = asset.cached_rendition.as_ref()?;
         let source_digest = source_digest?;
-        if info.graphic_uid != record.graphic_uid || !matches_frame(layout, frame, record) {
+        if info.graphic_uid != record.graphic_uid || !matches_record(layout, frame, record) {
             return None;
         }
+        let partial_page = if frame.fully_on_page(layout) {
+            None
+        } else {
+            frame.trim_native_to_page(layout)?;
+            Some([layout.width_mm, layout.height_mm])
+        };
         Some(Self {
             source_digest: source_digest.into(),
             record: record.clone(),
             media_type: info.media_type.into(),
+            partial_page,
         })
+    }
+
+    pub(super) fn partial_frame(&self, layout: &Publication, frame: &Frame) -> Option<Frame> {
+        if self.partial_page != Some([layout.width_mm, layout.height_mm])
+            || !matches_record(layout, frame, &self.record)
+            || frame.fully_on_page(layout)
+        {
+            return None;
+        }
+        frame.trim_native_to_page(layout)
     }
 }
 
 fn matches_frame(layout: &Publication, frame: &Frame, record: &NativeAssetPlacement) -> bool {
+    matches_record(layout, frame, record) && frame.fully_on_page(layout)
+}
+
+fn matches_record(layout: &Publication, frame: &Frame, record: &NativeAssetPlacement) -> bool {
     frame.valid(layout)
         && frame.page == format!("page-{}", record.page)
         && frame.rotation_degrees.is_none()
@@ -53,10 +83,6 @@ fn matches_frame(layout: &Publication, frame: &Frame, record: &NativeAssetPlacem
                 record.clip_width_mm,
                 record.clip_height_mm,
             ]
-        && frame.x_mm >= 0.0
-        && frame.y_mm >= 0.0
-        && frame.x_mm + frame.width_mm <= layout.width_mm + 0.000_1
-        && frame.y_mm + frame.height_mm <= layout.height_mm + 0.000_1
 }
 
 pub(in crate::publication) fn digest(bytes: &[u8]) -> String {
@@ -94,7 +120,7 @@ impl ProjectFile {
                 "This artwork is already resolved. Remove its replacement before placing the cached picture",
             ));
         }
-        let binding = slot.native_cache.as_ref().ok_or_else(||
+        let binding = slot.native_cache.as_ref().filter(|binding| binding.partial_page.is_none()).ok_or_else(||
             invalid("No verified cache binding. Recover the original native stories with this version to review supported cached artwork"))?;
         let frame = slot
             .placement

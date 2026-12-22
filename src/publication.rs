@@ -11,6 +11,7 @@ pub(crate) use artwork_relink::batch::ReviewedArtwork;
 pub use artwork_relink::batch::{
     ARTWORK_BATCH_MAX_BYTES, ARTWORK_BATCH_MAX_FILES, ARTWORK_BATCH_MAX_USES, ArtworkSelection,
 };
+pub use artwork_relink::native::NativeArtworkBatchOptions;
 pub use booklet::{
     PublicationBooklet, PublicationBookletKind, PublicationBookletOptions, PublicationBookletPage,
     PublicationBookletSide,

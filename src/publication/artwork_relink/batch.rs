@@ -473,7 +473,7 @@ impl Document {
                 let image = normalized[*index]
                     .as_ref()
                     .expect("matched files were decoded");
-                let result = candidate.install_publication_artwork(uses[*at].id, |frame| {
+                let result = candidate.install_publication_artwork(uses[*at].id, false, |frame| {
                     work = work.saturating_add(u64::from(image.width) * u64::from(image.height));
                     if work > MAX_RASTER_EDIT_PIXELS {
                         return Err(
@@ -554,6 +554,7 @@ mod tests {
                 source_group: group,
                 native_cache: None,
                 placement: Some(frame(page, 28.0)),
+                visible_native_bounds_mm: None,
                 layer: None,
             });
         }
@@ -757,7 +758,7 @@ mod tests {
             doc.review_artwork_batch(&input).unwrap().report["rejected_uses"],
             json!(["back"])
         );
-        doc.install_publication_artwork("front", |frame| {
+        doc.install_publication_artwork("front", false, |frame| {
             let mut work = 0;
             let image = normalize_publication_artwork(&chart(), &mut work)?;
             frame.fit_image(&image, &mut work)

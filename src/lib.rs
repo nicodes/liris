@@ -165,15 +165,15 @@ pub use extensions::{
 mod publication;
 pub use publication::{
     ARTWORK_BATCH_MAX_BYTES, ARTWORK_BATCH_MAX_FILES, ARTWORK_BATCH_MAX_USES, ArtworkSelection,
-    IDML_MAX_BYTES, IdmlReport, InDesignInspection, NativeCachedRaster, NativeCachedRasterInfo,
-    NativeInDesignProvenance, PRESS_PROFILE_MAX_BYTES, PUBLICATION_ARTWORK_SOURCE_MAX_BYTES,
-    PreparedIdml, PublicationBooklet, PublicationBookletKind, PublicationBookletOptions,
-    PublicationBookletPage, PublicationBookletSide, PublicationDuplicate, PublicationEditionFormat,
-    PublicationEditionOptions, PublicationEditionReport, PublicationNumberStyle,
-    PublicationNumberedPage, PublicationNumbering, PublicationOverset, PublicationPressOptions,
-    PublicationPressReport, PublicationProof, PublicationProofOptions, PublicationSection,
-    PublicationSectionEdit, extract_indesign_cached_raster, inspect_indesign,
-    inspect_indesign_page, is_indesign_binary,
+    IDML_MAX_BYTES, IdmlReport, InDesignInspection, NativeArtworkBatchOptions, NativeCachedRaster,
+    NativeCachedRasterInfo, NativeInDesignProvenance, PRESS_PROFILE_MAX_BYTES,
+    PUBLICATION_ARTWORK_SOURCE_MAX_BYTES, PreparedIdml, PublicationBooklet, PublicationBookletKind,
+    PublicationBookletOptions, PublicationBookletPage, PublicationBookletSide,
+    PublicationDuplicate, PublicationEditionFormat, PublicationEditionOptions,
+    PublicationEditionReport, PublicationNumberStyle, PublicationNumberedPage,
+    PublicationNumbering, PublicationOverset, PublicationPressOptions, PublicationPressReport,
+    PublicationProof, PublicationProofOptions, PublicationSection, PublicationSectionEdit,
+    extract_indesign_cached_raster, inspect_indesign, inspect_indesign_page, is_indesign_binary,
 };
 use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
 pub use publication::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
@@ -1236,6 +1236,8 @@ enum Change {
     RelinkPublicationArtwork {
         id: String,
         image_data: String,
+        #[serde(default)]
+        trim_native_to_page: bool,
     },
     PublicationIndex {
         edit: IndexEdit,
@@ -3441,9 +3443,16 @@ impl Document {
             Change::Envelope { edit } => self.edit_envelope(edit)?,
             Change::Component { edit } => self.edit_component(edit, text_work)?,
             Change::Story { edit } => self.edit_publication_story(edit)?,
-            Change::RelinkPublicationArtwork { id, image_data } => {
-                self.relink_publication_artwork_base64(&id, &image_data, processed_pixels)?
-            }
+            Change::RelinkPublicationArtwork {
+                id,
+                image_data,
+                trim_native_to_page,
+            } => self.relink_publication_artwork_base64(
+                &id,
+                &image_data,
+                trim_native_to_page,
+                processed_pixels,
+            )?,
             Change::PublicationIndex { edit } => self.edit_publication_index(edit)?,
             Change::ImportPdf { data, replace } => {
                 self.attach_pdf(PdfInput::from_base64(&data)?, replace)?

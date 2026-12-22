@@ -2,7 +2,8 @@ use std::path::Path;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::{
-    EditBatch, PUBLICATION_ARTWORK_SOURCE_MAX_BYTES, ProjectEdit, ProjectError, ProjectFile,
+    EditBatch, NativeArtworkBatchOptions, PUBLICATION_ARTWORK_SOURCE_MAX_BYTES, ProjectEdit,
+    ProjectError, ProjectFile,
 };
 use serde_json::{Value, json};
 
@@ -260,7 +261,7 @@ pub(super) fn describe_cached(verb: &str) -> Option<Value> {
         "options":[crate::option("if-revision","nonnegative-integer",true),if applying {crate::option("plan","review-token",true)} else {crate::option("proof-output","new-png-file",false)}],
         "requires_revision":true,
         "examples":[format!("liris canvas {verb} book.json imported-graphic-1 original.indd --if-revision 0 {action}")],
-        "behavior":"After a fresh native Story recovery, review the cached JPEG or supported TIFF belonging to a verified missing artwork frame. Supply the exact original source and revision. Review reports cached and original pixel sizes and whether the cache is reduced. Optional PNG proof shows the verified native crop including transparent padding, or centered cover for JPEG when the viewport is unavailable. Native clipping paths and effects are unsupported. Apply repeats the source and uses the returned plan token as one Undo step. TIFF requires a verified crop and uses 8-bit gray/RGB with optional straight RGBA alpha, standard sample order, uncompressed or LZW strips and no custom color profile. It is placed as metadata-free PNG, with up to one row of verified proxy rounding. Linked files are never opened.",
+        "behavior":"After a fresh native Story recovery, review the cached JPEG or supported TIFF belonging to a verified missing artwork frame. Supply the exact original source and revision. Review reports cached and original pixel sizes and whether the cache is reduced. Optional PNG proof shows the verified native viewport with transparent padding or a supported legacy clipping path. JPEG without a verified viewport uses centered cover. Apply repeats the source and uses the returned plan token as one Undo step. TIFF requires a verified crop and uses 8-bit gray/RGB with optional straight RGBA alpha, standard sample order, uncompressed or LZW strips and no custom color profile. It is placed as metadata-free PNG, with up to one row of verified proxy rounding. Linked files are never opened.",
         "maximum_source_bytes":liris::IDML_MAX_BYTES
     }))
 }
@@ -337,6 +338,7 @@ pub(super) fn describe_native_batch(verb: &str) -> Option<Value> {
     let mut options = vec![
         crate::option("use", SLOT.1, true),
         crate::option("if-revision", "nonnegative-integer", true),
+        crate::option("allow-partial-page", "boolean", false),
     ];
     if applying {
         options.push(crate::option("plan", "review-token", true));
@@ -348,10 +350,10 @@ pub(super) fn describe_native_batch(verb: &str) -> Option<Value> {
     }
     Some(json!({
         "verb":verb,
-        "syntax":format!("liris canvas {verb} PROJECT ORIGINAL_INDD_OR_INDT --use SLOT [--use SLOT …] --if-revision N {suffix}"),
+        "syntax":format!("liris canvas {verb} PROJECT ORIGINAL_INDD_OR_INDT --use SLOT [--use SLOT …] --if-revision N [--allow-partial-page true] {suffix}"),
         "arguments":[crate::argument("project","project-file",true),crate::argument("source","original-indd-or-indt-file-or-stdin",true)],
         "options":options, "requires_revision":true,
-        "behavior":"Review 1–8 explicitly selected artwork slots against the exact original native source. Read diagnostics for every selected or skipped slot. Every selected slot must be ready before you can apply. Reuse the same source, selection and revision with the returned token. Restore supported JPEG and TIFF caches together in one Undo step. Combined proofs show all selected placements on the chosen page. Caches can be reduced. TIFF requires a verified crop and is placed as PNG. Verified native viewports retain scale, offset and padding. Other supported placements use centered cover. Native clipping paths and effects are unsupported.",
+        "behavior":"Review 1–8 explicitly selected artwork slots against the exact original native source. Every selected slot must be ready before you can apply. Restore supported JPEG and TIFF caches together in one Undo step. Placements that cross the page edge require --allow-partial-page true in review and apply. The option crops a verified viewport at the original page edges. Combined proofs show all selected placements on the chosen page. Caches can be reduced. TIFF requires a verified crop and is placed as PNG. Verified viewports retain scale, offset, padding and supported clipping paths. JPEG without a verified viewport uses centered cover.",
         "examples":[format!("liris canvas {verb} book.json original.indt --use imported-graphic-1 --use imported-graphic-2 --if-revision 0 {}",if applying {r#"--plan "$plan""#} else {"--proof-page page-1 --proof-output review.png"})],
         "maximum_source_bytes":liris::IDML_MAX_BYTES,
     }))
@@ -368,6 +370,7 @@ pub(super) fn run_native_batch(
     let applying = verb == NATIVE_BATCH_VERBS[1];
     let mut ids = Vec::new();
     let (mut revision, mut plan, mut page, mut output) = (None, None, None, None);
+    let mut allow_partial_page = None;
     for pair in fields.chunks(2) {
         match pair {
             [flag, value] if flag == "--use" => ids.push(value.clone()),
@@ -382,6 +385,13 @@ pub(super) fn run_native_batch(
             }
             [flag, value] if flag == "--proof-output" && !applying && output.is_none() => {
                 output = Some(Path::new(value))
+            }
+            [flag, value] if flag == "--allow-partial-page" && allow_partial_page.is_none() => {
+                allow_partial_page = Some(
+                    value
+                        .parse::<bool>()
+                        .map_err(|_| "Use true or false with --allow-partial-page")?,
+                )
             }
             _ => return Err("Unknown or repeated native cache batch option".into()),
         }
@@ -405,7 +415,17 @@ pub(super) fn run_native_batch(
     }
     let bytes = super::idml::read_source(source)?;
     let (mut report, proof) = project
-        .publication_cached_artwork_batch(revision, &ids, &bytes, plan, page, || false)
+        .publication_cached_artwork_batch_with_options(
+            revision,
+            &ids,
+            &bytes,
+            plan,
+            NativeArtworkBatchOptions {
+                proof_page: page,
+                allow_partial_page: allow_partial_page.unwrap_or(false),
+            },
+            || false,
+        )
         .map_err(|e| e.to_string())?;
     if let Some((path, png)) = output.zip(proof) {
         let bytes = snapshot

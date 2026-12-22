@@ -1601,6 +1601,7 @@ impl Studio {
                 ids,
                 plan,
                 proof_page,
+                allow_partial_page,
             } => {
                 let (_, path) = self.map_project(project.as_deref())?;
                 let _slot = Arc::clone(&self.png_exports)
@@ -1609,12 +1610,15 @@ impl Studio {
                         ApiError::unavailable("Studio is rendering another export. Try again.")
                     })?;
                 let (mut report, png) = ProjectFile::new(path)
-                    .publication_cached_artwork_batch(
+                    .publication_cached_artwork_batch_with_options(
                         revision,
                         &ids,
                         &body,
                         plan.as_deref(),
-                        proof_page.as_deref(),
+                        liris::NativeArtworkBatchOptions {
+                            proof_page: proof_page.as_deref(),
+                            allow_partial_page,
+                        },
                         || cancelled.load(Ordering::Relaxed),
                     )
                     .map_err(ApiError::edit)?;

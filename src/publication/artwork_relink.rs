@@ -38,6 +38,8 @@ pub(super) struct ArtworkSlot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     placement: Option<Frame>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    visible_native_bounds_mm: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     layer: Option<String>,
 }
 
@@ -196,6 +198,59 @@ impl Frame {
             ])
         })
     }
+
+    fn fully_on_page(&self, layout: &Publication) -> bool {
+        self.x_mm >= 0.0
+            && self.y_mm >= 0.0
+            && self.x_mm + self.width_mm <= layout.width_mm + 0.000_1
+            && self.y_mm + self.height_mm <= layout.height_mm + 0.000_1
+    }
+
+    fn trim_native_to_page(&self, layout: &Publication) -> Option<Self> {
+        let left = self.x_mm.max(0.0);
+        let top = self.y_mm.max(0.0);
+        let right = (self.x_mm + self.width_mm).min(layout.width_mm);
+        let bottom = (self.y_mm + self.height_mm).min(layout.height_mm);
+        self.crop_native_to_bounds([left, top, right - left, bottom - top])
+    }
+
+    fn bounds_mm(&self) -> [f64; 4] {
+        [self.x_mm, self.y_mm, self.width_mm, self.height_mm]
+    }
+
+    fn crop_native_to_bounds(&self, [left, top, w, h]: [f64; 4]) -> Option<Self> {
+        let [x, y, width, height] = self.bounds_mm();
+        let (right, bottom) = (left + w, top + h);
+        if ![left, top, right, bottom].into_iter().all(f64::is_finite)
+            || left < x
+            || top < y
+            || right > x + width + 0.000_1
+            || bottom > y + height + 0.000_1
+            || [left, top, w, h] == self.bounds_mm()
+            || !(0.25..=width + 0.000_1).contains(&w)
+            || !(0.25..=height + 0.000_1).contains(&h)
+        {
+            return None;
+        }
+        let mut trimmed = self.clone();
+        let viewport = match trimmed.native_image_geometry.as_mut()? {
+            NativeImageGeometry::Verified { viewport }
+            | NativeImageGeometry::VerifiedClipping { viewport, .. } => viewport,
+            NativeImageGeometry::UnsupportedClipping => return None,
+        };
+        let [u0, v0, u1, v1] = viewport.rect;
+        viewport.rect = [
+            u0 + (left - x) / width * (u1 - u0),
+            v0 + (top - y) / height * (v1 - v0),
+            u1 - (x + width - right) / width * (u1 - u0),
+            v1 - (y + height - bottom) / height * (v1 - v0),
+        ];
+        trimmed.x_mm = left;
+        trimmed.y_mm = top;
+        trimmed.width_mm = w;
+        trimmed.height_mm = h;
+        viewport.valid().then_some(trimmed)
+    }
 }
 
 impl ArtworkSlot {
@@ -287,6 +342,7 @@ impl ArtworkSlot {
                         native_digest,
                     ),
                     placement,
+                    visible_native_bounds_mm: None,
                     layer: None,
                 }
             })
@@ -326,6 +382,14 @@ impl ArtworkSlot {
                             .iter()
                             .any(|layer| layer.id == id && matches!(layer.kind, Shape::Raster))
                 })
+                || slot.visible_native_bounds_mm.is_some_and(|bounds| {
+                    slot.layer.is_none()
+                        || slot
+                            .placement
+                            .as_ref()
+                            .and_then(|frame| frame.crop_native_to_bounds(bounds))
+                            .is_none()
+                })
             {
                 return Err("Invalid imported artwork slot or replacement layer".into());
             }
@@ -346,7 +410,11 @@ impl ArtworkSlot {
                 }
             }
             if let Some(binding) = &self.native_cache {
-                map.insert("cached_artwork_format".into(), json!(binding.media_type));
+                if binding.partial_page.is_some() {
+                    map.insert("cached_artwork_requires_page_trim".into(), json!(true));
+                } else {
+                    map.insert("cached_artwork_format".into(), json!(binding.media_type));
+                }
             }
         }
         value["status"] = json!(if self.layer.is_some() {
@@ -441,6 +509,7 @@ impl Publication {
                     .any(|layer| &layer.id == id && matches!(layer.kind, Shape::Raster))
             }) {
                 slot.layer = None;
+                slot.visible_native_bounds_mm = None;
             }
         }
     }
@@ -488,6 +557,7 @@ impl Document {
         &mut self,
         id: &str,
         image_data: &str,
+        trim_native_to_page: bool,
         pixels: &mut u64,
     ) -> Result<(), String> {
         if image_data.len() > PUBLICATION_ARTWORK_SOURCE_MAX_BYTES.div_ceil(3) * 4 {
@@ -496,13 +566,14 @@ impl Document {
         let bytes = STANDARD
             .decode(image_data)
             .map_err(|_| "Invalid base64 replacement artwork")?;
-        self.relink_publication_artwork(id, &bytes, pixels)
+        self.relink_publication_artwork(id, &bytes, trim_native_to_page, pixels)
     }
 
     fn relink_publication_artwork(
         &mut self,
         id: &str,
         bytes: &[u8],
+        trim_native_to_page: bool,
         pixels: &mut u64,
     ) -> Result<(), String> {
         if bytes.is_empty() || bytes.len() > PUBLICATION_ARTWORK_SOURCE_MAX_BYTES {
@@ -510,7 +581,7 @@ impl Document {
                 "Replacement artwork must contain 1 byte to 8 MiB of PNG or JPEG data".into(),
             );
         }
-        self.install_publication_artwork(id, |frame| {
+        self.install_publication_artwork(id, trim_native_to_page, |frame| {
             let image = normalize_publication_artwork(bytes, pixels)?;
             frame.fit_image(&image, pixels)
         })
@@ -519,6 +590,7 @@ impl Document {
     fn install_publication_artwork(
         &mut self,
         id: &str,
+        trim_native_to_page: bool,
         replacement: impl FnOnce(&Frame) -> Result<Image, String>,
     ) -> Result<(), String> {
         let slot = self.imported_artwork_slot(id)?;
@@ -527,6 +599,29 @@ impl Document {
             .as_ref()
             .ok_or("This artwork has no verified rectangular frame")?;
         frame.check_supported_image()?;
+        let trimmed = if trim_native_to_page {
+            if slot.layer.is_some() {
+                return Err(
+                    "Remove the replacement before restoring a partial native frame".into(),
+                );
+            }
+            let layout = self.publication.as_ref().expect("publication exists");
+            let trimmed = slot
+                .native_cache
+                .as_ref()
+                .and_then(|binding| binding.partial_frame(layout, frame))
+                .ok_or("The original native page intersection could not be verified")?;
+            Some(trimmed)
+        } else {
+            slot.visible_native_bounds_mm
+                .map(|bounds| {
+                    frame
+                        .crop_native_to_bounds(bounds)
+                        .ok_or("Invalid saved native page intersection")
+                })
+                .transpose()?
+        };
+        let frame = trimmed.as_ref().unwrap_or(frame);
         let boards = self.artboards();
         let board = boards
             .iter()
@@ -579,6 +674,7 @@ impl Document {
             .find(|slot| slot.id == id)
             .expect("slot exists");
         slot.layer = Some(layer);
+        slot.visible_native_bounds_mm = trimmed.as_ref().map(Frame::bounds_mm);
         Ok(())
     }
 }
@@ -591,6 +687,52 @@ mod tests {
 
     use super::*;
     use crate::{PreparedIdml, png_render::encode_png};
+
+    #[test]
+    fn native_crop_at_page_edges_preserves_the_visible_source_coordinates() {
+        let mut doc = Document::new(100, 100).unwrap();
+        doc.edit(&[
+            json!({"op":"publication","edit":{"action":"start","width_mm":70,"height_mm":55}}),
+        ])
+        .unwrap();
+        let layout = doc.publication.as_ref().unwrap();
+        let mut frame = Frame {
+            page: layout.pages[0].id.clone(),
+            x_mm: -10.0,
+            y_mm: 40.0,
+            width_mm: 50.0,
+            height_mm: 20.0,
+            rotation_degrees: None,
+            image_quarter_turns: None,
+            image_crop: None,
+            native_image_geometry: Some(NativeImageGeometry::Verified {
+                viewport: crate::raster::NativeImageViewport {
+                    source: [800, 400],
+                    rect: [0., 0., 1., 1.],
+                },
+            }),
+        };
+        assert!(frame.valid(layout));
+        assert!(!frame.fully_on_page(layout));
+        let clipped = frame.trim_native_to_page(layout).unwrap();
+        assert_eq!(clipped.bounds_mm(), [0., 40., 40., 15.]);
+        assert_eq!(
+            clipped
+                .native_image_geometry
+                .unwrap()
+                .viewport()
+                .unwrap()
+                .rect,
+            [0.2, 0., 1., 0.75]
+        );
+        assert!(
+            frame
+                .crop_native_to_bounds([-11.0, 40.0, 40.0, 15.0])
+                .is_none()
+        );
+        frame.native_image_geometry = Some(NativeImageGeometry::UnsupportedClipping);
+        assert!(frame.trim_native_to_page(layout).is_none());
+    }
 
     fn package(extra: &str) -> Vec<u8> {
         let mut doc = Document::new(100, 100).unwrap();

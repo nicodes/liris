@@ -5336,6 +5336,7 @@ enum Post {
         ids: Vec<String>,
         plan: Option<String>,
         proof_page: Option<String>,
+        allow_partial_page: bool,
     },
     PublicationPackage(Option<String>, bool),
     ImportLayeredPhoto(LayeredFormat),
@@ -6393,6 +6394,15 @@ impl Post {
                         .collect();
                     let plan = fields.remove("plan");
                     let proof_page = fields.remove("proof_page");
+                    let allow_partial_page = fields
+                        .remove("allow_partial_page")
+                        .map(|value| {
+                            value
+                                .parse::<bool>()
+                                .map_err(|_| ApiError::invalid("Invalid partial page option"))
+                        })
+                        .transpose()?
+                        .unwrap_or(false);
                     let apply = operation == "place-native-cached-batch";
                     let valid = if apply {
                         proof_page.is_none()
@@ -6416,6 +6426,7 @@ impl Post {
                         ids,
                         plan,
                         proof_page,
+                        allow_partial_page,
                     });
                 }
                 if matches!(

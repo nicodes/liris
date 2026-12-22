@@ -1,7 +1,10 @@
 //! Revision-locked batch recovery of verified native artwork.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{digest, matches_frame, placement_media, record_index, verified_fit_provenance};
+use super::{
+    NativeArtworkBatchOptions, digest, matches_frame, placement_media, record_index,
+    verified_fit_provenance,
+};
 use crate::publication::idml::{IDML_MAX_BYTES, SOURCE_CLIPPING_REFUSAL, verify_cached_artworks};
 use crate::{EditBatch, ProjectEdit, ProjectError, ProjectFile};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -22,9 +25,36 @@ impl ProjectFile {
         source: &[u8],
         plan: Option<&str>,
         proof_page: Option<&str>,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<(Value, Option<Vec<u8>>), ProjectError> {
+        self.publication_cached_artwork_batch_with_options(
+            revision,
+            ids,
+            source,
+            plan,
+            NativeArtworkBatchOptions {
+                proof_page,
+                allow_partial_page: false,
+            },
+            cancelled,
+        )
+    }
+
+    /// Reviews or restores native caches, with optional cropping of verified page intersections.
+    pub fn publication_cached_artwork_batch_with_options(
+        &self,
+        revision: u64,
+        ids: &[String],
+        source: &[u8],
+        plan: Option<&str>,
+        options: NativeArtworkBatchOptions<'_>,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(Value, Option<Vec<u8>>), ProjectError> {
         use ProjectError::InvalidEdit;
+        let NativeArtworkBatchOptions {
+            proof_page,
+            allow_partial_page,
+        } = options;
         let invalid = |message: &str| InvalidEdit(message.into());
         let selected: BTreeSet<_> = ids.iter().map(String::as_str).collect();
         if selected.is_empty()
@@ -92,12 +122,26 @@ impl ProjectFile {
                     .and_then(|frame| frame.check_supported_image().err())
                 {
                     status("unsupported", &error)
-                } else if let Some((index, frame)) = record_index(id)
-                    .zip(slot.placement.as_ref())
-                    .filter(|(_, frame)| matches_frame(layout, frame, &binding.record))
-                {
-                    verified.push((id, index, frame, binding));
-                    continue;
+                } else if binding.partial_page.is_some() && !allow_partial_page {
+                    status(
+                        "no_verified_cache",
+                        "This frame crosses a page edge. Review the selection with cropping at the original page edge enabled.",
+                    )
+                } else if let Some((index, frame)) = record_index(id).zip(slot.placement.as_ref()) {
+                    let visible_bounds = binding
+                        .partial_frame(layout, frame)
+                        .map(|frame| frame.bounds_mm());
+                    if visible_bounds.is_some()
+                        || (binding.partial_page.is_none()
+                            && matches_frame(layout, frame, &binding.record))
+                    {
+                        verified.push((id, index, frame, binding, visible_bounds));
+                        continue;
+                    }
+                    status(
+                        "unverifiable",
+                        "The frame or page no longer matches the verified native graphic record",
+                    )
                 } else {
                     status(
                         "unverifiable",
@@ -113,7 +157,7 @@ impl ProjectFile {
             rows.insert(id, row);
         }
         for &id in &selected {
-            if !rows.contains_key(id) && !verified.iter().any(|(known, _, _, _)| *known == id) {
+            if !rows.contains_key(id) && !verified.iter().any(|(known, _, _, _, _)| *known == id) {
                 rows.insert(
                     id,
                     status(
@@ -131,7 +175,7 @@ impl ProjectFile {
         if !verified.is_empty() {
             let rasters = verify_cached_artworks(
                 source,
-                verified.iter().map(|(_, index, frame, binding)| {
+                verified.iter().map(|(_, index, frame, binding, _)| {
                     (
                         *index,
                         &binding.record,
@@ -142,7 +186,9 @@ impl ProjectFile {
             );
             match rasters {
                 Ok(rasters) => {
-                    for ((id, _, frame, binding), result) in verified.into_iter().zip(rasters) {
+                    for ((id, _, frame, binding, visible_bounds), result) in
+                        verified.into_iter().zip(rasters)
+                    {
                         match result {
                             Ok(raster) if raster.info().media_type == binding.media_type => {
                                 let info = raster.info().clone();
@@ -171,10 +217,15 @@ impl ProjectFile {
                                     );
                                     continue;
                                 }
-                                rows.insert(id,json!({"status":"ready","placement":frame,"cached_rendition":info,"fit":frame.fit(),"fit_provenance":verified_fit_provenance(frame)}));
+                                let mut row = json!({"status":"ready","placement":frame,"cached_rendition":info,"fit":frame.fit(),"fit_provenance":verified_fit_provenance(frame)});
+                                let mut change = json!({"op":"relink_publication_artwork","id":id,"image_data":STANDARD.encode(reviewed)});
+                                if let Some(bounds) = visible_bounds {
+                                    row["visible_native_bounds_mm"] = json!(bounds);
+                                    change["trim_native_to_page"] = json!(true);
+                                }
+                                rows.insert(id, row);
                                 pages.insert(frame.page.as_str());
-                                changes.push(json!({"op":"relink_publication_artwork","id":id,
-                                "image_data":STANDARD.encode(reviewed)}));
+                                changes.push(change);
                             }
                             Ok(_) => {
                                 rows.insert(
@@ -197,7 +248,7 @@ impl ProjectFile {
                     }
                 }
                 Err(error) => {
-                    for (id, _, _, _) in verified {
+                    for (id, _, _, _, _) in verified {
                         rows.insert(id, status("unverifiable", &error));
                     }
                 }
@@ -234,6 +285,9 @@ impl ProjectFile {
         review.update([0]);
         review.update(revision.to_le_bytes());
         review.update(source_digest.as_bytes());
+        if allow_partial_page {
+            review.update(b"\0allow-partial-page");
+        }
         for id in selected {
             review.update([0]);
             review.update(id.as_bytes());

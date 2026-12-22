@@ -13,6 +13,7 @@ const PublicationNativeBatch = (() => {
       <label>Original native publication<input id="publication-native-batch-source" type="file" accept=".indd,.indt"></label>
       <fieldset id="publication-native-batch-placements"><legend>Artwork placements</legend>
         <ul id="publication-native-batch-slots"></ul>
+        <label id="publication-native-batch-partial-label" hidden><input id="publication-native-batch-partial" type="checkbox"> Crop pictures that cross the original page edge</label>
       </fieldset>
       <p id="publication-native-batch-status" role="status"></p>
       <div class="publication-actions">
@@ -52,6 +53,7 @@ const PublicationNativeBatch = (() => {
     const pending = Boolean(state.kind)
     field('source').disabled = pending
     field('placements').disabled = pending
+    field('partial-label').hidden = !slots().some(slot=>slot.cached_artwork_requires_page_trim && state.ids.has(slot.id))
     field('preview').disabled = stale || pending || !state.source || !state.ids.size || state.ids.size > 8
     field('refresh').hidden = !stale
     field('refresh').disabled = pending
@@ -85,7 +87,7 @@ const PublicationNativeBatch = (() => {
       const info = result.placements[node.dataset.statusSlot]
       const cache = info?.cached_rendition
       const fit = info?.fit==='verified-native-clipping' ? 'Verified native clipping' : info?.fit==='verified-native-crop' ? 'Verified native crop' : 'Centered cover'
-      const format = cache ? `Verified ${cache.width} × ${cache.height} ${cache.media_type==='image/tiff'?'TIFF':'JPEG'}${cache.reduced_proxy?' · Reduced':''} · ${info.placement.page} · ${fit}` : info?.detail
+      const format = cache ? `Verified ${cache.width} × ${cache.height} ${cache.media_type==='image/tiff'?'TIFF':'JPEG'}${cache.reduced_proxy?' · Reduced':''} · ${info.placement.page} · ${fit}${info.visible_native_bounds_mm?' · Cropped at page edge':''}` : info?.detail
       node.textContent = format || ''
     }
     const diagnosed = Object.values(result.placements).filter(item=>item.status !== 'skipped' && item.status !== 'ready')
@@ -110,6 +112,7 @@ const PublicationNativeBatch = (() => {
     const proof = kind === 'proof', apply = kind === 'apply'
     if ((apply || proof) && !state.review?.ready) return
     const fields = new URLSearchParams({revision:state.revision,slots:[...state.ids].join(',')})
+    if (state.allowPartialPage) fields.set('allow_partial_page','true')
     if (apply) fields.set('plan',state.review.plan)
     if (proof) fields.set('proof_page',field('page').value)
     if (!apply && !proof) invalidate()
@@ -157,6 +160,7 @@ const PublicationNativeBatch = (() => {
       if (menu.matches(':popover-open')) menu.hidePopover()
       session = {prefix:projectPrefix,revision:doc.revision,ids:new Set(),proofs:new Set(),message:''}
       field('source').value = ''
+      field('partial').checked = false
       invalidate()
       placements()
       field('dialog').showModal()
@@ -180,8 +184,18 @@ const PublicationNativeBatch = (() => {
       const input = event.target
       if (input.checked) session.ids.add(input.value)
       else session.ids.delete(input.value)
+      if (!slots().some(slot=>slot.cached_artwork_requires_page_trim && session.ids.has(slot.id))) {
+        session.allowPartialPage = false
+        field('partial').checked = false
+      }
       invalidate()
       session.message = session.ids.size > 8 ? 'Choose at most eight placements.' : 'Review the selected placements.'
+      sync()
+    })
+    field('partial').addEventListener('change',event=>{
+      session.allowPartialPage = event.target.checked
+      invalidate()
+      session.message = 'Review the selected placements.'
       sync()
     })
     field('page').addEventListener('change',()=>{field('image').hidden = true})
