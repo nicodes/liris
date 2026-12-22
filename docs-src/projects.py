@@ -19,6 +19,24 @@ WORKSPACES = {
     "docs": "Make a slide deck with notes and a field checklist.",
 }
 
+FIRST_STEPS = {
+    "canvas": "Select <strong>Page 1</strong> under <strong>Pages</strong> on the left. "
+              "The poster lives on this page. The separate <strong>Artboard 1</strong> is blank.",
+    "draw": "Choose <strong>Koi</strong> in the Layers panel to inspect the body of the fish. "
+            "The fins, markings and currents each have their own layer.",
+    "photo": "Select <strong>Ribbons</strong> in Layers. Use the <strong>Image pixels</strong> "
+             "and <strong>Mask</strong> tabs in the inspector to switch editing targets.",
+    "video": "Press <strong>Play</strong> below the frame to see the small amber light orbit the planet. "
+             "Select <strong>Relay</strong> in Layers to inspect the animated object.",
+    "audio": "Choose <strong>Beats</strong> next to <strong>Clips</strong>. "
+             "The project uses a synthesized pattern, so the clip list starts empty. "
+             "Press <strong>Play mix</strong> to hear both bars.",
+    "sculpt": "Open <strong>Material views</strong> above the model and choose <strong>Material</strong> "
+              "to see the glaze. Drag in the viewport to orbit the vase.",
+    "docs": "Choose <strong>Slides</strong> above the blank document. "
+            "Select the second slide, <strong>Look closely</strong>, to see the two-column checklist.",
+}
+
 
 def export_samples(output: Path, binary: Path, cards: list[dict]) -> None:
     """Keep the downloads identical to the replayed source files."""
@@ -31,6 +49,8 @@ def export_samples(output: Path, binary: Path, cards: list[dict]) -> None:
         if card["commands"] != script.read_text(encoding="utf-8").strip():
             raise ValueError(f"Unverified recipe {name}")
         shutil.copyfile(script, destination / name)
+        screenshot = f'studio-{card["workspace"]}.png'
+        shutil.copyfile(Path(__file__).with_name("art") / screenshot, output / "assets" / screenshot)
 
     # Keep motion opt-in. Render frame zero without creating a project lock in docs/.
     with TemporaryDirectory(prefix="liris-poster-") as scratch:
@@ -130,8 +150,15 @@ def workspace(card: dict, chapters: list[dict], commands: set[tuple[str, str]]) 
 <p>Follow the <a href="../../start/#build">build instructions</a> if you need the CLI.
 Save <code>{project}</code> to a new folder and run this command there.</p>
 {listing(f"liris studio {project}")}
-<p>Open the URL printed by Liris. Choose <strong>{name}</strong> in the workspace menu.
-Use <kbd>Ctrl</kbd> + <kbd>C</kbd> in the terminal to stop Studio.</p></section>
+<p>Open the URL printed by Liris. Choose <strong>{name}</strong> in the workspace menu at the top left.</p>
+<p>{FIRST_STEPS[key]}</p>
+<figure class="studio-shot">
+<a href="../../assets/studio-{key}.png">
+<img src="../../assets/studio-{key}.png" width="1320" height="860" loading="lazy"
+ alt="{escape(card['title'])} open in the {name} workspace in Studio"></a>
+<figcaption><a href="../../assets/studio-{key}.png">View the full {name} window</a></figcaption>
+</figure>
+<p>Use <kbd>Ctrl</kbd> + <kbd>C</kbd> in the terminal to stop Studio.</p></section>
 <section id="build"><h2>Run the example</h2>
 <p>To build the same project from scratch, run this in an empty folder with a POSIX shell.
 You can also <a href="../../examples/{key}.sh" download>download the script</a>.</p>
