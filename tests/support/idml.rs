@@ -283,6 +283,7 @@ fn native_story_storage_fixture(
     legacy: bool,
     linked_asset: bool,
     cached: Option<(&[u8], [u32; 2])>,
+    cs6_group: Option<([f64; 6], u32)>,
 ) -> Vec<u8> {
     const PAGE: usize = 4096;
     let mut source = vec![0; 13 * PAGE];
@@ -367,6 +368,7 @@ fn native_story_storage_fixture(
     ]
     .concat();
     let mut manifest = [chunk(0x501, words(&[1, 2])), chunk(0x222, words(&[1, 4]))].concat();
+    let grouped = legacy || cs6_group.is_some();
     if linked_asset {
         manifest.extend(if legacy {
             chunk(0x8c01, words(&[2, 20, 25]))
@@ -442,7 +444,7 @@ fn native_story_storage_fixture(
             10,
             0x6201,
             [
-                chunk(0x15b, words(&[2, if legacy { 12 } else { 11 }, 1, 9])),
+                chunk(0x15b, words(&[2, if grouped { 12 } else { 11 }, 1, 9])),
                 chunk(0x151, doubles(&[1.0, 0.0, 0.0, 1.0, 12.0, 24.0])),
                 chunk(0x162b, shape.clone()),
             ]
@@ -452,7 +454,7 @@ fn native_story_storage_fixture(
             11,
             0x301,
             [
-                chunk(0x303, words(&[2, 2, 1, if legacy { 12 } else { 10 }])),
+                chunk(0x303, words(&[2, 2, 1, if grouped { 12 } else { 10 }])),
                 if legacy {
                     Vec::new()
                 } else {
@@ -463,17 +465,20 @@ fn native_story_storage_fixture(
         ),
         (99, 0x201, chunk(0x223, b"Unreferenced stale text".to_vec())),
     ];
+    if grouped {
+        let (matrix, child) = cs6_group.unwrap_or(([1.0, 0.0, 0.0, 1.0, 18.0, 36.0], 10));
+        objects.push((
+            12,
+            0x401,
+            [
+                chunk(0x15b, words(&[2, 11, 1, child])),
+                chunk(0x40d, doubles(&matrix)),
+            ]
+            .concat(),
+        ));
+    }
     if legacy {
         objects.extend([
-            (
-                12,
-                0x401,
-                [
-                    chunk(0x15b, words(&[2, 11, 1, 10])),
-                    chunk(0x40d, doubles(&[1.0, 0.0, 0.0, 1.0, 18.0, 36.0])),
-                ]
-                .concat(),
-            ),
             (13, 0x301, chunk(0x303, words(&[2, 2, 1, 3]))),
             (14, 0x236, chunk(0x210, words(&[7, 4]))),
         ]);
@@ -604,15 +609,19 @@ fn native_story_storage_fixture(
 }
 
 pub fn native_dual_map_story_fixture(active_map: usize) -> Vec<u8> {
-    native_dual_map_story_variant(active_map, false, false, None)
+    native_dual_map_story_variant(active_map, false, false, None, None)
 }
 
 pub fn native_legacy_story_fixture(active_map: usize) -> Vec<u8> {
-    native_dual_map_story_variant(active_map, true, false, None)
+    native_dual_map_story_variant(active_map, true, false, None, None)
+}
+
+pub fn native_grouped_cs6_story_fixture(matrix: [f64; 6], child: u32) -> Vec<u8> {
+    native_dual_map_story_variant(8, false, false, None, Some((matrix, child)))
 }
 
 pub fn native_linked_story_fixture(legacy: bool) -> Vec<u8> {
-    native_dual_map_story_variant(8, legacy, true, None)
+    native_dual_map_story_variant(8, legacy, true, None, None)
 }
 
 pub fn native_cached_raster_story_fixture() -> (Vec<u8>, Vec<u8>) {
@@ -641,13 +650,13 @@ pub fn native_cached_raster_story_fixture() -> (Vec<u8>, Vec<u8>) {
     tiff.extend(0_u32.to_le_bytes());
     tiff.extend(pixels);
     (
-        native_dual_map_story_variant(8, false, true, Some((&tiff, [2, 1]))),
+        native_dual_map_story_variant(8, false, true, Some((&tiff, [2, 1])), None),
         tiff,
     )
 }
 
 pub fn native_cached_jpeg_story_fixture(bytes: &[u8]) -> Vec<u8> {
-    native_dual_map_story_variant(8, false, true, Some((bytes, [3, 2])))
+    native_dual_map_story_variant(8, false, true, Some((bytes, [3, 2])), None)
 }
 
 fn native_dual_map_story_variant(
@@ -655,10 +664,11 @@ fn native_dual_map_story_variant(
     legacy: bool,
     linked_asset: bool,
     cached: Option<(&[u8], [u32; 2])>,
+    cs6_group: Option<([f64; 6], u32)>,
 ) -> Vec<u8> {
     const PAGE: usize = 4096;
     const COUNT: usize = 16;
-    let mut bytes = native_story_storage_fixture(legacy, linked_asset, cached);
+    let mut bytes = native_story_storage_fixture(legacy, linked_asset, cached, cs6_group);
     bytes.resize((COUNT + 1) * PAGE, 0);
     for master in 0..=1 {
         bytes[master * PAGE + 280..master * PAGE + 284]

@@ -42373,6 +42373,46 @@ fn canvas_native_legacy_indesign_preserves_big_endian_stories_and_group_position
 }
 
 #[test]
+fn canvas_native_cs6_recovers_text_frames_inside_verified_translated_groups() {
+    let workspace = Workspace::new();
+    let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
+    let translation = [1., 0., 0., 1., 18., 36.];
+    for (source, matrix, child, supported) in [
+        ("translated.indd", translation, 10, true),
+        ("nonreciprocal.indd", translation, 9, false),
+        ("sheared.indd", [1., 0.1, 0., 1., 18., 36.], 10, false),
+    ] {
+        let bytes = support::idml::native_grouped_cs6_story_fixture(matrix, child);
+        fs::write(workspace.0.join(source), &bytes).unwrap();
+        let review = canvas(&["inspect-indd-stories", source]);
+        let story = &review["native_provenance"]["stories"][0];
+        assert_eq!(story["source_frame_uids"], json!([8]));
+        let frames = story["recovered_frames"].as_array().unwrap();
+        assert_eq!(frames.len(), usize::from(supported));
+        if let Some(frame) = frames.first() {
+            assert_eq!(frame["source_uid"], 10);
+            assert!((frame["x_mm"].as_f64().unwrap() - 30. * 25.4 / 72.).abs() < 1e-8);
+            assert!((frame["y_mm"].as_f64().unwrap() - 60. * 25.4 / 72.).abs() < 1e-8);
+        }
+        let project = format!("{source}.json");
+        canvas(&[
+            "import-indd-stories",
+            &project,
+            source,
+            "--allow-loss",
+            "true",
+        ]);
+        let opened = canvas(&["read-stories", &project]);
+        assert_eq!(opened["stories"][0]["text"], "Cove café\nNext line\n");
+        assert_eq!(
+            opened["frames"].as_array().unwrap().len(),
+            usize::from(supported)
+        );
+        assert_eq!(fs::read(workspace.0.join(source)).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn canvas_native_indesign_reports_link_names_and_source_clipping_boxes() {
     let workspace = Workspace::new();
     for (legacy, name, format) in [

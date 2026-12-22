@@ -148,6 +148,9 @@ pub(super) fn recover(bytes: &[u8]) -> NativeResult<(Layout, NativeInDesignProve
     let mut total = 0;
     for uid in source_stories {
         let text = read_story(&index, uid)?;
+        if profile == Profile::Cs6 && text.markers != 0 {
+            model.warnings.insert("Footnote and table cell text can move to the end of a recovered story and lose its links to the original positions.".into());
+        }
         total += text.value.len();
         if total > MAX_TEXT {
             return Err(BAD);
@@ -494,13 +497,7 @@ fn read_frame(
         return Err(BAD);
     }
     let [dx, dy] = profile.translation(profile.component(&top, 0x151)?)?;
-    let [group_x, group_y] = frame_ancestors(
-        index,
-        spread,
-        top_id,
-        profile.u32(top_tree, 4)?,
-        profile == Profile::Legacy,
-    )?;
+    let [group_x, group_y] = frame_ancestors(index, spread, top_id, profile.u32(top_tree, 4)?)?;
     let (dx, dy) = (dx + group_x, dy + group_y);
     let Rect { x, y, w, h } = rectangle(profile, &top)?;
     let (right, bottom) = (x + w, y + h);
@@ -589,7 +586,6 @@ fn frame_ancestors(
     spread: u32,
     mut child: u32,
     mut parent: u32,
-    allow_groups: bool,
 ) -> NativeResult<[f64; 2]> {
     let profile = index.profile;
     let mut offset = [0.0, 0.0];
@@ -615,7 +611,7 @@ fn frame_ancestors(
                 }
                 return Ok(offset);
             }
-            Some(GROUP) if allow_groups => {
+            Some(GROUP) => {
                 let group = index.object(parent, GROUP)?;
                 let tree = profile.component(&group, 0x15b)?;
                 if profile.u32(tree, 0)? != spread

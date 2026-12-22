@@ -269,7 +269,7 @@ fn placement(
         return Err(BAD);
     }
     let [dx, dy] = profile.translation(profile.component(&frame, 0x151)?)?;
-    let [gx, gy] = frame_ancestors(index, spread, frame_uid, profile.u32(parent, 4)?, true)?;
+    let [gx, gy] = frame_ancestors(index, spread, frame_uid, profile.u32(parent, 4)?)?;
     let rect = rectangle(profile, &frame)?;
     let (x, y) = (rect.x + dx + gx, rect.y + dy + gy);
     let mut matches = pages.iter().filter(|page| {
