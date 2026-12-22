@@ -319,6 +319,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Photo && photo::export_presets::VERBS.contains(&verb) {
         return Ok(photo::export_presets::describe(verb));
     }
+    if workspace == Workspace::Photo && photo::mask_refine::VERBS.contains(&verb) {
+        return Ok(photo::mask_refine::describe(verb));
+    }
     if workspace == Workspace::Photo && photo::mask_effects::VERBS.contains(&verb) {
         return Ok(photo::mask_effects::describe(verb));
     }
@@ -6181,6 +6184,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Docs && docs_cli::freeze::VERBS.contains(&input[0].as_str()) {
         return docs_cli::freeze::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && photo::mask_refine::VERBS.contains(&input[0].as_str()) {
+        return photo::mask_refine::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Photo && photo::mask_effects::VERBS.contains(&input[0].as_str()) {
         return photo::mask_effects::run(&input[0], &input[1..]);

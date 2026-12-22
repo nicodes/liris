@@ -5,9 +5,12 @@ pub use smart::{
 };
 pub(crate) use smart::{MAX_SMART_SOURCE_EDITS, SmartInput, SmartPool, SmartRecord};
 mod mask;
-pub use mask::MASK_FEATHER_MAX;
 pub(crate) use mask::MaskOrigin;
 use mask::RasterMask;
+pub use mask::{
+    MASK_FEATHER_MAX, MASK_REFINE_MAX_PIXELS, MASK_REFINE_MAX_RADIUS, MASK_REFINE_MAX_ROUND_RADIUS,
+    MaskRefinement, MaskRefinementFootprint, MaskRefinementPreview, MaskRefinementReport,
+};
 mod repair;
 pub(crate) use repair::RepairStroke;
 pub use repair::{
@@ -1222,10 +1225,13 @@ impl Document {
     fn prune_raster_asset(&mut self, previous: &str) {
         // Drop a superseded intermediate before running the next batch step.
         if !self
-            .layers
-            .iter()
+            .picture_layers()
             .filter_map(|layer| layer.raster.as_ref())
             .any(|raster| raster.references().any(|asset| asset == previous))
+            && !self
+                .photo_library
+                .assets()
+                .any(|(asset, _, _)| asset == previous)
             && !self
                 .sculpt_raster_references()
                 .any(|(asset, _, _)| asset == previous)

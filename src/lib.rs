@@ -140,6 +140,10 @@ pub use otio::OTIO_MAX_BYTES;
 mod action_recipe;
 pub mod photo_action;
 pub use project::write_photo_action_preview;
+pub use raster::{
+    MASK_REFINE_MAX_PIXELS, MASK_REFINE_MAX_RADIUS, MASK_REFINE_MAX_ROUND_RADIUS, MaskRefinement,
+    MaskRefinementFootprint, MaskRefinementPreview, MaskRefinementReport,
+};
 mod extensions;
 mod jpeg_render;
 mod local_path;
@@ -2099,6 +2103,10 @@ enum Change {
         id: String,
     },
     AddRaster(BlankRaster),
+    RefineMask {
+        id: String,
+        operation: MaskRefinement,
+    },
     AddMask {
         id: String,
         #[serde(default)]
@@ -2294,6 +2302,7 @@ impl Change {
             | Self::Clone(CloneStroke { id, .. })
             | Self::Heal(CloneStroke { id, .. })
             | Self::Repair(RepairStroke { id, .. })
+            | Self::RefineMask { id, .. }
             | Self::AddMask { id, .. }
             | Self::SetMask { id, .. }
             | Self::RemoveMask { id }
@@ -4098,6 +4107,9 @@ impl Document {
                 self.sample_raster(stroke, SampleMode::Heal, processed_pixels)?
             }
             Change::Repair(stroke) => self.repair_raster(stroke, processed_pixels)?,
+            Change::RefineMask { id, operation } => {
+                self.refine_mask(&id, operation, processed_pixels)?
+            }
             Change::AddMask { id, from } => self.add_raster_mask(&id, from, processed_pixels)?,
             Change::SetMask {
                 id,

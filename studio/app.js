@@ -876,7 +876,7 @@ function mount() {
       <button type="button" data-action="board-navigation:next"><span>Next artboard</span><kbd>PgDn</kbd></button>
       <button type="button" data-action="board-navigation:last"><span>Last artboard</span><kbd>End</kbd></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationNativeBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${PasteBoardsStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${DrawColorEdits.markup()}${VideoLabelPresets.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${VideoGapsStudio.markup()}${VideoRangeStudio.markup()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationNativeBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${PasteBoardsStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${DrawColorEdits.markup()}${VideoLabelPresets.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${PhotoMaskRefine.markup()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${VideoGapsStudio.markup()}${VideoRangeStudio.markup()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   ${pathAnchorsDialog()}
   ${DrawSplitGrid.markup()}
@@ -1263,6 +1263,7 @@ function mount() {
   setupPhotoSmartObjects()
   PhotoDepth.bind()
   PhotoDimensions.bind()
+  PhotoMaskRefine.bind()
   PhotoPerspective.bind()
   PhotoLens.bind()
   setupNewRaster()
@@ -3212,6 +3213,7 @@ function photoMaskInspector(layer) {
       </div>
     </div>
     <div class="photo-mask-actions">
+      <button data-action="photo-mask-refine" type="button" ${locked ? 'disabled' : ''}>Refine mask…</button>
       <button data-action="photo-mask-resolve:remove" type="button" ${locked ? 'disabled' : ''}>Remove mask…</button>
       ${smart ? '' : `<button data-action="photo-mask-resolve:apply" type="button" ${locked ? 'disabled' : ''}>Apply mask…</button>`}
     </div>
@@ -38126,6 +38128,7 @@ function update(next) {
   PhotoCatalogFields.sync()
   PhotoCollectionExport.sync()
   PhotoMaskEffects.sync()
+  PhotoMaskRefine.sync()
   syncPhotoSlides()
   syncPhotoContact()
   PhotoPrint.sync()
@@ -40059,6 +40062,7 @@ document.addEventListener('click', async event => {
   else if (control.id === 'photo-export-svg') $('#photo-export-menu').hidePopover()
   else if (['photo-export-ora', 'photo-export-psd', 'photo-export-psb'].includes(action)) downloadLayeredPhoto(action.slice('photo-export-'.length))
   else if (action === 'photo-mask-target') selectPhotoMaskTarget(value)
+  else if (action === 'photo-mask-refine') PhotoMaskRefine.open(control)
   else if (action === 'photo-mask-resolve') showPhotoMaskDecision(value)
   else if (action === 'photo-export-png' || action === 'photo-export-jpeg') {
     $('#photo-export-menu').hidePopover()

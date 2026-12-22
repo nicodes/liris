@@ -783,6 +783,10 @@ pub(super) fn help() -> Value {
         "preview":"GET [PROJECT_PREFIX]/video-clip-picture-replacement?revision=N&clip=ID&source=ID[&source_frame=N][&view=after-last]",
         "cli_describe":"liris video describe preview-clip-picture-replacement"
     });
+    help["photo_mask_refinement"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-mask-refinement with {revision,id,operation}",
+        "apply":"POST [PROJECT_PREFIX]/apply with one refine_mask edit and the saved revision"
+    });
     help["draw_color_edits"] = json!({"review":"POST [PROJECT_PREFIX]/preview-edit with op edit_draw_colors",
         "cli_describe":"liris draw describe preview-color-edit"});
     help["photo_corner_suggestion"] = json!({
@@ -5581,6 +5585,7 @@ enum Post {
     Prototype(Option<String>),
     Photos(Option<String>),
     PreviewDevelopment(Option<String>),
+    PreviewPhotoMaskRefinement(Option<String>),
     PreviewPhotoMaskEffect(Option<String>),
     StencilPrintProof {
         project: Option<String>,
@@ -6818,6 +6823,14 @@ impl Post {
                         ));
                     }
                     return Ok(Self::PreviewOutline(id.map(str::to_owned)));
+                }
+                if operation == "preview-mask-refinement" {
+                    if query.is_some() {
+                        return Err(ApiError::invalid(
+                            "Unexpected mask refinement preview options",
+                        ));
+                    }
+                    return Ok(Self::PreviewPhotoMaskRefinement(id.map(str::to_owned)));
                 }
                 if operation == "preview-mask-effect" {
                     if query.is_some() {
@@ -8937,6 +8950,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/photo-smart-albums.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/photo-mask-refine.js" => (
+            include_bytes!("../studio/photo-mask-refine.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/photo-mask-effects.js" => (
             include_bytes!("../studio/photo-mask-effects.js"),
             "text/javascript; charset=utf-8",
@@ -10134,6 +10151,11 @@ where
             JSON,
             crate::stencil_cli::print_proof::MAX_SPEC_BYTES,
             "Expected stencil print proof JSON of at most 128 KiB",
+        ),
+        Post::PreviewPhotoMaskRefinement(..) => (
+            JSON,
+            4096,
+            "Expected a bounded mask refinement JSON request",
         ),
         Post::PreviewPhotoMaskEffect(..)
         | Post::PhotoCollection { .. }

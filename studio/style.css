@@ -6559,3 +6559,11 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #action-recipe-proof figure{min-width:0;margin:0}
 #action-recipe-proof img{display:block;width:100%;height:clamp(90px,25vh,200px);object-fit:contain;background:var(--canvas,#171822)}
 #action-recipe-proof-detail{overflow-wrap:anywhere}
+
+#photo-mask-refine-dialog{width:min(38rem,calc(100vw - 20px));max-height:calc(100dvh - 20px);overflow:auto}
+#photo-mask-refine-dialog label{display:grid;gap:4px;margin-block:6px}
+#photo-mask-refine-dialog :is(fieldset,select,input){min-width:0;max-width:100%}
+.photo-mask-refine-proof{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-block:10px}
+.photo-mask-refine-proof[hidden]{display:none}
+.photo-mask-refine-proof figure{margin:0;min-width:0}
+.photo-mask-refine-proof img{display:block;width:100%;height:clamp(75px,24vh,220px);object-fit:contain;background:#14171d}

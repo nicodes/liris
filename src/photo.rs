@@ -13,6 +13,7 @@ pub(crate) mod import_choices;
 pub(crate) mod layer_comps;
 pub(crate) mod library;
 pub(crate) mod mask_effects;
+pub(crate) mod mask_refine;
 pub(crate) mod print_layout;
 pub(crate) mod sidecar;
 pub(crate) mod slides;
@@ -47,6 +48,8 @@ pub(super) const VERBS: &[&str] = &[
     "save-mask-effect",
     "rename-mask-effect",
     "delete-mask-effect",
+    "preview-mask-refinement",
+    "refine-mask",
     "preview-mask-effect",
     "apply-mask-effect",
     "preview-collection-export",

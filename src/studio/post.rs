@@ -250,6 +250,7 @@ impl Studio {
             | Post::PlaceSmartStack(..)
             | Post::SmartObject { .. }
             | Post::PreviewDevelopment(..)
+            | Post::PreviewPhotoMaskRefinement(..)
             | Post::PreviewPhotoMaskEffect(..)
             | Post::PreviewCatalogSync(..)
             | Post::PreviewCatalogFields(..)
@@ -2361,6 +2362,39 @@ impl Studio {
                     .map_err(render_error)?;
                 let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
                 Ok(response(StatusCode::OK, PNG, body))
+            }
+            Post::PreviewPhotoMaskRefinement(project) => {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct RefineMask {
+                    revision: u64,
+                    id: String,
+                    operation: liris::MaskRefinement,
+                }
+                let request: RefineMask = decode(&body, "Invalid mask refinement request")?;
+                let (_, path) = self.map_project(project.as_deref())?;
+                let slot = self.png_exports.clone().try_acquire_owned().map_err(|_| {
+                    ApiError::unavailable("Studio is rendering artwork. Try again.")
+                })?;
+                let saved = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if saved.revision != request.revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: saved.revision,
+                    }));
+                }
+                let reviewed = saved
+                    .document
+                    .preview_mask_refinement(&request.id, request.operation, true)
+                    .map_err(render_error)?;
+                let [before, after] = reviewed.proof.expect("requested mask proof");
+                let data = json!({"revision":request.revision,"changed":reviewed.report.changed(),
+                    "report":reviewed.report,"before_png":STANDARD.encode(before),"after_png":STANDARD.encode(after)});
+                let bytes = serde_json::to_vec(&data).map_err(ApiError::unavailable)?;
+                let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+                Ok(response(StatusCode::OK, JSON, body))
             }
             Post::PreviewPhotoMaskEffect(project) => {
                 let request: PhotoMaskEffectRequest =

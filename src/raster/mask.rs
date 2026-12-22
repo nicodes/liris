@@ -8,7 +8,12 @@ use super::{Document, Image, MAX_RASTER_EDIT_PIXELS, decode_rgba, digest, encode
 pub const MASK_FEATHER_MAX: f64 = 1000.0;
 
 mod feather;
+mod refine;
 pub(super) use feather::Derived;
+pub use refine::{
+    MASK_REFINE_MAX_PIXELS, MASK_REFINE_MAX_RADIUS, MASK_REFINE_MAX_ROUND_RADIUS, MaskRefinement,
+    MaskRefinementFootprint, MaskRefinementPreview, MaskRefinementReport,
+};
 
 fn is_zero(value: &f64) -> bool {
     *value == 0.0

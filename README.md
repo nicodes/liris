@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2dfa1971dbe6c2d0af883d7dce9b5df3a45919432537bebbe9d7b969790468ca -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d26f8d05bec2be2a3d59a823293829c44fc1c128a8815e3f032de7d042d2f4fb -->
 
 # Liris
 
@@ -7886,3 +7886,17 @@ liris draw replay-action artwork.json action.json --map '{"subject":"mark"}' --i
 ```
 
 Version two supports relative motion on untransformed layers and literal fill, stroke and opacity on ordinary visible, unlocked top-level vectors. Paint steps refuse linked paints, gradients or patterns in the field being changed. Artboard proofs are limited to two million pixels. Recipe files carry no source paths and run only on explicit replay. Captured version-one actions still use the existing capture and replay workflow.
+
+### Refine the coverage of a Photo layer mask
+
+Open **Layer mask → Refine mask** on a raster layer with a saved mask. Choose Expand, Contract, Border or Invert. The grayscale proof shows stored coverage before feather and density. White reveals, black hides and gray partially reveals. Apply saves one editable mask change and Undo restores the previous coverage. Component definitions and linked replicas require an independent raster layer for refinement.
+
+```sh
+liris photo import portrait.json source.png --id image
+liris photo apply portrait.json '[{"op":"add_mask","id":"image","from":"alpha"}]' --if-revision 0
+spec='{"kind":"expand","radius":1,"footprint":"round"}'
+liris photo preview-mask-refinement portrait.json image --spec "$spec" --if-revision 1 --output reviewed.png
+liris photo refine-mask portrait.json image --spec "$spec" --if-revision 1
+```
+
+The example uses source transparency to initialize the mask. On a layer with an existing mask, start at Preview with the current revision. Square uses neighboring maximum or minimum coverage. Round adds a one-pixel radial falloff and has a smaller work budget. Border is expanded minus contracted coverage. Invert complements each stored value. Pixels outside the layer’s mask are transparent. The source image, mask feather, density and enabled state stay editable and unchanged.
