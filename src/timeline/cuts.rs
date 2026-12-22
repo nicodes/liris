@@ -141,6 +141,11 @@ impl Document {
                     .map_err(|error| error.to_string());
             }
             Change::EditLabelPreset { edit } => return self.preview_label_preset(edit.clone()),
+            Change::EditSketch {
+                edit: crate::sketch::SketchEdit::ConstructArc { request },
+            } => {
+                return self.preview_constructed_arc(request);
+            }
             Change::EditVideoGuides { board, edit } => {
                 return self.preview_video_guides(board.as_deref(), edit.clone());
             }

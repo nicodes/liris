@@ -9,6 +9,9 @@ pub(crate) enum SketchEdit {
     LayerState {
         edit: super::layer_states::LayerStateEdit,
     },
+    ConstructArc {
+        request: SketchArcRequest,
+    },
     Init {
         #[serde(default)]
         unit: SketchUnit,
@@ -124,6 +127,7 @@ impl Sketch {
             Init { .. } => unreachable!("initialization is a document operation"),
             Detail { edit } => self.details.edit(&self.layers, self.unit, edit)?,
             LayerState { edit } => self.layer_states.edit(&mut self.layers, edit)?,
+            ConstructArc { request } => self.add_constructed_arc(request)?,
             SetUnit { unit } => self.unit = unit,
             AddLayer { id, name, color } => {
                 checked_id(&id)?;

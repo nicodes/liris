@@ -48,6 +48,7 @@ const Drafting = (() => {
           <button type="button" data-cad-action="boundary" aria-haspopup="dialog">Trim or extend…</button>
           <button type="button" data-cad-action="offset" aria-haspopup="dialog">Offset…</button>
           <button type="button" data-cad-action="corner" aria-haspopup="dialog">Treat corner…</button>
+          <button type="button" data-cad-action="construct-arc" aria-haspopup="dialog">Construct arc…</button>
           <button type="button" id="cad-fit" data-cad-action="fit">Fit drawing</button>
         </div>
       </header>
@@ -75,7 +76,7 @@ const Drafting = (() => {
       <footer class="cad-status" id="cad-status" hidden>
         <span id="cad-instruction"></span><output id="cad-coordinates"></output>
       </footer>
-      ${DraftDxf.markup()}${DraftLayerStates.markup()}${cornerDialog()}${offsetDialog()}${boundaryDialog()}${windowDialog()}
+      ${DraftDxf.markup()}${DraftLayerStates.markup()}${cornerDialog()}${offsetDialog()}${boundaryDialog()}${windowDialog()}${DraftArcs.markup()}
     </section>`
   }
 
@@ -87,6 +88,12 @@ const Drafting = (() => {
     DraftDetails.mount({...app, commit, panels:refreshPanels})
     DraftDxf.mount(app)
     DraftLayerStates.mount(app)
+    DraftArcs.mount({...app,shape:svgShape,created:id=>{
+      entityId=id
+      refreshPanels()
+      draw()
+      host.notify('Arc saved.')
+    }})
     for (const target of [stage, formsLeft, formsRight]) {
       target.addEventListener('click', click)
       target.addEventListener('submit', submit)
@@ -1108,6 +1115,7 @@ const Drafting = (() => {
     if (action === 'tool') return chooseTool(control.dataset.tool)
     if (action === 'fit') return fit()
     if (action === 'corner') return openCorner(control)
+    if (action === 'construct-arc') return DraftArcs.open(control,layerId,idFor('arc',sketch().entities))
     if (action === 'offset') return openOffset(control)
     if (action === 'boundary') return openBoundary(control)
     if (action === 'window') return openWindow(control)
@@ -1183,6 +1191,7 @@ const Drafting = (() => {
   }
 
   function draw() {
+    DraftArcs.sync()
     const current = sketch()
     $('#cad-empty').hidden = Boolean(current)
     for (const id of ['#cad-tools', '#cad-controls', '#cad-sheet', '#cad-status']) $(id).hidden = !current
@@ -1191,6 +1200,7 @@ const Drafting = (() => {
       return
     }
     $('[data-cad-action=corner]').disabled=cornerLines().length<2
+    $('[data-cad-action=construct-arc]').disabled=!current.layers.some(layer=>layer.visible && !layer.locked)
     $('[data-cad-action=offset]').disabled=offsetSources().length===0
     if (!camera) camera = [...current.view_box_mm]
     const layers = new Map(current.layers.map(layer => [layer.id, layer]))

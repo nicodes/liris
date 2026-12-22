@@ -47,7 +47,7 @@ const DraftDetails = (() => {
         outlines.push({key:outlineKey(ref), ref, label:`${instance.id} / ${itemLabel(item)}`, type:item.geometry.kind})
       }
     }
-    return outlines.filter(item => item.type !== 'line')
+    return outlines.filter(item => item.type === 'rectangle' || item.type === 'circle')
   }
 
   function outlineKey(ref) {
@@ -61,7 +61,8 @@ const DraftDetails = (() => {
     const visible = item => layers.find(layer => layer.id === item.layer)?.visible
     const outline = entities.find(item => item.geometry.kind === 'rectangle' && visible(item))
       ?? entities.find(visible) ?? entities[0]
-    const shape = resolved.find(item => item.id === outline?.id)?.geometry
+    const resolvedOutline = resolved.find(item => item.id === outline?.id)
+    const shape = resolvedOutline?.geometry
     const snap = feature => ({entity:outline.id,feature})
     if (kind === 'radial') {
       const circle = entities.find(item => item.geometry.kind === 'circle' && visible(item))
@@ -70,10 +71,13 @@ const DraftDetails = (() => {
       return {layer,kind:'radius',circle:circle?.id ?? '',angle:40,leader:Math.max(2,(radius ?? 0)*0.3),precision:2}
     }
     if (kind === 'measurement') {
-      const [axis, from, to, span] = !shape ? ['horizontal',[0,0],[20,0],20]
-        : shape.kind === 'rectangle' ? ['horizontal',snap('top-left'),snap('top-right'),shape.width]
-        : shape.kind === 'circle' ? ['horizontal',snap('west'),snap('east'),shape.radius * 2]
-        : ['aligned',snap('start'),snap('end'),Math.hypot(shape.from[0]-shape.to[0],shape.from[1]-shape.to[1])]
+      const start = resolvedOutline?.snaps?.find(item => item.feature === 'start')?.point
+      const end = resolvedOutline?.snaps?.find(item => item.feature === 'end')?.point
+      const chord = start && end ? Math.hypot(end[0] - start[0],end[1] - start[1]) : 0
+      const [axis, from, to, span] = shape?.kind === 'rectangle' ? ['horizontal',snap('top-left'),snap('top-right'),shape.width]
+        : shape?.kind === 'circle' ? ['horizontal',snap('west'),snap('east'),shape.radius * 2]
+        : chord >= 1e-6 ? ['aligned',snap('start'),snap('end'),chord]
+        : ['horizontal',[0,0],[20,0],20]
       return {layer,kind:axis,from,to,offset:Math.max(2,span * 0.1),precision:2}
     }
     if (kind === 'block') {
@@ -81,7 +85,7 @@ const DraftDetails = (() => {
         ?? layers.find(item => item.id === (entities.find(entity => entity.layer === layer) ?? outline)?.layer)
       const members = entities.filter(entity => entity.layer === sourceLayer?.id)
       const source = members[0]
-      const anchor = {rectangle:'bottom-left', line:'start', circle:'center'}[source?.geometry.kind]
+      const anchor = {rectangle:'bottom-left', line:'start', circle:'center', arc:'center'}[source?.geometry.kind]
       return {name:sourceLayer?.name ?? 'Reusable part',base:source ? {entity:source.id,feature:anchor} : [0,0],members:members.slice(0,1).map(item => item.id)}
     }
     if (kind === 'instance') {

@@ -1181,6 +1181,11 @@ pub(super) fn help() -> Value {
     help["sketch_boundaries"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-boundary","apply":"POST [PROJECT_PREFIX]/apply-sketch-boundary","payload":"{revision,request}"});
     help["sketch_offsets"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-offset","apply":"POST [PROJECT_PREFIX]/apply-sketch-offset","payload":"{revision,request}"});
     help["sketch_corners"] = json!({"preview":"POST [PROJECT_PREFIX]/preview-sketch-corner","apply":"POST [PROJECT_PREFIX]/apply-sketch-corner","payload":"{revision,request}"});
+    help["sketch_arcs"] = json!({
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and a construct_arc sketch edit",
+        "apply":"POST [PROJECT_PREFIX]/apply with revision and reviewed edit_sketch change",
+        "example":{"revision":0,"change":{"op":"edit_sketch","edit":{"action":"construct_arc","request":{"id":"profile","layer":"drawing","construction":{"kind":"three_points","start":[8,0],"through":[0,8],"end":[-8,0]}}}}}
+    });
     help["command_finder"] = json!({"search":"GET /commands?workspace=NAME&query=TEXT&offset=N","cli":"liris commands --workspace NAME --query TEXT","behavior":"Searches registered commands. Studio can open specific existing controls; searches and usage examples make no edits."});
     help["artwork_views"] = json!({"list":"GET [PROJECT_PREFIX]/artwork-views?revision=N","proof":"GET [PROJECT_PREFIX]/artwork-view.png?revision=N&name=NAME","edit":"POST [PROJECT_PREFIX]/edit-artwork-view","payload":{"edit":"{revision,edit}"},"cli_describe":"liris draw describe edit-artwork-view"});
     help["artboard_navigation"] = json!({
@@ -9499,6 +9504,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/cad-layer-states.js" => (
             include_bytes!("../studio/cad-layer-states.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/cad-arcs.js" => (
+            include_bytes!("../studio/cad-arcs.js"),
             "text/javascript; charset=utf-8",
         ),
         "/cad.js" => (

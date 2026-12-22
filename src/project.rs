@@ -4247,6 +4247,20 @@ impl ProjectFile {
                         matches!(
                             change,
                             Change::EditSketch {
+                                edit: crate::sketch::SketchEdit::ConstructArc { .. }
+                            }
+                        )
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sketch arc construction requires an expected revision".into(),
+                    ));
+                }
+                if expected_revision.is_none()
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::EditSketch {
                                 edit: crate::sketch::SketchEdit::LayerState { .. }
                             }
                         )

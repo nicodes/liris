@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f482095d470334596d956480cae94580e3a56d0e10bb078bbb141edfc5c0cd9e -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7af5e436adc3379b12b053b611b64e7ae3018c4aca0a39833094b3ae96e03c1f -->
 
 # Liris
 
@@ -5804,6 +5804,25 @@ liris sculpt set-sketch-parallel bracket.json rail --driver guide --anchor start
 ```
 
 The sketch keeps the editable constraint. DXF export uses evaluated lines and requires acknowledging that loss.
+
+### Construct a circular arc
+
+Open **Sculpt → Drafting → Construct arc…** and choose a construction method. Enter your points and measurements, choose a visible unlocked layer, and preview the curve before creating it. Undo removes the new arc in one step.
+
+Run these commands in an empty directory to build a 5 mm-radius arc between two points 8 mm apart.
+
+```sh
+liris sculpt new-sketch arc-demo.json --unit mm
+spec='{"id":"edge","layer":"drawing","construction":{"kind":"end_radius","start":[0,0],"end":[8,0],"radius":5,"center_side":"left"}}'
+liris sculpt preview-sketch-arc arc-demo.json --spec "$spec" --if-revision 0 > review.json
+liris sculpt create-sketch-arc arc-demo.json --spec "$spec" --if-revision 0
+liris sculpt export-sketch arc-demo.json curve.svg --if-revision 1
+liris sculpt export-dxf arc-demo.json curve.dxf --if-revision 1
+```
+
+The center is at (4, 3). Left and right are measured looking from the requested start toward the end. Changing the side with the same direction selects a different curve. The preview reports requested endpoint order in sketch units and canonical counterclockwise geometry in millimetres. Clockwise arcs reverse endpoint order in canonical storage and DXF.
+
+Build an arc through three points or specify two endpoints and a radius, sweep or starting tangent. With a known center and start, specify the endpoint, sweep or chord length. You can also use a center, radius and two angles. A chord length is a straight-line measurement. Positive sweeps are counterclockwise. A start tangent is a forward angle from the positive X axis. Construction places one editable arc from literal inputs. Ill-conditioned points, unequal center-to-endpoint radii and full turns are refused.
 
 ### Round or bevel a sketch corner
 

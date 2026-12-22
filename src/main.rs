@@ -50,6 +50,7 @@ mod revision_cli;
 mod scene_detection_cli;
 mod sculpt_cli;
 mod selection_cli;
+mod sketch_arc_cli;
 mod sketch_cli;
 mod sketch_dxf_cli;
 mod slide_comments_cli;
@@ -641,6 +642,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if workspace == Workspace::Sculpt
         && let Some(description) = sketch_cli::describe(verb)
+            .or_else(|| sketch_arc_cli::describe(verb))
             .or_else(|| sketch_dxf_cli::describe(verb))
             .or_else(|| stencil_cli::describe(verb))
             .or_else(|| material_comments_cli::describe(verb))
@@ -6567,6 +6569,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Sculpt && stencil_cli::VERBS.contains(&input[0].as_str()) {
         return stencil_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Sculpt && sketch_arc_cli::VERBS.contains(&input[0].as_str()) {
+        return sketch_arc_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Sculpt && sketch_dxf_cli::VERBS.contains(&input[0].as_str()) {
         return sketch_dxf_cli::run(&input[0], &input[1..]);
