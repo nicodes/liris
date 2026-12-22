@@ -3552,6 +3552,16 @@ impl ProjectFile {
 
                 if changes
                     .iter()
+                    .any(|change| matches!(change, Change::PhotoSamplerPoint { .. }))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Photo sampler edits require an expected revision and their own edit"
+                            .into(),
+                    ));
+                }
+                if changes
+                    .iter()
                     .any(|change| matches!(change, Change::RefineMask { .. }))
                     && (expected_revision.is_none() || changes.len() != 1)
                 {

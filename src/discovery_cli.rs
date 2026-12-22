@@ -279,6 +279,18 @@ const STUDIO_LINKS: &[StudioLink] = &[
     StudioLink::new(&[Photo], &["photos"], "photo-library", "Photo library"),
     StudioLink::new(
         &[Photo],
+        &[
+            "read-sampler-points",
+            "add-sampler-point",
+            "move-sampler-point",
+            "delete-sampler-point",
+            "clear-sampler-points",
+        ],
+        "photo-samplers",
+        "Color samplers",
+    ),
+    StudioLink::new(
+        &[Photo],
         &["read-dimensions"],
         "photo-dimensions",
         "Image dimensions",

@@ -314,6 +314,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     {
         return Ok(description);
     }
+    if workspace == Workspace::Photo && photo::sampler_points::VERBS.contains(&verb) {
+        return Ok(photo::sampler_points::describe(verb));
+    }
     if workspace == Workspace::Photo && verb == photo::corner_suggestion::VERB {
         return Ok(photo::corner_suggestion::describe());
     }
@@ -4488,6 +4491,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_texture",
                 "remove_mesh_map",
             ]);
+            if workspace == Workspace::Photo {
+                description["operations"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("photo_sampler_point"));
+            }
             if workspace == Workspace::Sculpt {
                 description["operations"].as_array_mut().unwrap().extend([
                     json!("import_stencil"),
@@ -6198,6 +6207,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Docs && docs_cli::freeze::VERBS.contains(&input[0].as_str()) {
         return docs_cli::freeze::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Photo && photo::sampler_points::VERBS.contains(&input[0].as_str()) {
+        return photo::sampler_points::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Photo && photo::mask_refine::VERBS.contains(&input[0].as_str()) {
         return photo::mask_refine::run(&input[0], &input[1..]);

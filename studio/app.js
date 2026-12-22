@@ -491,6 +491,7 @@ function mount() {
         <button type="button" data-action="open-depth-photo">Open high-depth Photo…</button>
         <button type="button" id="photo-lens-open" aria-haspopup="dialog" hidden>Lens correction…</button>
         <button type="button" id="photo-perspective-open" aria-haspopup="dialog" hidden>Perspective crop…</button>
+        <button type="button" id="photo-sampler-open" aria-haspopup="dialog" hidden>Color samplers…</button>
         <button type="button" id="photo-dimensions-open" aria-haspopup="dialog" hidden>Image dimensions…</button>
         <button type="button" id="photo-depth-edit-menu" data-action="photo-depth-edit" hidden>Exposure and crop…</button>
         <button type="button" data-action="open-png" title="JPEG, PNG, OpenRaster, PSD or PSB">${icon('image')}Open image as project…</button>
@@ -831,6 +832,7 @@ function mount() {
       <img id="onion-overlay" alt="" aria-hidden="true" hidden>
       <svg id="point-overlay" aria-hidden="true"></svg>
       <svg id="type-baseline-overlay" aria-hidden="true"></svg>
+      <svg id="photo-sampler-overlay" aria-hidden="true"></svg>
       <svg id="brush-overlay" aria-hidden="true"></svg>
       <div id="box" hidden>${transformHandles}<small></small></div>
     </div></div><span class="visually-hidden" id="brush-keyboard-help">Move the brush with arrow keys. Shift moves ten pixels. Space applies a dab. Undo reverses the last stroke.</span>
@@ -876,7 +878,7 @@ function mount() {
       <button type="button" data-action="board-navigation:next"><span>Next artboard</span><kbd>PgDn</kbd></button>
       <button type="button" data-action="board-navigation:last"><span>Last artboard</span><kbd>End</kbd></button>
     </div>
-  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationNativeBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${PasteBoardsStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${DrawColorEdits.markup()}${VideoLabelPresets.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${PhotoMaskRefine.markup()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${VideoGapsStudio.markup()}${VideoRangeStudio.markup()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
+  </footer>${commandFinderMarkup()}${arrangeDialog()}${drawSimilarDialog()}${DrawSelectionSets.markup()}${publicationDialogs()}${PublicationNumberingStudio.markup()}${publicationTableDialog()}${publicationIndexDialog()}${publicationRelinkDialog()}${PublicationArtworkBatch.markup()}${PublicationNativeBatch.markup()}${PublicationPackageStudio.markup()}${PublicationDuplicateStudio.markup()}${PasteBoardsStudio.markup()}${textWrapDialog()}${canvasComponentMarkup()}${drawCompoundMarkup()}${DrawObjectBlend.markup()}${DrawColorEdits.markup()}${VideoLabelPresets.markup()}${drawAppearanceMarkup()}${drawPerspectiveDialog()}${artworkGuideDialog()}${artworkViewDialog()}${vectorPdfDialog()}${drawAnimationImportMarkup()}${canvasPenpotMarkup()}${pluginBounceMarkup()}${sampleBrowserMarkup()}${gradientPresetsMarkup()}${stripSilenceMarkup()}${preferencesMarkup()}${inspectionMarkup()}${idmlDialog()}${ActionRecipesStudio.markup()}${PhotoActionsStudio.markup()}${RevisionReviewStudio.markup()}${ProjectHandoffStudio.markup()}${ProjectVersionsStudio.markup()}${storyDialog()}${ExtensionsStudio.markup()}${ProjectSyncStudio.markup()}${PhotoDimensions.markup()}${PhotoSamplerPoints.markup()}${PhotoPerspective.markup()}${PhotoLens.markup()}${OrganizationStudio.markup()}${AssetLinksStudio.markup()}${BrandKitStudio.markup()}${ThumbnailStudio.markup()}${SculptComponents.markup()}${SculptRig.markup()}${SculptModifiers.markup()}${SculptGeometry.markup()}${SculptOrganic.markup()}${SculptDensity.markup()}${prototypeDialog()}${paletteImportDialog()}${photoBrushSettings()}${photoStrokeReviewDialog()}${photoMaskDialog()}${PhotoMaskRefine.markup()}${photoSmartDialog()}${sculptTextureEditorDialog()}${sculptBakeDialog()}${SculptDecal.markup()}${newRasterDialog()}${typeDialogs()}${videoTracksDialog()}${videoClipLabelsDialog()}${VideoGapsStudio.markup()}${VideoRangeStudio.markup()}${audioKeysDialog()}${pointTrackDialog()}${sceneDetectionDialog()}${levelControlsDialog()}${photoLibraryDialog()}${PhotoCollectionExport.markup()}${PhotoMaskEffects.markup()}${PhotoCatalogSync.markup()}${PhotoCatalogFields.markup()}${photoDevelopDialog()}${photoXmpDialog()}${photoSlidesDialog()}${photoContactDialog()}${PhotoPrint.markup()}${PhotoLayerComps.markup()}
   ${pathEndpointsDialog()}
   ${pathAnchorsDialog()}
   ${DrawSplitGrid.markup()}
@@ -1263,6 +1265,7 @@ function mount() {
   setupPhotoSmartObjects()
   PhotoDepth.bind()
   PhotoDimensions.bind()
+  PhotoSamplerPoints.bind()
   PhotoMaskRefine.bind()
   PhotoPerspective.bind()
   PhotoLens.bind()
@@ -5700,6 +5703,7 @@ const finderButtons = {
   'docs-find': ['#docs-find-open','#docs-find-dialog'],
   'photo-library': ['#photo-library-open','#photo-library-dialog'],
   'photo-actions': ['#photo-action-open','#photo-action-dialog'],
+  'photo-samplers': ['#photo-sampler-open','#photo-sampler-dialog'],
   'photo-dimensions': ['#photo-dimensions-open','#photo-dimensions-dialog'],
   'photo-perspective': ['#photo-perspective-open','#photo-perspective-dialog'],
   'photo-lens': ['#photo-lens-open','#photo-lens-dialog'],
@@ -6476,6 +6480,7 @@ function syncWorkspace() {
   const photo = mode === 'photo', imageExport = $('#png-settings')
   $('#photo-library-open').hidden=!photo
   PhotoDimensions.sync()
+  PhotoSamplerPoints.sync()
   PhotoPerspective.sync()
   PhotoLens.sync()
   imageExport.hidden = video || audio || docs || sculpt
@@ -37111,6 +37116,7 @@ function viewArtwork() {
   updateFixedStrokes()
   $('#artwork-zoom [data-action="fit"]').textContent = Math.round(zoom * 100) + '%'
   drawPathOverlay()
+  PhotoSamplerPoints.draw()
   showPhotoBrushCursor()
 }
 
@@ -38010,6 +38016,7 @@ async function importPhoto(event) {
 function syncLayeredPhotoButtons() {
   PhotoDepth.sync()
   PhotoDimensions.sync()
+  PhotoSamplerPoints.sync()
   PhotoPerspective.sync()
   PhotoLens.sync()
   const masked = doc.layers.some(layer => Boolean(layer.raster?.mask))

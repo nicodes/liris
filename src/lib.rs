@@ -37,6 +37,7 @@ pub use artwork_guides::{
     ArtworkGuide, ArtworkGuideEdit, GuideAnchor, GuideOrientation, GuidePosition, GuideSnap,
     GuideSnapRequest, ResolvedArtworkGuide,
 };
+use raster::sampler_points::{SamplerPoint, SamplerPointEdit};
 use video_guides::VideoGuides;
 pub use video_guides::{
     VIDEO_GUIDE_MAX_COUNT, VIDEO_GUIDE_MAX_INPUT, VIDEO_GUIDE_MAX_POSITION, VideoGuide,
@@ -498,6 +499,7 @@ pub struct Document {
     artwork_views: Vec<ArtworkView>,
     artwork_guides: Arc<ArtworkGuides>,
     video_guides: VideoGuides,
+    photo_sampler_points: Vec<SamplerPoint>,
     layer_comps: Arc<LayerComps>,
     expression_blur: std::collections::BTreeMap<String, f64>,
     selection: Option<String>,
@@ -605,6 +607,8 @@ struct DocumentData {
     artwork_guides: ArtworkGuides,
     #[serde(default)]
     video_guides: VideoGuides,
+    #[serde(default)]
+    photo_sampler_points: Vec<SamplerPoint>,
     #[serde(default)]
     layer_comps: LayerComps,
     selection: Option<String>,
@@ -851,6 +855,7 @@ impl DocumentData {
             artwork_views: data.artwork_views,
             artwork_guides: Arc::new(data.artwork_guides),
             video_guides: data.video_guides,
+            photo_sampler_points: data.photo_sampler_points,
             layer_comps: Arc::new(data.layer_comps),
             expression_blur: Default::default(),
             selection: data.selection,
@@ -971,6 +976,8 @@ struct DocumentView<'a> {
     artwork_guides: &'a ArtworkGuides,
     #[serde(skip_serializing_if = "VideoGuides::is_empty")]
     video_guides: &'a VideoGuides,
+    #[serde(skip_serializing_if = "<[SamplerPoint]>::is_empty")]
+    photo_sampler_points: &'a [SamplerPoint],
     #[serde(skip_serializing_if = "LayerComps::is_empty")]
     layer_comps: &'a LayerComps,
     selection: Option<&'a str>,
@@ -2108,6 +2115,9 @@ enum Change {
         id: String,
     },
     AddRaster(BlankRaster),
+    PhotoSamplerPoint {
+        edit: SamplerPointEdit,
+    },
     RefineMask {
         id: String,
         operation: MaskRefinement,
@@ -2436,6 +2446,7 @@ impl Change {
             | Self::ThinMixAutomation(_)
             | Self::TransferMixAutomation(_)
             | Self::RemoveClip { .. }
+            | Self::PhotoSamplerPoint { .. }
             | Self::Sequence(_)
             | Self::InspectArrangements {}
             | Self::RemoveWorkbookMacros
@@ -2677,6 +2688,7 @@ impl Document {
             artwork_views: Vec::new(),
             artwork_guides: Default::default(),
             video_guides: Default::default(),
+            photo_sampler_points: Vec::new(),
             layer_comps: Default::default(),
             selection: None,
             assets: Vec::new(),
@@ -3116,6 +3128,7 @@ impl Document {
             artwork_views: &self.artwork_views,
             artwork_guides: &self.artwork_guides,
             video_guides: &self.video_guides,
+            photo_sampler_points: &self.photo_sampler_points,
             layer_comps: &self.layer_comps,
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
@@ -4126,6 +4139,7 @@ impl Document {
                 self.sample_raster(stroke, SampleMode::Heal, processed_pixels)?
             }
             Change::Repair(stroke) => self.repair_raster(stroke, processed_pixels)?,
+            Change::PhotoSamplerPoint { edit } => self.edit_sampler_points(edit)?,
             Change::RefineMask { id, operation } => {
                 self.refine_mask(&id, operation, processed_pixels)?
             }
@@ -4411,6 +4425,7 @@ impl Document {
         self.validate_draw_perspective()?;
         self.validate_artwork_guides()?;
         self.video_guides.validate()?;
+        self.validate_sampler_points()?;
         self.validate_artwork_views()?;
         self.layer_comps.validate()?;
         self.validate_timeline()?;

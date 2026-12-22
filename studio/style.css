@@ -6608,3 +6608,26 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #beat-arrangements-dialog fieldset,#beat-arrangements-dialog label{display:grid;gap:.35rem;min-width:0}
 #beat-arrangements-dialog :is(p,li,label){overflow-wrap:anywhere}
 #beat-arrangements-dialog :is(input,select){width:100%;min-width:0}
+
+#sheet > #photo-sampler-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#photo-sampler-dialog {
+  box-sizing: border-box;
+  width: min(35rem, calc(100vw - 1.25rem));
+  max-height: calc(100dvh - 1.25rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#photo-sampler-fields { display: grid; gap: .5rem; min-width: 0; }
+#photo-sampler-fields label { display: grid; gap: .3rem; min-width: 0; }
+#photo-sampler-fields :is(select,input) { width: 100%; box-sizing: border-box; min-width: 0; }
+#photo-sampler-fields .cluster { flex-wrap: wrap; }
+.photo-sampler-position { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
+.photo-sampler-check { display: flex; align-items: center; gap: .4rem; margin-block: .5rem; }
+#photo-sampler-map { width: 100%; height: 7rem; display: block; cursor: crosshair; }
+.photo-sampler-frame { fill: var(--panel); stroke: currentColor; stroke-width: .75; }
+.photo-sampler-marker circle, .photo-sampler-marker path { fill: none; stroke: #fff; stroke-width: 2; paint-order: stroke; filter: drop-shadow(0 0 1px #000); }
+.photo-sampler-marker.selected circle, .photo-sampler-marker.selected path { stroke: #ffc824; }
+.photo-sampler-marker text { fill: #fff; stroke: #16121a; stroke-width: 3; paint-order: stroke; font-size: 12px; font-weight: 700; }
+#photo-sampler-rows { display: grid; gap: .4rem; list-style: none; padding: 0; }
+#photo-sampler-rows li { display: flex; align-items: center; gap: .6rem; }
+.photo-sampler-swatch { flex: 0 0 1rem; height: 1rem; border: 1px solid currentColor; border-radius: .2rem; }

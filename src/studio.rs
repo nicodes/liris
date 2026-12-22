@@ -791,6 +791,13 @@ pub(super) fn help() -> Value {
         "preview":"GET [PROJECT_PREFIX]/video-clip-picture-replacement?revision=N&clip=ID&source=ID[&source_frame=N][&view=after-last]",
         "cli_describe":"liris video describe preview-clip-picture-replacement"
     });
+    help["photo_sampler_points"] = json!({
+        "read":"GET [PROJECT_PREFIX]/photo-sampler-points?revision=N[&size=1|3|5|11|31|51|101]",
+        "fieldset":"Studio Photo → Project → Color samplers",
+        "edit":{"op":"photo_sampler_point","edit":{"action":"add","id":"shadow","x":5.5,"y":6.5}},
+        "scope":"Revision-guarded readouts use the native composite at 1×. Saved points are editable through the ordinary revision-guarded apply route.",
+        "cli_describe":"liris photo describe read-sampler-points",
+    });
     help["photo_mask_refinement"] = json!({
         "preview":"POST [PROJECT_PREFIX]/preview-mask-refinement with {revision,id,operation}",
         "apply":"POST [PROJECT_PREFIX]/apply with one refine_mask edit and the saved revision"
@@ -1838,6 +1845,31 @@ impl Studio {
             let mut data = json!(bounds);
             data["revision"] = json!(revision);
             return Ok(json_reply(StatusCode::OK, data));
+        }
+        if endpoint == "photo-sampler-points" {
+            let (revision, mut fields) = revision_query_fields(query, "Photo sampler points")?;
+            let size = fields
+                .remove("size")
+                .map(|value| value.parse::<u32>())
+                .transpose()
+                .map_err(|_| ApiError::invalid("Invalid sampler window size"))?
+                .unwrap_or(1);
+            if !fields.is_empty() {
+                return Err(ApiError::invalid("Unexpected sampler point options"));
+            }
+            let (_, path) = self.map_project(id)?;
+            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
+            if snapshot.revision != revision {
+                return Err(ApiError::edit(ProjectError::Conflict {
+                    current_revision: snapshot.revision,
+                }));
+            }
+            let _slot = self.png_exports.try_acquire().map_err(|_| {
+                ApiError::unavailable("Studio is rendering another export. Try again.")
+            })?;
+            let result =
+                crate::photo::sampler_points::read(&snapshot, size).map_err(ApiError::invalid)?;
+            return Ok(json_reply(StatusCode::OK, result));
         }
         if endpoint == "photo-dimensions" {
             let (revision, fields) = revision_query_fields(query, "Photo dimensions")?;
@@ -9337,6 +9369,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/video-captions.js" => (
             include_bytes!("../studio/video-captions.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/photo-sampler-points.js" => (
+            include_bytes!("../studio/photo-sampler-points.js"),
             "text/javascript; charset=utf-8",
         ),
         "/photo-dimensions.js" => (

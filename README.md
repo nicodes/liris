@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ee05129935e2c64ad8676e04763779a13beb2d30f1e3f0d5aeb677fdbeecffcf -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ee4c14bd48b43423c65b535c07a03ac9d7fe0e0b885a8d15698dfd4e0460daf2 -->
 
 # Liris
 
@@ -7962,3 +7962,17 @@ liris docs export trends.json trends.xlsx --format xlsx
 ```
 
 XLSX carries supported same-sheet definitions with individual chart axes. The Accent 1 color uses the receiving app’s default workbook theme. Sort and remove-duplicates leave sparklines at their cell addresses and refuse ranges that would move those destinations. Custom axes, cross-sheet sources and hidden columns are outside the supported exchange subset. Use the native project for Undo. CSV and TSV cannot contain sparklines and refuse to export a worksheet with them.
+
+### Pin and read color samples in Photo
+
+Open **Color samplers** from the Photo project menu. Place a point with the coordinate map or enter X and Y for exact placement. Show the markers on the artwork if you want to keep them visible while editing. Move or delete a point by selecting it. Add, move, delete and clear are undoable. Readouts use the saved composite at the current revision.
+
+```sh
+liris photo import samples.json source.png --id image
+liris photo add-sampler-point samples.json shade --x 2.5 --y 1.5 --if-revision 0
+liris photo read-sampler-points samples.json --size 3 --if-revision 1
+liris photo move-sampler-point samples.json shade --x 4.5 --y 2.5 --if-revision 1
+liris photo read-sampler-points samples.json --if-revision 2
+```
+
+Here the source is at least five pixels wide and three high. Coordinates start at zero on the top left of the document and snap to the containing pixel. The native project keeps up to ten sampler IDs. Reads report straight RGBA8 of the native rendered composite. Compositing can quantize colors at low alpha. Wider sample windows use alpha-weighted RGB, average alpha and clip at the canvas edge. After a crop or resize, fixed coordinates can become outside the canvas. The current workflow uses a plain static Photo canvas within the native PNG render budget. Sampler marks stay out of image exports.

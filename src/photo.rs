@@ -15,6 +15,7 @@ pub(crate) mod library;
 pub(crate) mod mask_effects;
 pub(crate) mod mask_refine;
 pub(crate) mod print_layout;
+pub(crate) mod sampler_points;
 pub(crate) mod sidecar;
 pub(crate) mod slides;
 pub(crate) mod smart_albums;
@@ -48,6 +49,11 @@ pub(super) const VERBS: &[&str] = &[
     "save-mask-effect",
     "rename-mask-effect",
     "delete-mask-effect",
+    "read-sampler-points",
+    "add-sampler-point",
+    "move-sampler-point",
+    "delete-sampler-point",
+    "clear-sampler-points",
     "preview-mask-refinement",
     "refine-mask",
     "preview-mask-effect",

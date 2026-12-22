@@ -12,6 +12,7 @@ pub use mask::{
     MaskRefinement, MaskRefinementFootprint, MaskRefinementPreview, MaskRefinementReport,
 };
 mod repair;
+pub(crate) mod sampler_points;
 pub(crate) use repair::RepairStroke;
 pub use repair::{
     MAX_PHOTO_REPAIR_PROTECTED_AREAS, PHOTO_REPAIR_CONTEXT_MAX, PHOTO_REPAIR_CONTEXT_MIN,
