@@ -1630,6 +1630,22 @@ fn library_targets(
     Ok((project, ProjectInfo::new(String::new(), title), library))
 }
 
+// Keep the by-value project read out of each branch's stack frame in Studio::get.
+#[inline(never)]
+fn read_studio_snapshot(
+    path: PathBuf,
+    revision: Option<u64>,
+    read_error: fn(ProjectError) -> ApiError,
+) -> ApiResult<Box<liris::Snapshot>> {
+    let snapshot = ProjectFile::new(path).read().map_err(read_error)?;
+    if revision.is_some_and(|expected| expected != snapshot.revision) {
+        return Err(ApiError::edit(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }));
+    }
+    Ok(Box::new(snapshot))
+}
+
 impl Studio {
     fn open(options: Options) -> ApiResult<(Self, u16)> {
         let approved_plugin = options
@@ -1778,12 +1794,7 @@ impl Studio {
                 return Err(ApiError::invalid("Unexpected saved artwork view options"));
             }
             let (_, path) = self.map_project(id)?;
-            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
-            if snapshot.revision != revision {
-                return Err(ApiError::edit(ProjectError::Conflict {
-                    current_revision: snapshot.revision,
-                }));
-            }
+            let snapshot = read_studio_snapshot(path, Some(revision), ApiError::edit)?;
             if let Some(name) = name {
                 let _slot = self.png_exports.try_acquire().map_err(|_| {
                     ApiError::unavailable("Studio is rendering another export. Try again.")
@@ -1809,12 +1820,7 @@ impl Studio {
                 return Err(ApiError::invalid("Unexpected artboard navigation options"));
             }
             let (_, path) = self.map_project(id)?;
-            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
-            if snapshot.revision != revision {
-                return Err(ApiError::edit(ProjectError::Conflict {
-                    current_revision: snapshot.revision,
-                }));
-            }
+            let snapshot = read_studio_snapshot(path, Some(revision), ApiError::edit)?;
             if endpoint == "artboard-proof.png" {
                 let _slot = self.png_exports.try_acquire().map_err(|_| {
                     ApiError::unavailable("Studio is rendering another export. Try again.")
@@ -1839,12 +1845,7 @@ impl Studio {
                 return Err(ApiError::invalid("Unexpected viewport bounds options"));
             }
             let (_, path) = self.map_project(id)?;
-            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
-            if snapshot.revision != revision {
-                return Err(ApiError::edit(ProjectError::Conflict {
-                    current_revision: snapshot.revision,
-                }));
-            }
+            let snapshot = read_studio_snapshot(path, Some(revision), ApiError::edit)?;
             let bounds = snapshot
                 .document
                 .view_bounds(board.as_deref(), &target)
@@ -1865,15 +1866,10 @@ impl Studio {
                 return Err(ApiError::invalid("Unexpected sampler point options"));
             }
             let (_, path) = self.map_project(id)?;
-            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
-            if snapshot.revision != revision {
-                return Err(ApiError::edit(ProjectError::Conflict {
-                    current_revision: snapshot.revision,
-                }));
-            }
             let _slot = self.png_exports.try_acquire().map_err(|_| {
                 ApiError::unavailable("Studio is rendering another export. Try again.")
             })?;
+            let snapshot = read_studio_snapshot(path, Some(revision), ApiError::edit)?;
             let result =
                 crate::photo::sampler_points::read(&snapshot, size).map_err(ApiError::invalid)?;
             return Ok(json_reply(StatusCode::OK, result));
@@ -1884,12 +1880,7 @@ impl Studio {
                 return Err(ApiError::invalid("Photo dimensions take only a revision"));
             }
             let (_, path) = self.map_project(id)?;
-            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
-            if snapshot.revision != revision {
-                return Err(ApiError::edit(ProjectError::Conflict {
-                    current_revision: snapshot.revision,
-                }));
-            }
+            let snapshot = read_studio_snapshot(path, Some(revision), ApiError::edit)?;
             return Ok(json_reply(
                 StatusCode::OK,
                 crate::photo::dimensions::view(&snapshot),
@@ -1952,12 +1943,7 @@ impl Studio {
             let _slot = self.wav_bounces.try_acquire().map_err(|_| {
                 ApiError::unavailable("Studio is processing another audio request. Try again.")
             })?;
-            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
-            if snapshot.revision != revision {
-                return Err(ApiError::edit(ProjectError::Conflict {
-                    current_revision: snapshot.revision,
-                }));
-            }
+            let snapshot = read_studio_snapshot(path, Some(revision), ApiError::edit)?;
             let report = snapshot
                 .document
                 .preview_waveform_sync(&options)
@@ -2002,12 +1988,7 @@ impl Studio {
             let _slot = self.wav_bounces.try_acquire().map_err(|_| {
                 ApiError::unavailable("Studio is processing another audio request. Try again.")
             })?;
-            let snapshot = ProjectFile::new(path).read().map_err(ApiError::edit)?;
-            if snapshot.revision != revision {
-                return Err(ApiError::edit(ProjectError::Conflict {
-                    current_revision: snapshot.revision,
-                }));
-            }
+            let snapshot = read_studio_snapshot(path, Some(revision), ApiError::edit)?;
             let options = liris::consolidate::ConsolidateClips::new(
                 track,
                 new_id,
@@ -2187,14 +2168,7 @@ impl Studio {
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected PDF redaction options"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 if endpoint == "pdf-redaction-review" {
                     let mut data = snapshot
                         .document
@@ -2237,14 +2211,7 @@ impl Studio {
                     .map_err(|_| ApiError::invalid("Unknown alignment or distribution option"))?;
                 let target = serde_json::from_value(json!(target))
                     .map_err(|_| ApiError::invalid("Expected slide or selection target"))?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let ids: Vec<_> = ids.split(',').map(str::to_owned).collect();
                 let plan = snapshot
                     .document
@@ -2274,14 +2241,7 @@ impl Studio {
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected slide media query options"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 if matches!(endpoint, "slide-clip" | "slide-clip-poster") {
                     let clip = clip.ok_or_else(|| ApiError::invalid("Expected clip ID"))?;
                     let (media, bytes) = if endpoint == "slide-clip-poster" {
@@ -2316,14 +2276,7 @@ impl Studio {
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected slide comments query options"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let mut read = snapshot
                     .document
                     .read_slide_comments(slide.as_deref(), None)
@@ -2337,14 +2290,7 @@ impl Studio {
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected slide master query options"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let mut data = snapshot
                     .document
                     .read_slide_masters(slide.as_deref())
@@ -2370,14 +2316,7 @@ impl Studio {
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected reading script query option"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let script = snapshot
                     .document
                     .reading_script(from.as_deref(), through.as_deref(), rate, include)
@@ -2396,14 +2335,7 @@ impl Studio {
                         "Preview requires a heading and an action",
                     ));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let document = &snapshot.document;
                 let data = if let (Some(heading), Some(action)) = (heading, action) {
                     let action = serde_json::from_value(json!(action))
@@ -2424,14 +2356,7 @@ impl Studio {
                 if !fields.is_empty() || edit.as_ref().is_some_and(|source| source.len() > 4096) {
                     return Err(ApiError::invalid("Unexpected publication numbering fields"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let document = &snapshot.document;
                 let numbering = if let Some(edit) = edit {
                     let edit = serde_json::from_str(&edit).map_err(|error| {
@@ -2457,14 +2382,7 @@ impl Studio {
                 if !fields.is_empty() || (endpoint == "report.pdf" && page.is_some()) {
                     return Err(ApiError::invalid("Unexpected report query fields"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let document = &snapshot.document;
                 match endpoint {
                     "report" => {
@@ -2500,14 +2418,7 @@ impl Studio {
                     ));
                 }
                 let ids: Vec<_> = pages.split(',').map(str::to_owned).collect();
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let _slot = self.png_exports.try_acquire().map_err(|_| {
                     ApiError::unavailable("Studio is preparing another export. Try again.")
                 })?;
@@ -2552,14 +2463,7 @@ impl Studio {
                 {
                     return Err(ApiError::invalid("Unexpected PDF query fields"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let document = &snapshot.document;
                 match endpoint {
                     "pdf-pages" | "pdf-form" | "pdf-search" | "pdf-ocr" => {
@@ -2609,14 +2513,7 @@ impl Studio {
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected sheet map option"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 if endpoint == "stencil-sheet-map" {
                     let mut report = snapshot
                         .document
@@ -2660,14 +2557,7 @@ impl Studio {
                         "Expected a positive sheet number for stencil output",
                     ));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 if endpoint == "stencil-production" || endpoint == "stencil-dry-run" {
                     let mut data = if endpoint == "stencil-production" {
                         snapshot.document.read_stencil_production(sheet)
@@ -2696,14 +2586,7 @@ impl Studio {
             }
             "stencil" | "stencil.svg" | "stencil-registration" | "stencil-registration.svg" => {
                 let revision = required_revision(query, "Stencil")?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 if endpoint == "stencil-registration" {
                     let mut proof = snapshot
                         .document
@@ -2748,26 +2631,12 @@ impl Studio {
                 }
                 let plan =
                     liris::MonitorFilterPlan::low_pass(rate, cutoff).map_err(ApiError::invalid)?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 Ok(json_reply(StatusCode::OK, plan))
             }
             "mixer" | "mix-strip-preset" => {
                 let (revision, mut fields) = revision_query_fields(query, "Audio mixer")?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let track = if endpoint == "mix-strip-preset" {
                     Some(
                         fields
@@ -2816,14 +2685,7 @@ impl Studio {
                         "Unexpected scene frame time query option",
                     ));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if snapshot.revision != revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let mut result = snapshot
                     .document
                     .preview_draw_scene_frame_time(&id, &operation, frame, count, sample)
@@ -2852,14 +2714,7 @@ impl Studio {
                         "Unexpected Draw scene stretch query arguments",
                     ));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 if let Some(frame) = frame {
                     let svg = snapshot
                         .document
@@ -2883,14 +2738,7 @@ impl Studio {
                 if !fields.is_empty() || png.as_deref().is_some_and(|value| value != "true") {
                     return Err(ApiError::invalid("Unexpected Draw detach preview argument"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if snapshot.revision != revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 if png.is_some() {
                     let (bytes, _) = snapshot
                         .document
@@ -2940,14 +2788,7 @@ impl Studio {
                 if !fields.is_empty() || filter.as_ref().is_some_and(|value| value.len() > 64) {
                     return Err(ApiError::invalid("Choose one saved font filter"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if snapshot.revision != revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let mut report = snapshot
                     .document
                     .read_project_font_labels(filter.as_deref())
@@ -2962,14 +2803,7 @@ impl Studio {
                 if !fields.is_empty() || (id.is_none() && step.is_some()) {
                     return Err(ApiError::invalid("Unexpected Draw scene query arguments"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let mut result = match id {
                     Some(id) => snapshot.document.draw_scene_position(&id, step.as_deref()),
                     None => snapshot.document.draw_scene_sequence(),
@@ -2980,14 +2814,7 @@ impl Studio {
             }
             "compositions" | "composition" => {
                 let (revision, mut fields) = revision_query_fields(query, "Composition request")?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let mut result = if endpoint == "composition" {
                     let id = fields
                         .remove("id")
@@ -3007,14 +2834,7 @@ impl Studio {
             }
             "symbols" | "symbol" | "symbols.svg" => {
                 let (revision, mut fields) = revision_query_fields(query, "Symbol request")?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 if endpoint == "symbols.svg" {
                     let symbol = fields.remove("symbol");
                     let board = fields.remove("board");
@@ -3028,12 +2848,11 @@ impl Studio {
                     let svg = if let Some(symbol) = symbol {
                         snapshot.document.symbol_svg(&symbol, frame.unwrap_or(0))
                     } else {
-                        let document = match frame {
-                            Some(frame) => {
-                                snapshot.document.at_frame(frame).map_err(render_error)?
-                            }
-                            None => snapshot.document,
-                        };
+                        let evaluated = frame
+                            .map(|frame| snapshot.document.at_frame(frame))
+                            .transpose()
+                            .map_err(render_error)?;
+                        let document = evaluated.as_ref().unwrap_or(&snapshot.document);
                         match board {
                             Some(board) => document.svg_for_board(&board),
                             None => document.svg(),
@@ -3067,14 +2886,7 @@ impl Studio {
                 {
                     return Err(ApiError::invalid("Unexpected caption query options"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 if endpoint == "captions" {
                     let mut captions = snapshot.document.read_captions().map_err(render_error)?;
                     captions["revision"] = json!(revision);
@@ -3124,14 +2936,7 @@ impl Studio {
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected label presets query options"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 Ok(json_reply(
                     StatusCode::OK,
                     json!({"revision":revision,"library":snapshot.document.read_label_presets()}),
@@ -3144,14 +2949,7 @@ impl Studio {
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected clip label filter"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if snapshot.revision != revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let mut report = snapshot
                     .document
                     .read_clip_labels(label.as_deref(), kind.as_deref())
@@ -3161,14 +2959,7 @@ impl Studio {
             }
             "through-edits" => {
                 let revision = required_revision(query, "Video through edits")?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if snapshot.revision != revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let mut report = snapshot
                     .document
                     .read_through_edits()
@@ -3198,14 +2989,7 @@ impl Studio {
                         "Unexpected video source frame query options",
                     ));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if snapshot.revision != revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let document = &snapshot.document;
                 if let ("video-source-frame.png", Some((id, frame))) = (endpoint, point.as_ref()) {
                     let png = document
@@ -3248,14 +3032,7 @@ impl Studio {
                         "Unexpected picture replacement query fields",
                     ));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let replacement = liris::PictureReplacement {
                     source,
                     source_frame,
@@ -3289,14 +3066,7 @@ impl Studio {
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected frame hold fields"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let document = &snapshot.document;
                 let review = match hold {
                     Some(hold) => document.preview_frame_hold(&id, hold),
@@ -3330,14 +3100,7 @@ impl Studio {
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected gap query fields"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let document = &snapshot.document;
                 let data = match (start, end, scope, frame) {
                     (None, None, None, frame) => {
@@ -3379,14 +3142,7 @@ impl Studio {
                 if !fields.is_empty() {
                     return Err(ApiError::invalid("Unexpected Video guide query option"));
                 }
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if snapshot.revision != revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let view = snapshot
                     .document
                     .read_video_guides(board.as_deref())
@@ -3400,27 +3156,13 @@ impl Studio {
                 let revision = query
                     .map(|query| required_revision(Some(query), "Video lanes"))
                     .transpose()?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision.is_some_and(|revision| revision != snapshot.revision) {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, revision, ApiError::unavailable)?;
                 let lanes = crate::video::lanes(&snapshot).map_err(render_error)?;
                 Ok(json_reply(StatusCode::OK, lanes))
             }
             "video-seek" => {
                 let (revision, fields) = revision_query_fields(query, "Video seek")?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if snapshot.revision != revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let options = crate::video::navigation::parse(
                     fields
                         .iter()
@@ -3447,14 +3189,7 @@ impl Studio {
                 } else {
                     (required_revision(query, "Docs export")?, false)
                 };
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let document = &snapshot.document;
                 let (body, media, extension) = match endpoint {
                     "export.docx" | "export-index.docx" | "export.odt" | "export.rtf"
@@ -3507,14 +3242,7 @@ impl Studio {
             }
             "sketch-plot.json" | "sketch-plot.svg" | "sketch-plot.pdf" | "sketch-plot.png" => {
                 let revision = required_revision(query, "Sketch plot")?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 if endpoint == "sketch-plot.json" {
                     let info = snapshot.document.sketch_plot_info().map_err(render_error)?;
                     return Ok(json_reply(StatusCode::OK, info));
@@ -3557,14 +3285,7 @@ impl Studio {
                 let label = if dwg { "DWG exchange" } else { "DXF exchange" };
                 let preflight = endpoint.ends_with(".json");
                 let (revision, allow_loss) = dxf_query(query, !preflight, label)?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 if preflight {
                     let mut report = if dwg {
                         snapshot.document.sketch_dwg_report()
@@ -3594,14 +3315,7 @@ impl Studio {
             }
             "sketch.svg" => {
                 let revision = required_revision(query, "Sketch SVG export")?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision != snapshot.revision {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, Some(revision), ApiError::unavailable)?;
                 let svg = snapshot
                     .document
                     .export_sketch_svg()
@@ -3614,14 +3328,7 @@ impl Studio {
             }
             "export.svg" => {
                 let (board, revision) = svg_export_options(query)?;
-                let snapshot = ProjectFile::new(path)
-                    .read()
-                    .map_err(ApiError::unavailable)?;
-                if revision.is_some_and(|revision| revision != snapshot.revision) {
-                    return Err(ApiError::edit(ProjectError::Conflict {
-                        current_revision: snapshot.revision,
-                    }));
-                }
+                let snapshot = read_studio_snapshot(path, revision, ApiError::unavailable)?;
                 let document = &snapshot.document;
                 let (svg, filename) = if let Some(board) = board {
                     require_export_board(document, &board)?;
