@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dc8a6f4184773c80162a816e1aa3305c67b83a36e8780ab48daf7016785e31e6 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: fb8743c3460bf0ce3dbcaae7f93cfb1146b494595635d3c567abde01f7e87697 -->
 
 # Liris
 
@@ -2212,6 +2212,8 @@ Inspect before accepting the listed losses. Opening makes a new project and leav
 
 For supported CS6 documents and templates, `canvas inspect-indd-stories` identifies the saved object map and follows story parts that cross storage blocks. Check `native_provenance.object_map_page` alongside the recovered text. The map number is an internal file location, separate from the publication page number.
 
+Native recovery can place text frames inside verified, translated groups. Rotated, sheared, ambiguous or out-of-page frames can remain unresolved. Check the story report for unplaced text. Footnotes and table cells can move to the end of a story and lose their links to the original positions.
+
 ```text
 liris canvas inspect-indd-stories issue.indd
 liris canvas import-indd-stories issue.json issue.indd --allow-loss true
@@ -2266,7 +2268,7 @@ liris canvas preview-publication-relink book.json imported-graphic-1 artwork.png
 liris canvas relink-publication-artwork book.json imported-graphic-1 artwork.png --if-revision 0
 ```
 
-The crop follows verified image scale and offset, with supported right-angle image orientation and frame rotation. Missing bounds, partial image coverage and unverified transforms keep the explicitly labeled centered-cover fit where the frame can still be resolved. Earlier recoveries must be reimported to read the new crop metadata. Native INDD caches use centered cover. Preview and print proof show the rendered result.
+The crop follows verified image scale and offset, with supported right-angle image orientation and frame rotation. Missing bounds, partial image coverage and unverified transforms keep the explicitly labeled centered-cover fit where the frame can still be resolved. Earlier recoveries must be reimported to read the new crop metadata. Native INDD recovery reports its own fit for each slot. A JPEG without a verified viewport can use centered cover. Preview and print proof show the rendered result.
 
 ### Resolve artwork in a rotated IDML frame
 
@@ -2291,7 +2293,7 @@ liris canvas preview-native-cached-artwork book.json imported-graphic-1 source.i
 liris canvas place-native-cached-artwork book.json imported-graphic-1 source.indt --if-revision 0 --plan "$REVIEWED_PLAN"
 ```
 
-Set `REVIEWED_PLAN` to the `plan` from preview. The report includes the cached and original pixel dimensions. The picture uses centered cover, which can crop a reduced proxy. Original image offsets, crop, transforms and effects are unavailable. If the source or revision changes, preview again. Linked locations are never opened. Cached TIFF remains available for explicit extraction, and a separately reviewed PNG or JPEG can be supplied through Imported artwork.
+Set `REVIEWED_PLAN` to the `plan` from preview. Compare the cached and original dimensions. A JPEG can be a reduced proxy. Check the reported fit and inspect any transparent padding or clipping. The centered-cover fallback can crop the picture. If the source or revision changes, preview again. Linked locations are never opened. You can extract a supported TIFF or restore it directly with a verified crop.
 
 ### Relink multiple publication artwork files
 
@@ -3116,7 +3118,7 @@ liris photo preview-repair photo.json image protected.png --points '[[60,34]]' -
 liris photo repair photo.json image --points '[[60,34]]' --size 22 --method texture --context-padding 32 --protect-rects '[[54,30,7,7]]' --if-revision 0
 ```
 
-Rectangles use integer [x,y,width,height] coordinates with exclusive right and bottom edges. Overlaps count once. Protected pixels retain their original RGBA values and the remaining brush uses the ordinary repair result. Protection controls writes. The same context feeds the chosen repair method. A fully protected brush is refused.
+Rectangles use integer `[x,y,width,height]` coordinates with exclusive right and bottom edges. Overlaps count once. Protected pixels retain their original RGBA values. Edge repair also excludes those pixels when estimating the edge, so adding a rectangle can change or prevent a proposal. Other repair methods keep the same sampling context. A fully protected brush is refused.
 
 ### Retouch with the clone stamp
 
@@ -3204,6 +3206,21 @@ liris photo repair project.json image --method texture --size 11 --points '[[36.
 ```
 
 The marked crop is in layer source coordinates. The cyan region shows affected brush pixels and amber shows the inference context. Omitting context padding keeps the standard repair.
+
+### Repair an interruption across an edge
+
+In **Photo → Spot repair → Edge repair**, mark one small blemish where it crosses a straight boundary or a corner. Use a single dab 4–32 source pixels wide. Studio compares the original and proposed source pixels side by side. Switch **Compare** to **Artboard** to check the composite. If a letter or small design feature should stay intact, mark it under **Protect pixels** and update the preview.
+
+```text
+liris photo preview-repair edge.json image before.png --points '[[48,46]]' --size 18 --method edge-repair --view source-before --if-revision 0
+liris photo preview-repair edge.json image after.png --points '[[48,46]]' --size 18 --method edge-repair --view source-result --if-revision 0
+liris photo preview-repair edge.json image area.png --points '[[48,46]]' --size 18 --method edge-repair --view areas --if-revision 0
+liris photo repair edge.json image --points '[[48,46]]' --size 18 --method edge-repair --if-revision 0
+```
+
+Replace the layer ID, mark and revision with those from the saved project. The example assumes opaque material on each side and a small break near the center of the dab. Use the same settings and revision for preview and apply. A conflicting edit requires a fresh review.
+
+The crop views show uncomposited source pixels and preserve source alpha. File output includes the source rectangle. Omit `--board` for those views. A regular result preview still shows the artboard. The repair uses a default 32-pixel context and refuses competing or weak boundaries. For a curved edge, use **Guided arc**. For a failed corner estimate, try **Guided corner** or sample a clean patch with Heal.
 
 ### Guide a repair around a straight-edged corner
 
@@ -4088,14 +4105,14 @@ The CLI reads interleaved PCM, writes the monitored samples in the same format a
 
 ### Inspect a saved CLAP editor report
 
-Open **Audio → Editor report…**, choose a local version 1 editor review JSON and select **Inspect report**. Review the screenshot and ordered parameter observations. A parameter with no observed value is marked unavailable.
+Open **Audio → Editor report…**, choose a local version 1 snapshot or interaction JSON and select **Inspect report**. A snapshot shows the image and ordered parameter observations. An interaction shows the before and after images, selected parameter values and changed pixel count. A parameter with no observed value is marked unavailable.
 
 ```sh
 liris audio inspect-clap-editor-report review.json
 liris audio inspect-clap-editor-report - < review.json
 ```
 
-This read-only command accepts reports up to 6 MiB and checks the embedded 8-bit RGB PNG against its declared size, up to 1024 × 768. The output includes the validated observation, the PNG SHA-256 and the SHA-256 of the decoded RGB bytes in top-to-bottom row order. The reported module digest identifies what the file claims was observed. Report inspection neither confirms that claim nor loads a module. It does not require the Linux capture runtime and makes no project edits.
+This read-only command accepts snapshots up to 6 MiB and interactions up to 12 MiB. It checks each embedded 8-bit RGB PNG against its declared size, up to 1024 × 768. Interaction images must match in size. It recomputes the changed pixel count and checks the reported change in the selected parameter. The output includes hashes of the PNGs and decoded RGB bytes. A saved file cannot prove which module produced its observations. Inspection loads no plug-in, requires no Linux capture runtime and leaves the project untouched.
 
 ### Review an approved native CLAP editor
 
@@ -4107,6 +4124,17 @@ python3 -c 'import base64,json; d=json.load(open("review.json")); open("editor.p
 ```
 
 The version 1 report includes the effect ID and digest, a base64 PNG up to 1024 × 768, and any available parameter definitions and current values observed from a fresh instance. Use a successful command's report. Native review supports self-contained CLAP editors that embed in X11 and draw using the available worker services. A capture requires a visible child at the declared size and two matching snapshots. A panel that continually animates can therefore fail to settle. Floating editors, VST3 editors, extra GUI services and unsupported setups may refuse. Review opens no audio device, sends no keyboard or pointer input, runs no audio processing and changes no project. Studio does not launch the native editor.
+
+### Test a single click in an approved CLAP editor
+
+First inspect a snapshot from the exact module and effect you intend to run. Choose a zero-based pixel inside the editor and the ID of a visible, writable parameter with a current value. In a new directory, use the approved module path and SHA-256. The pixel and parameter below are examples.
+
+```text
+liris audio interact-clap-editor --clap ./gain.clap --effect org.example.gain --sha256 "$APPROVED_SHA256" --execute true --click 20,20 --parameter 17 > interaction.json
+liris audio inspect-clap-editor-report interaction.json
+```
+
+The CLI opens a fresh instance on a private Linux display, captures a stable panel, sends one synthetic primary click to the embedded X11 window and captures it again. Inspect `interaction.parameter_changed`, `interaction.values` and `interaction.changed_pixels`. A valid report can show no change. Some editors ignore synthetic input or do not settle. The instance is discarded. The command opens no audio device and writes no plug-in state to the project. Studio reads the saved report only.
 
 ### Stream PCM through one approved VST3 effect
 
@@ -4141,6 +4169,14 @@ liris audio measure-roundtrip reference.wav return.wav --test-settings settings.
 Record or render the return in your own setup while preserving the shared sample clock and sample-frame zero. Keep the original reference file and follow the minimum return length in the settings. For a stereo return, choose the relevant zero-based channel. An independent playback start and recording start do not give the two files a shared origin. The result measures the relative signal path recorded in those files. Any capture offsets contribute to that delay.
 
 Review all three windows. Differing delays leave the overall estimate empty and show the spread and change between the first and last window. The tool also reports polarity and gain. The workflow uses prepared files and a separate recorded return. Liris does not play the signal, open audio devices or apply compensation.
+
+To create the reference and print its matching settings in one command, use a new, empty directory. Liris refuses an existing WAV destination. The shell opens the JSON destination before the command runs, so redirect to a fresh filename.
+
+```text
+liris audio prepare-return-test reference.wav --sample-rate 48000 --max-delay-ms 100 > settings.json
+```
+
+For a hardware test, place the reference at sample zero and capture its return in one synchronized transport pass. Mute input monitoring on the return track. Start with the output level down. Export only the return, starting at the same sample zero and keeping the original rate and silence. Save the route, buffer size, rate and any automatic compensation beside the measurement. Repeat the test after changing the path.
 
 ### Correct a recorded take with a return test
 
@@ -7553,7 +7589,18 @@ liris canvas preview-native-cached-batch book.json original.indt --use imported-
 liris canvas place-native-cached-batch book.json original.indt --use imported-graphic-1 --use imported-graphic-2 --if-revision 0 --plan "$plan"
 ```
 
-Use the plan token returned by preview as the value of $plan. Apply rechecks the source, selection, verified frames and revision. Every selected slot must be ready. Cached JPEGs can be reduced and centered cover can crop them. Original cropping, image transforms and effects are unavailable. Linked files remain unopened.
+Set `plan` to the token returned by preview. Every selected slot must be ready. Apply rechecks the source, selection, frame geometry, crop option and revision. Inspect the proof for reduced detail, transparent padding and any centered-cover fit. Linked files remain unopened.
+
+### Review pictures that cross a page edge
+
+Open **Restore cached artwork** and select **Crop pictures that cross the original page edge**. The option starts off. It crops a verified picture at the page boundary and preserves the source scale and offset on the visible part. The single-picture tool still requires a fully visible frame. For a single crossing picture, use a batch with one slot.
+
+```text
+liris canvas preview-native-cached-batch book.json original.indd --use imported-graphic-5 --if-revision 0 --allow-partial-page true --proof-page page-1 --proof-output page-edge.png
+liris canvas place-native-cached-batch book.json original.indd --use imported-graphic-5 --if-revision 0 --allow-partial-page true --plan "$plan"
+```
+
+Use the actual slot and page IDs from your recovery. Inspect `visible_native_bounds_mm` and the PNG before setting `plan` to the returned token. Changing the selection, source, page geometry or crop option requires a new preview. Undo removes the placed pictures together.
 
 ### Exchange editable report indexes in DOCX
 
@@ -7928,7 +7975,7 @@ liris canvas preview-publication-relink book.json imported-graphic-1 replacement
 liris canvas relink-publication-artwork book.json imported-graphic-1 replacement.png --if-revision 0
 ```
 
-For an approved cached JPEG, choose the original native publication in **Restore cached artwork**. Cached JPEGs can be reduced. For a supplied replacement, the crop comes from the saved project. Cache review checks it against the original native file, revision and placement before saving. Complex native image clips are refused. Older recovered projects and frames without verified viewports keep the labeled centered-cover behavior. Native artwork and linked files are never opened implicitly.
+For an approved cached JPEG, choose the original native publication in **Restore cached artwork**. Cached JPEGs can be reduced. For a supplied replacement, the crop comes from the saved project. Cache review checks it against the original native file, revision and placement before saving. Supported InDesign 3 picture paths use closed lines and Bézier curves with even-odd fill. The report identifies these placements as `verified-native-clipping` in the artwork list. The source path can contain up to 32 contours and 1,024 anchors in total. Unverified clipping paths keep the artwork unresolved. Older recovered projects and frames without verified viewports keep the labeled centered-cover behavior. Native artwork and linked files are never opened implicitly.
 
 ### Restore verified TIFF artwork from an InDesign cache
 
@@ -7939,7 +7986,7 @@ liris canvas preview-native-cached-artwork book.json imported-graphic-1 brochure
 liris canvas place-native-cached-artwork book.json imported-graphic-1 brochure.indd --if-revision 0 --plan REVIEW_TOKEN
 ```
 
-A supported cache uses 8-bit grayscale, RGB or straight RGBA TIFF strips, uncompressed or LZW, in default color and sample order. TIFF placement requires a verified rectangular viewport and a matching frame fully inside the page. A frame that extends below the page can still have an extractable preview. It saves pixels as PNG without the TIFF metadata. Reduced caches can need one row of proxy rounding. The original links stay unopened and complex image clipping remains unsupported.
+A supported cache uses 8-bit grayscale, RGB or straight RGBA TIFF strips, uncompressed or LZW, in default color and sample order. A TIFF needs a verified viewport and a matching frame. Use the explicit page crop in **Restore cached artwork** for a supported crossing frame. Placement stores pixels as PNG without the TIFF metadata. Reduced caches can need one row of proxy rounding. Linked originals stay unopened.
 
 ### Copy a retained revision to an editable project
 
