@@ -399,12 +399,7 @@ impl RepairStroke {
         let mask = self
             .settings
             .sampled_mask(dabs, size, size, [0, 0], processed, "repair")?;
-        Ok(mask.filter(|mask| {
-            (self.context_padding.is_none()
-                && !self.has_protection()
-                && !matches!(self.method, RepairMethod::EdgeRepair))
-                || mask.cover.iter().any(|&value| value > 0.0)
-        }))
+        Ok(mask.filter(|mask| mask.cover.iter().any(|&value| value > 0.0)))
     }
 }
 

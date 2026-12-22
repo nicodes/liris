@@ -19,6 +19,9 @@ impl RepairArea {
                 max = [max[0].max(x + 1), max[1].max(y + 1)];
             }
         }
+        if min[0] >= max[0] || min[1] >= max[1] {
+            return Err("The stroke affects no pixels".into());
+        }
         let affected = Region { min, max };
         let pad = padding as i32;
         let context = Region {

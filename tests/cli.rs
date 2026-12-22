@@ -15328,6 +15328,86 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
 }
 
 #[test]
+fn photo_repair_previews_require_a_covered_source_pixel() {
+    let workspace = Workspace::new();
+    let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
+    fs::write(workspace.0.join("source.png"), support::heal_png(true)).unwrap();
+    photo(&["import", PROJECT, "source.png", "--id", "target"]);
+    let project = workspace.0.join(PROJECT);
+    let before = fs::read(&project).unwrap();
+    let layers = photo(&["inspect", PROJECT])["layers"].clone();
+    let empty = "[[-1.25,0.5]]";
+    let one_pixel = "[[-0.9,0.5]]";
+
+    for view in ["areas", "source-before", "source-result"] {
+        let destination = format!("{view}.png");
+        for points in [empty, one_pixel] {
+            let mut args = vec![
+                "preview-repair",
+                PROJECT,
+                "target",
+                &destination,
+                "--view",
+                view,
+                "--points",
+                points,
+                "--size",
+                "0.5",
+                "--hardness",
+                "1",
+                "--if-revision",
+                "0",
+            ];
+            if view == "areas" {
+                args.extend([
+                    "--method",
+                    "guided-arc",
+                    "--edge-points",
+                    "[[2.5,3.5],[4.5,5.5],[6.5,3.5]]",
+                ]);
+            }
+            let output_path = workspace.0.join(&destination);
+            if points == empty {
+                let output = workspace
+                    .workspace_command("photo", &args)
+                    .output()
+                    .unwrap();
+                assert!(!output.status.success(), "{view} accepted an empty dab");
+                let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+                assert_eq!(error["error"], "The stroke affects no pixels");
+                assert!(!output_path.exists());
+            } else {
+                let report = photo(&args);
+                assert_eq!(report["affected_rect"], json!([0, 0, 1, 1]));
+                assert_eq!(report["context_rect"], json!([0, 0, 33, 33]));
+                let (width, height, _) = decode_rgba_png(&fs::read(output_path).unwrap());
+                assert_eq!((width, height), (33, 33));
+            }
+            assert_eq!(fs::read(&project).unwrap(), before);
+        }
+    }
+
+    let committed = photo(&[
+        "repair",
+        PROJECT,
+        "target",
+        "--points",
+        empty,
+        "--size",
+        "0.5",
+        "--hardness",
+        "1",
+        "--if-revision",
+        "0",
+    ]);
+    assert_eq!(committed["revision"], 1);
+    assert_eq!(photo(&["inspect", PROJECT])["layers"], layers);
+    let undone = photo(&["undo", PROJECT, "--if-revision", "1"]);
+    assert_eq!(undone["revision"], 2);
+    assert_eq!(photo(&["inspect", PROJECT])["layers"], layers);
+}
+
+#[test]
 fn photo_layer_mask_commands_share_render_history_and_guards() {
     let workspace = Workspace::new();
     let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
