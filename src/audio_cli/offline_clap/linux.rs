@@ -25,7 +25,7 @@ use liris::plugin_bounce::{
 use sha2::{Digest, Sha256};
 
 use super::{Format, Job};
-use crate::Result;
+use crate::{Result, audio::editor_report::Click};
 
 pub(crate) const WORKER_ARGUMENT: &str = "--internal-offline-clap-worker";
 pub(crate) const VST3_WORKER_ARGUMENT: &str = "--internal-offline-vst3-worker";
@@ -54,7 +54,10 @@ enum Task<'a> {
         points: &'a [AutomationPoint],
     },
     Parameters,
-    Editor(&'a mut Option<abi::EditorCapture>),
+    Editor {
+        click: Option<Click>,
+        output: &'a mut Option<abi::EditorCapture>,
+    },
     Stream {
         frames: u32,
         points: &'a [AutomationPoint],
@@ -83,7 +86,11 @@ pub(super) fn process(
         return Err("Offline plug-in render cancelled".into());
     }
     let label = format.name();
-    let editor = matches!(&job, Job::Editor);
+    let editor = matches!(&job, Job::Editor(_));
+    let click = match &job {
+        Job::Editor(click) => *click,
+        _ => None,
+    };
     if editor && format != Format::Clap {
         return Err("Native editor review requires CLAP".into());
     }
@@ -93,7 +100,7 @@ pub(super) fn process(
             bypass,
             automation,
         } => (input, Some((rate, frames)), bypass, automation, false, None),
-        Job::Parameters | Job::Editor => (&[][..], None, false, None, false, None),
+        Job::Parameters | Job::Editor(_) => (&[][..], None, false, None, false, None),
         Job::Stream {
             rate,
             frames,
@@ -217,6 +224,12 @@ pub(super) fn process(
             }
         } else {
             command.arg(if editor { "editor-v1" } else { "parameters" });
+            if let Some(click) = click {
+                command.args([
+                    format!("{},{}", click.x, click.y),
+                    click.parameter.to_string(),
+                ]);
+            }
         }
         // Pass only standard I/O, the read-only mounts, and the
         // launch-only Bubblewrap startup report descriptor.
@@ -301,7 +314,7 @@ pub(super) fn process(
             bounded_read(
                 stdout,
                 if editor {
-                    super::editor::MAX_REPLY
+                    super::editor::max_reply(click.is_some())
                 } else {
                     PLUGIN_CATALOG_MAX_BYTES
                 },
@@ -399,12 +412,28 @@ pub(crate) fn worker(args: &[String]) -> Result<()> {
         VST3_WORKER_ARGUMENT => c"/plugin.so",
         _ => return Err("Invalid offline plug-in worker format".into()),
     };
-    let editor = argument == WORKER_ARGUMENT && matches!(mode, [mode] if mode == "editor-v1");
+    let editor =
+        argument == WORKER_ARGUMENT && mode.first().is_some_and(|mode| mode == "editor-v1");
     ensure_worker_environment(module_path, editor)?;
     lifecycle::await_admission()?;
     if editor {
+        let click = match mode {
+            [_] => None,
+            [_, coordinates, parameter] => {
+                Some(super::editor::parse_click(coordinates, parameter)?)
+            }
+            _ => return Err("Invalid isolated CLAP editor arguments".into()),
+        };
         let mut view = None;
-        run_native(argument, effect, 0, Task::Editor(&mut view))?;
+        run_native(
+            argument,
+            effect,
+            0,
+            Task::Editor {
+                click,
+                output: &mut view,
+            },
+        )?;
         return view
             .ok_or("CLAP editor returned no view")?
             .write(io::stdout().lock());

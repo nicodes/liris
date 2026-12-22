@@ -241,7 +241,7 @@ fn render_effect(
         }
     }
     let stream_request = AtomicBool::new(false);
-    let viewing = matches!(&task, Task::Editor(_));
+    let viewing = matches!(&task, Task::Editor { .. });
     let streaming = matches!(task, Task::Stream { .. });
 
     let factory = unsafe {
@@ -300,8 +300,8 @@ fn activate(
     if !unsafe { init(plugin) } {
         return Err("CLAP effect rejected initialization".into());
     }
-    if let Task::Editor(output) = task {
-        *output = Some(editor::capture(plugin, extension, stream_request)?);
+    if let Task::Editor { click, output } = task {
+        *output = Some(editor::capture(plugin, extension, stream_request, click)?);
         return Ok(Vec::new());
     }
     let ports = unsafe {
@@ -319,7 +319,7 @@ fn activate(
                 .collect());
         }
         Task::Render { points, .. } | Task::Stream { points, .. } => *points,
-        Task::Editor(_) => unreachable!("editor review returns before activation"),
+        Task::Editor { .. } => unreachable!("editor review returns before activation"),
     };
     let activate = plugin.activate.ok_or("CLAP effect is missing activate")?;
     let deactivate = plugin
@@ -379,7 +379,9 @@ fn activate(
                 })?;
                 check()
             }
-            Task::Parameters | Task::Editor(_) => unreachable!("review returns before activation"),
+            Task::Parameters | Task::Editor { .. } => {
+                unreachable!("review returns before activation")
+            }
         }
     })();
     unsafe { deactivate(plugin) };

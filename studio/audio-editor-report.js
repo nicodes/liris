@@ -1,6 +1,6 @@
 const AudioEditorReport = (() => {
   const pageSize = 24
-  const maxBytes = 6 * 1024 * 1024
+  const maxBytes = 12 * 1024 * 1024
   let dialog
 
   function create() {
@@ -9,7 +9,8 @@ const AudioEditorReport = (() => {
         <h2 id="audio-editor-report-title">CLAP editor report</h2>
         <p>Review a saved observation. Module identity and capture history are unverified.</p>
         <form>
-          <label>Editor review JSON <input name="report" type="file" accept=".json,application/json" required></label>
+          <label>Editor review JSON <input name="report" type="file" accept=".json,application/json" aria-describedby="audio-editor-report-limits" required></label>
+          <p id="audio-editor-report-limits">Snapshot reports up to 6 MiB. Interaction reports up to 12 MiB.</p>
           <div class="png-actions">
             <button type="submit" class="cta">Inspect report</button>
             <button type="button" data-close>Close</button>
@@ -18,7 +19,16 @@ const AudioEditorReport = (() => {
         <p role="status"></p>
         <section aria-label="Editor observation" hidden>
           <dl></dl>
-          <img alt="Saved CLAP editor snapshot">
+          <div data-captures>
+            <figure>
+              <figcaption>Snapshot</figcaption>
+              <img alt="Saved CLAP editor snapshot">
+            </figure>
+            <figure hidden>
+              <figcaption>After click</figcaption>
+              <img alt="Saved CLAP editor snapshot after the click">
+            </figure>
+          </div>
           <details>
             <summary>Capture limitations</summary>
             <ul></ul>
@@ -37,13 +47,17 @@ const AudioEditorReport = (() => {
     const input = form.elements.report
     const status = root.querySelector('[role=status]')
     const result = root.querySelector('section')
-    const image = result.querySelector('img')
-    let pending, parameters = [], page = 0, opener
+    const [before, after] = result.querySelectorAll('img')
+    const afterFigure = after.closest('figure')
+    let pending, parameters = [], afterValues, page = 0, opener
     function clear() {
       pending?.abort()
       pending = null
       parameters = []
-      image.removeAttribute('src')
+      afterValues = null
+      before.removeAttribute('src')
+      after.removeAttribute('src')
+      afterFigure.hidden = true
       result.hidden = true
       status.textContent = ''
     }
@@ -58,11 +72,16 @@ const AudioEditorReport = (() => {
       result.querySelector('[data-next]').disabled = end === parameters.length
       const list = result.querySelector('ol')
       list.start = from + 1
-      list.replaceChildren(...parameters.slice(from, end).map(({parameter, current}) => {
+      list.replaceChildren(...parameters.slice(from, end).map(({parameter, current}, index) => {
         const item = document.createElement('li')
         const unit = parameter.unit ? ` ${parameter.unit}` : ''
-        const observed = current === null ? 'Unavailable' : current + unit
-        item.textContent = `${parameter.name || 'Unnamed parameter'} (ID ${parameter.id}) · Observed ${observed} · Default ${parameter.default}${unit} · Range ${parameter.minimum}–${parameter.maximum}${unit}`
+        const format = value => value === null ? 'Unavailable' : value + unit
+        const observed = afterValues
+          ? 'Before ' + format(current) + ' · After ' + format(afterValues[from + index])
+          : 'Observed ' + format(current)
+        item.textContent = (parameter.name || 'Unnamed parameter') + ' (ID ' + parameter.id
+          + ') · ' + observed + ' · Default ' + parameter.default + unit
+          + ' · Range ' + parameter.minimum + '–' + parameter.maximum + unit
         return item
       }))
     }
@@ -81,7 +100,7 @@ const AudioEditorReport = (() => {
       const file = input.files[0]
       clear()
       if (!file || file.size > maxBytes) {
-        status.textContent = 'Choose an editor review JSON file of at most 6 MiB.'
+        status.textContent = 'Choose an editor report JSON file of at most 12 MiB.'
         return
       }
       const controller = new AbortController()
@@ -103,8 +122,26 @@ const AudioEditorReport = (() => {
           ['Reported module SHA-256', observation.plugin_sha256],
           ['Capture environment', observation.platform],
           ['Snapshot dimensions', `${observation.image.width} × ${observation.image.height} px`],
-          ['Snapshot PNG SHA-256', data.png_sha256],
         ]
+        const interaction = observation.interaction
+        if (interaction) {
+          const {click, changed_pixels, parameter_changed} = interaction
+          const targetIndex = observation.parameters.findIndex(({parameter}) => parameter.id === click.parameter)
+          const {parameter: target, current} = observation.parameters[targetIndex]
+          const unit = target.unit ? ' ' + target.unit : ''
+          metadata.push(
+            ['Click position', click.x + ', ' + click.y + ' px'],
+            ['Requested parameter', (target.name || 'Unnamed parameter') + ' (ID ' + target.id + ')'],
+            ['Before value', current + unit],
+            ['After value', interaction.values[targetIndex] + unit],
+            ['Parameter result', parameter_changed ? 'Observed value changed' : 'No observed value change'],
+            ['Changed pixels', changed_pixels.toLocaleString()],
+            ['Before PNG SHA-256', data.png_sha256],
+            ['After PNG SHA-256', data.after.png_sha256],
+          )
+        } else {
+          metadata.push(['Snapshot PNG SHA-256', data.png_sha256])
+        }
         result.querySelector('dl').replaceChildren(...metadata.flatMap(([label, value]) => {
           const term = document.createElement('dt')
           const description = document.createElement('dd')
@@ -118,8 +155,14 @@ const AudioEditorReport = (() => {
           return item
         }))
         parameters = observation.parameters
+        afterValues = interaction?.values
         setPage(0)
-        image.src = 'data:image/png;base64,' + observation.image.data
+        before.closest('figure').querySelector('figcaption').textContent = interaction ? 'Before click' : 'Snapshot'
+        before.src = 'data:image/png;base64,' + observation.image.data
+        if (interaction) {
+          after.src = 'data:image/png;base64,' + interaction.image.data
+          afterFigure.hidden = false
+        }
         result.hidden = false
         status.textContent = 'Report validated.'
       } catch (error) {

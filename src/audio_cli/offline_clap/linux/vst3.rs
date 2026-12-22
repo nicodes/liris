@@ -316,7 +316,7 @@ fn process_factory(
         "initialize the effect",
     )?;
     let result = match task {
-        Task::Editor(_) => Err("VST3 editor review is unsupported".into()),
+        Task::Editor { .. } => Err("VST3 editor review is unsupported".into()),
         Task::Parameters => automation::discover(&factory, &component, host),
         Task::Render { samples, points } => {
             automation::validate(&factory, &component, host, points)

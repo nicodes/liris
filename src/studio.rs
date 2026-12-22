@@ -1257,8 +1257,9 @@ pub(super) fn help() -> Value {
         "inspect":"POST /inspect-clap-editor-report",
         "content_type":"application/json",
         "max_json_bytes":crate::audio::editor_report::MAX_INPUT,
+        "max_snapshot_json_bytes":crate::audio::editor_report::MAX_SNAPSHOT_INPUT,
         "read_only":true,
-        "scope":"Validate a saved CLAP editor observation without loading any module or changing a project."
+        "scope":"Validate saved CLAP editor snapshots and interaction reports without loading a module or editing a project."
     });
     help["audio_transients"] = json!({
         "review":"GET [PROJECT_PREFIX]/audio-transients?revision=N&clip=ID&from=N&to=N[&sensitivity=0.5]",
@@ -9921,7 +9922,7 @@ where
         Post::InspectClapEditorReport => (
             JSON,
             crate::audio::editor_report::MAX_INPUT,
-            "Choose an editor review JSON file of at most 6 MiB",
+            "Choose an editor report JSON file of at most 12 MiB",
         ),
         Post::MeasureRoundtrip => (
             SMART_UPLOAD,

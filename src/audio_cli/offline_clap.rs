@@ -29,7 +29,7 @@ enum Job<'a> {
     },
     Parameters,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-    Editor,
+    Editor(Option<crate::audio::editor_report::Click>),
     Stream {
         rate: u32,
         frames: u32,

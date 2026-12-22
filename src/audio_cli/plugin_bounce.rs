@@ -26,11 +26,13 @@ pub(crate) const VERBS: &[&str] = &[
     "process-plugin-bounce",
     "discover-plugin-parameters",
     "review-clap-editor",
+    "interact-clap-editor",
 ];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
-    if verb == "review-clap-editor" {
-        return Some(super::offline_clap::editor::describe());
+    use super::offline_clap::editor::{self, INTERACT, REVIEW};
+    if matches!(verb, REVIEW | INTERACT) {
+        return Some(editor::describe(verb == INTERACT));
     }
     if matches!(verb, "process-plugin-bounce" | "discover-plugin-parameters") {
         return Some(super::offline_clap::describe(
@@ -197,10 +199,11 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
+    use super::offline_clap::editor::{self, INTERACT, REVIEW};
     if let [verb, flags @ ..] = args {
         match verb.as_str() {
             "discover-plugin-parameters" => return super::offline_clap::discover(flags).map(Some),
-            "review-clap-editor" => return super::offline_clap::editor::run(flags).map(Some),
+            REVIEW | INTERACT => return editor::run(flags, verb == INTERACT).map(Some),
             _ => {}
         }
     }

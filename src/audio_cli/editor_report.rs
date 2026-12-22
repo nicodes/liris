@@ -12,7 +12,8 @@ use sha2::{Digest, Sha256};
 use crate::{Result, argument, read_source};
 
 pub(crate) const VERB: &str = "inspect-clap-editor-report";
-pub(crate) const MAX_INPUT: usize = 6 * 1024 * 1024;
+pub(crate) const MAX_INPUT: usize = 12 * 1024 * 1024;
+pub(crate) const MAX_SNAPSHOT_INPUT: usize = 6 * 1024 * 1024;
 const MAX_PNG: usize = 3 * 1024 * 1024;
 const MAX_WIDTH: u32 = 1024;
 const MAX_HEIGHT: u32 = 768;
@@ -31,6 +32,26 @@ struct Report {
     image: Image,
     parameters: Vec<Observation>,
     limitations: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interaction: Option<Interaction>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Interaction {
+    click: Click,
+    image: Image,
+    values: Vec<Option<f64>>,
+    changed_pixels: usize,
+    parameter_changed: bool,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Click {
+    pub x: u32,
+    pub y: u32,
+    pub parameter: u32,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -65,8 +86,8 @@ pub(crate) fn describe() -> Value {
         "options":[],
         "examples":["liris audio inspect-clap-editor-report ./editor-review.json",
                     "liris audio inspect-clap-editor-report - < ./editor-review.json"],
-        "result":"Validated version 1 report under observation, with the screenshot file and decoded RGB SHA-256 digests.",
-        "limits":{"input_bytes":MAX_INPUT,"png_bytes":MAX_PNG,"width":MAX_WIDTH,"height":MAX_HEIGHT,
+        "result":"Validated version 1 snapshot or interaction report under observation, with PNG and decoded RGB SHA-256 digests for each snapshot.",
+        "limits":{"input_bytes":MAX_INPUT,"snapshot_input_bytes":MAX_SNAPSHOT_INPUT,"interaction_input_bytes":MAX_INPUT,"png_bytes":MAX_PNG,"width":MAX_WIDTH,"height":MAX_HEIGHT,
                   "parameters":PLUGIN_PARAM_MAX_COUNT},
         "scope":"Reads saved observations on any platform. The reported module digest is checked for syntax; no module is opened and no provenance is asserted."
     })
@@ -81,12 +102,21 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
 
 pub(crate) fn inspect(bytes: &[u8]) -> Result<Value> {
     if bytes.len() > MAX_INPUT {
-        return Err("Editor review exceeds 6 MiB".into());
+        return Err("Editor report exceeds 12 MiB".into());
     }
     let report: Report = serde_json::from_slice(bytes)
         .map_err(|error| format!("Invalid editor review JSON: {error}"))?;
-    if report.version != 1 || report.kind != "clap-editor-review" {
-        return Err("Expected a version 1 CLAP editor review".into());
+    let interaction = report.interaction.as_ref();
+    if report.version != 1
+        || !matches!(
+            (report.kind.as_str(), interaction.is_some()),
+            ("clap-editor-review", false) | ("clap-editor-interaction", true)
+        )
+    {
+        return Err("Expected a version 1 CLAP editor snapshot or interaction report".into());
+    }
+    if interaction.is_none() && bytes.len() > MAX_SNAPSHOT_INPUT {
+        return Err("Editor snapshot report exceeds 6 MiB".into());
     }
     if report.format != PluginFormat::Clap || report.api != "x11" || report.floating {
         return Err("Version 1 requires an embedded X11 CLAP editor observation".into());
@@ -120,35 +150,123 @@ pub(crate) fn inspect(bytes: &[u8]) -> Result<Value> {
         parameters,
     };
     catalog.validate()?;
+    validate_values(&catalog.parameters, &values)?;
+    let (png, rgb) = decode_png(&report.image)?;
+    let comparison = if let Some(interaction) = interaction {
+        let size = (report.image.width, report.image.height);
+        if (interaction.image.width, interaction.image.height) != size {
+            return Err("Editor interaction snapshots must have the same dimensions".into());
+        }
+        validate_values(&catalog.parameters, &interaction.values)?;
+        let (prior, current) = parameter_change(
+            interaction.click,
+            size,
+            &catalog.parameters,
+            &values,
+            &interaction.values,
+        )?;
+        let (after_png, after_rgb) = decode_png(&interaction.image)?;
+        if changed_pixels(&rgb, &after_rgb) != interaction.changed_pixels
+            || (prior != current) != interaction.parameter_changed
+        {
+            return Err("Editor interaction comparison does not match its observations".into());
+        }
+        Some(json!({
+            "png_sha256":format!("{:x}",Sha256::digest(&after_png)),
+            "rgb_sha256":format!("{:x}",Sha256::digest(&after_rgb)),
+        }))
+    } else {
+        None
+    };
     let parameters = catalog
         .parameters
         .into_iter()
         .zip(values)
-        .map(|(parameter, current)| {
-            if current.is_some_and(|value| {
-                !value.is_finite() || !(parameter.minimum..=parameter.maximum).contains(&value)
-            }) {
-                return Err(format!(
-                    "Invalid observation for parameter {}",
-                    parameter.id
-                ));
-            }
-            Ok(Observation { parameter, current })
-        })
-        .collect::<Result<Vec<_>>>()?;
+        .map(|(parameter, current)| Observation { parameter, current })
+        .collect();
     let report = Report {
         effect: catalog.effect,
         plugin_sha256: catalog.plugin_sha256,
         parameters,
         ..report
     };
-    let (png, rgb) = decode_png(&report.image)?;
-    Ok(json!({
+    let mut result = json!({
         "observation":report,
         "authenticity_verified":false,
         "png_sha256":format!("{:x}",Sha256::digest(&png)),
         "rgb_sha256":format!("{:x}",Sha256::digest(&rgb)),
-    }))
+    });
+    if let Some(comparison) = comparison {
+        result["after"] = comparison;
+    }
+    Ok(result)
+}
+
+pub(super) fn validate_values(
+    parameters: &[PluginParameter],
+    values: &[Option<f64>],
+) -> Result<()> {
+    if parameters.len() != values.len() {
+        return Err("Editor parameter observations do not match the catalog".into());
+    }
+    for (parameter, current) in parameters.iter().zip(values) {
+        if current.is_some_and(|value| {
+            !value.is_finite() || !(parameter.minimum..=parameter.maximum).contains(&value)
+        }) {
+            return Err(format!(
+                "Invalid observation for parameter {}",
+                parameter.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn observed_parameter(
+    click: Click,
+    (width, height): (u32, u32),
+    parameters: &[PluginParameter],
+    values: &[Option<f64>],
+) -> Result<usize> {
+    if click.x >= width || click.y >= height {
+        return Err("The click falls outside the embedded CLAP editor".into());
+    }
+    parameters
+        .iter()
+        .zip(values)
+        .position(|(parameter, value)| {
+            parameter.id == click.parameter
+                && !parameter.hidden
+                && !parameter.read_only
+                && value.is_some()
+        })
+        .ok_or_else(|| {
+            "The click requires a visible writable CLAP parameter with an observed value".into()
+        })
+}
+
+pub(super) fn parameter_change(
+    click: Click,
+    size: (u32, u32),
+    parameters: &[PluginParameter],
+    before: &[Option<f64>],
+    after: &[Option<f64>],
+) -> Result<(f64, f64)> {
+    let index = observed_parameter(click, size, parameters, before)?;
+    let current = after
+        .get(index)
+        .copied()
+        .flatten()
+        .ok_or("CLAP editor did not report the requested parameter after the click")?;
+    Ok((before[index].expect("validated observation"), current))
+}
+
+pub(super) fn changed_pixels(before: &[u8], after: &[u8]) -> usize {
+    before
+        .chunks_exact(3)
+        .zip(after.chunks_exact(3))
+        .filter(|(prior, current)| prior != current)
+        .count()
 }
 
 fn bounded_text(text: &str, max_chars: usize) -> bool {
@@ -297,6 +415,45 @@ mod tests {
         invalid["parameters"][0]["current"] = json!(12.01);
         assert!(inspect_value(&invalid).is_err());
         assert!(inspect(&vec![b' '; MAX_INPUT + 1]).is_err());
+    }
+
+    #[test]
+    fn checks_both_interaction_snapshots_and_the_reported_comparison() {
+        let (_, mut report) = fixture();
+        report["kind"] = json!("clap-editor-interaction");
+        report["interaction"] = json!({
+            "click":{"x":1,"y":0,"parameter":4},
+            "image":report["image"],
+            "values":[-2],"changed_pixels":0,"parameter_changed":false,
+        });
+        let output = inspect_value(&report).unwrap();
+        assert_eq!(output["after"]["rgb_sha256"], output["rgb_sha256"]);
+        assert_eq!(
+            output["observation"]["interaction"]["values"],
+            json!([-2.0])
+        );
+        report["interaction"]["values"] = json!([10]);
+        report["interaction"]["parameter_changed"] = json!(true);
+        assert!(inspect_value(&report).is_ok());
+
+        for (pointer, value) in [
+            ("/interaction/click/x", json!(2)),
+            ("/interaction/click/parameter", json!(3)),
+            ("/interaction/values", json!([null])),
+            ("/interaction/values", json!([-13])),
+            ("/interaction/values", json!([10, 0])),
+            ("/interaction/changed_pixels", json!(1)),
+            ("/interaction/parameter_changed", json!(false)),
+            ("/interaction/image/width", json!(8)),
+            ("/interaction/image/data", json!("no-png")),
+            ("/kind", json!("clap-editor-review")),
+            ("/parameters/0/parameter/read_only", json!(true)),
+            ("/parameters/0/parameter/hidden", json!(true)),
+        ] {
+            let mut invalid = report.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            assert!(inspect_value(&invalid).is_err(), "{pointer}");
+        }
     }
 
     #[test]

@@ -47892,6 +47892,54 @@ fn audio_clap_worker_reviews_an_authored_native_editor() {
     reader.next_frame(&mut pixels).unwrap();
     let marker = (20 * 160 + 20) * 3;
     assert_eq!(&pixels[marker..marker + 3], &[217, 145, 43]);
+    let mut click = command.to_vec();
+    click[0] = "interact-clap-editor";
+    click.extend(["--click", "20,20", "--parameter", "17"]);
+    for (id, before, after, expected_color) in [
+        ("amber", 0.75, 0.25, [61, 214, 139]),
+        ("cyan", 0.25, 0.75, [95, 129, 236]),
+        ("violet", 0.625, 0.375, [239, 105, 118]),
+    ] {
+        let effect = format!("org.liris.editor.{id}");
+        let mut args = click.clone();
+        args[4] = &effect;
+        let report = ws.workspace_ok("audio", &args);
+        assert_eq!(report["kind"], "clap-editor-interaction");
+        assert_eq!(report["parameters"][0]["current"], before);
+        let interaction = &report["interaction"];
+        assert_eq!(interaction["values"], serde_json::json!([after]));
+        assert_eq!(interaction["changed_pixels"], 96 * 24);
+        assert_eq!(interaction["parameter_changed"], true);
+        let png = STANDARD
+            .decode(interaction["image"]["data"].as_str().unwrap())
+            .unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(pixels[marker..marker + 3], expected_color);
+        fs::write(
+            ws.0.join("interaction.json"),
+            serde_json::to_vec(&report).unwrap(),
+        )
+        .unwrap();
+        let verified =
+            ws.workspace_ok("audio", &["inspect-clap-editor-report", "interaction.json"]);
+        assert_eq!(verified["authenticity_verified"], false);
+        assert_eq!(verified["observation"], report);
+    }
+    click[10] = "5,5";
+    let no_change = ws.workspace_ok("audio", &click);
+    assert_eq!(no_change["interaction"]["parameter_changed"], false);
+    assert_eq!(no_change["interaction"]["changed_pixels"], 0);
+    assert_eq!(no_change["interaction"]["image"], no_change["image"]);
+    for (index, invalid) in [(8, "false"), (6, command[4]), (10, "160,96"), (12, "35")] {
+        let mut args = click.clone();
+        args[index] = invalid;
+        ws.workspace_fails("audio", &args);
+    }
+    click[4] = "org.liris.editor.dark";
+    ws.workspace_fails("audio", &click);
     command[4] = "org.liris.editor.dark";
     let dark = ws.workspace_ok("audio", &command);
     assert_eq!(dark["image"]["width"], 160);

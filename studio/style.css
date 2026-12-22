@@ -6420,6 +6420,23 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
   margin-block: .4rem;
 }
 
+#audio-editor-report [data-captures] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+
+#audio-editor-report figure {
+  flex: 1 1 15rem;
+  min-width: 0;
+  margin: 0;
+}
+
+#audio-editor-report figcaption {
+  margin-bottom: .35rem;
+  font-weight: 600;
+}
+
 #audio-editor-report img {
   display: block;
   max-width: 100%;

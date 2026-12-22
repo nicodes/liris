@@ -1,11 +1,11 @@
-//! Authored CLAP editor fixture. Draws X11 swatches, opens no device, and has no DSP.
+//! Authored CLAP editor fixture with clickable X11 swatches, no devices and no DSP.
 #![no_std]
 
 use core::{
     arch::asm,
-    ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_void},
+    ffi::{CStr, c_char, c_int, c_long, c_uint, c_ulong, c_void},
     ptr::{null, null_mut},
-    sync::atomic::{AtomicPtr, AtomicU64, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering::Relaxed},
 };
 
 #[panic_handler]
@@ -111,7 +111,7 @@ const fn plugin(index: usize) -> Plugin {
         reset: 0,
         process: 0,
         extension,
-        callback: paint,
+        callback: update,
     }
 }
 
@@ -134,6 +134,9 @@ static DISPLAY: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static CONNECTION: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static WINDOW: AtomicU64 = AtomicU64::new(0);
 static OBSERVED: AtomicU64 = AtomicU64::new(0);
+static PAINTED: AtomicBool = AtomicBool::new(false);
+static PRESSED: AtomicBool = AtomicBool::new(false);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn init(_: &Plugin) -> bool {
     true
@@ -230,6 +233,9 @@ unsafe extern "C" fn create(plugin: &Plugin, api: *const c_char, floating: bool)
     }
     CONNECTION.store(connection, Relaxed);
     OBSERVED.store(0.5_f64.to_bits(), Relaxed);
+    PAINTED.store(false, Relaxed);
+    PRESSED.store(false, Relaxed);
+    ACTIVE.store(false, Relaxed);
     true
 }
 
@@ -279,6 +285,11 @@ unsafe extern "C" fn parent(plugin: &Plugin, parent: *const Parent) -> bool {
         )
     };
     WINDOW.store(window, Relaxed);
+    if window != 0 && plugin.index < 3 {
+        let select: unsafe extern "C" fn(*mut c_void, c_ulong, c_long) -> c_int =
+            unsafe { symbol(c"XSelectInput") };
+        unsafe { select(CONNECTION.load(Relaxed), window, BUTTON_EVENTS) };
+    }
     window != 0
 }
 
@@ -299,8 +310,72 @@ unsafe extern "C" fn show(plugin: &Plugin) -> bool {
     true
 }
 
+const BUTTON_EVENTS: c_long = (1 << 2) | (1 << 3);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ButtonEvent {
+    kind: c_int,
+    serial: c_ulong,
+    synthetic: c_int,
+    display: *mut c_void,
+    window: c_ulong,
+    root: c_ulong,
+    subwindow: c_ulong,
+    time: c_ulong,
+    x: c_int,
+    y: c_int,
+    x_root: c_int,
+    y_root: c_int,
+    state: c_uint,
+    button: c_uint,
+    same_screen: c_int,
+}
+
+#[repr(C)]
+union Event {
+    button: ButtonEvent,
+    padding: [c_long; 24],
+}
+
+unsafe extern "C" fn update(plugin: &Plugin) {
+    let mut repaint = !PAINTED.swap(true, Relaxed);
+    if plugin.index < 3 {
+        let check: unsafe extern "C" fn(*mut c_void, c_ulong, c_long, *mut Event) -> c_int =
+            unsafe { symbol(c"XCheckWindowEvent") };
+        let display = CONNECTION.load(Relaxed);
+        let window = WINDOW.load(Relaxed);
+        let mut event = Event { padding: [0; 24] };
+        while unsafe { check(display, window, BUTTON_EVENTS, &mut event) } != 0 {
+            let event = unsafe { event.button };
+            if event.synthetic == 0 || event.window != window || event.button != 1 {
+                continue;
+            }
+            let on_swatch = (12..108).contains(&event.x) && (18..42).contains(&event.y);
+            match (event.kind, event.state) {
+                (4, 0) => PRESSED.store(on_swatch, Relaxed),
+                (5, 256) if PRESSED.swap(false, Relaxed) && on_swatch => {
+                    ACTIVE.fetch_xor(true, Relaxed);
+                    repaint = true;
+                }
+                _ => {}
+            }
+        }
+        let host = HOST.load(Relaxed);
+        unsafe { ((*host).callback)(host) };
+    }
+    if repaint {
+        unsafe { paint(plugin) };
+    }
+}
+
 unsafe extern "C" fn paint(plugin: &Plugin) {
-    let color = [0xd9912b, 0x27c4d3, 0xc974e8][plugin.index.min(2)];
+    let active = ACTIVE.load(Relaxed);
+    let color = if active {
+        [0x3dd68b, 0x5f81ec, 0xef6976][plugin.index.min(2)]
+    } else {
+        [0xd9912b, 0x27c4d3, 0xc974e8][plugin.index.min(2)]
+    };
     let display = CONNECTION.load(Relaxed);
     let window = WINDOW.load(Relaxed);
     let context: unsafe extern "C" fn(*mut c_void, c_ulong, c_ulong, *mut c_void) -> *mut c_void =
@@ -339,7 +414,10 @@ unsafe extern "C" fn paint(plugin: &Plugin) {
         8 => 0.375,
         _ => 0.625,
     };
-    OBSERVED.store(f64::to_bits(value), Relaxed);
+    OBSERVED.store(
+        f64::to_bits(if active { 1.0 - value } else { value }),
+        Relaxed,
+    );
 }
 
 #[repr(C)]

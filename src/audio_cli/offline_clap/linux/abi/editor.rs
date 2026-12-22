@@ -13,6 +13,7 @@ use super::super::display::ADDRESS;
 use super::{Module, Params, Plugin, parameter_info_map, parameter_report};
 use crate::{
     Result,
+    audio::editor_report::{Click, observed_parameter},
     audio::offline_clap::editor::{MAX_METADATA, View, rgb_len},
 };
 
@@ -54,6 +55,7 @@ struct EditorParams {
 pub(in crate::audio_cli::offline_clap::linux) struct EditorCapture {
     view: View,
     rgb: Vec<u8>,
+    after_rgb: Option<Vec<u8>>,
 }
 
 impl EditorCapture {
@@ -68,6 +70,7 @@ impl EditorCapture {
         out.write_all(&(view.len() as u32).to_le_bytes())
             .and_then(|()| out.write_all(&view))
             .and_then(|()| out.write_all(&self.rgb))
+            .and_then(|()| out.write_all(self.after_rgb.as_deref().unwrap_or_default()))
             .map_err(|error| error.to_string())
     }
 }
@@ -76,6 +79,7 @@ pub(super) fn capture(
     plugin: &Plugin,
     extension: Extension,
     callback_requested: &AtomicBool,
+    click: Option<Click>,
 ) -> Result<EditorCapture> {
     let gui = unsafe {
         extension(plugin, c"clap.gui".as_ptr())
@@ -114,7 +118,7 @@ pub(super) fn capture(
             return Err("CLAP editor could not attach and show its embedded X11 view".into());
         }
         let captured = (|| {
-            let rgb = x.capture(window, width, height, len, || {
+            let callback = || {
                 if callback_requested.swap(false, Ordering::AcqRel) {
                     let callback = plugin
                         .on_main_thread
@@ -122,40 +126,61 @@ pub(super) fn capture(
                     unsafe { callback(plugin) };
                 }
                 Ok(())
-            })?;
+            };
+            let size = (width, height);
+            let (child, rgb) = x.capture(window, size, len, None, callback)?;
             let info = parameter_info_map(plugin, extension)?;
-            let mut parameters = Vec::with_capacity(info.len());
-            let mut values = Vec::with_capacity(info.len());
+            let parameters: Vec<_> = info.values().map(parameter_report).collect();
             let read = unsafe {
                 extension(plugin, c"clap.params".as_ptr())
                     .cast::<EditorParams>()
                     .as_ref()
             }
             .and_then(|params| params.get_value);
-            for entry in info.values() {
-                let mut value = f64::NAN;
-                let current = read.and_then(|read| {
-                    unsafe { read(plugin, entry.id, &mut value) }.then_some(value)
-                });
-                if current.is_some_and(|value| {
-                    !value.is_finite() || !(entry.min..=entry.max).contains(&value)
-                }) {
+            let observe = || {
+                info.values()
+                    .map(|entry| {
+                        let mut value = f64::NAN;
+                        let current = read.and_then(|read| {
+                            unsafe { read(plugin, entry.id, &mut value) }.then_some(value)
+                        });
+                        if current.is_some_and(|value| {
+                            !value.is_finite() || !(entry.min..=entry.max).contains(&value)
+                        }) {
+                            return Err(
+                                "CLAP editor reported a parameter value outside its declared finite bounds"
+                                    .into(),
+                            );
+                        }
+                        Ok(current)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            };
+            let values = observe()?;
+            let (after_rgb, after_values) = if let Some(click) = click {
+                let index = observed_parameter(click, size, &parameters, &values)?;
+                x.click(window, child, size, click)?;
+                let (_, rgb) = x.capture(window, size, len, Some(child), callback)?;
+                let values = observe()?;
+                if values[index].is_none() {
                     return Err(
-                        "CLAP editor reported a parameter value outside its declared finite bounds"
-                            .into(),
+                        "CLAP editor did not report the requested parameter after the click".into(),
                     );
                 }
-                parameters.push(parameter_report(entry));
-                values.push(current);
-            }
+                (Some(rgb), Some(values))
+            } else {
+                (None, None)
+            };
             Ok(EditorCapture {
                 view: View {
                     width,
                     height,
                     parameters,
                     values,
+                    after_values,
                 },
                 rgb,
+                after_rgb,
             })
         })();
         if !unsafe { hide(plugin) } && captured.is_ok() {
@@ -210,6 +235,36 @@ type GetImage = unsafe extern "C" fn(
 ) -> *mut XImage;
 type GetPixel = unsafe extern "C" fn(*mut XImage, c_int, c_int) -> c_ulong;
 type FreeImage = unsafe extern "C" fn(*mut XImage) -> c_int;
+
+// XButtonEvent and the complete XEvent storage on the supported 64-bit ABI.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ButtonEvent {
+    event_type: c_int,
+    serial: c_ulong,
+    send_event: c_int,
+    display: *mut c_void,
+    window: Window,
+    root: Window,
+    subwindow: Window,
+    time: c_ulong,
+    x: c_int,
+    y: c_int,
+    x_root: c_int,
+    y_root: c_int,
+    state: c_uint,
+    button: c_uint,
+    same_screen: c_int,
+}
+
+#[repr(C)]
+union Event {
+    button: ButtonEvent,
+    padding: [c_long; 24],
+}
+
+type SendEvent = unsafe extern "C" fn(*mut c_void, Window, c_int, c_long, *mut Event) -> c_int;
+type GrabServer = unsafe extern "C" fn(*mut c_void) -> c_int;
 
 // XWindowAttributes from Xlib. XGetWindowAttributes writes this entire struct.
 #[repr(C)]
@@ -317,11 +372,11 @@ impl Xlib {
     fn capture(
         &self,
         window: Window,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
         len: usize,
+        expected: Option<Window>,
         callback: impl Fn() -> Result<()>,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Window, Vec<u8>)> {
         let start = Instant::now();
         let settle = start + Duration::from_millis(200);
         let timeout = start + Duration::from_millis(750);
@@ -331,6 +386,11 @@ impl Xlib {
             callback()?;
             if Instant::now() >= settle {
                 if let Some(child) = self.viewable_editor(window, width, height)? {
+                    if expected.is_some_and(|window| window != child) {
+                        return Err(
+                            "The CLAP editor replaced its embedded window after the click".into(),
+                        );
+                    }
                     saw_embedded_window = true;
                     let rgb = self.read_pixels(child, width, height, len)?;
                     if Instant::now() >= timeout {
@@ -340,7 +400,7 @@ impl Xlib {
                         .as_ref()
                         .is_some_and(|(window, pixels)| *window == child && pixels == &rgb)
                     {
-                        return Ok(rgb);
+                        return Ok((child, rgb));
                     }
                     previous = Some((child, rgb));
                 } else {
@@ -357,6 +417,70 @@ impl Xlib {
                     .into(),
             )
         }
+    }
+
+    fn click(
+        &self,
+        parent: Window,
+        child: Window,
+        (width, height): (u32, u32),
+        click: Click,
+    ) -> Result<()> {
+        const PRESS: (c_int, c_long, c_uint) = (4, 1 << 2, 0);
+        const RELEASE: (c_int, c_long, c_uint) = (5, 1 << 3, 1 << 8);
+        let root: DefaultRoot = symbol(&self.library, c"XDefaultRootWindow")?;
+        let send: SendEvent = symbol(&self.library, c"XSendEvent")?;
+        let query: GetAttributes = symbol(&self.library, c"XGetWindowAttributes")?;
+        let grab: GrabServer = symbol(&self.library, c"XGrabServer")?;
+        let ungrab: GrabServer = symbol(&self.library, c"XUngrabServer")?;
+        let sync: Sync = symbol(&self.library, c"XSync")?;
+        let display = self.display.as_ptr();
+
+        // Keep geometry validation and delivery atomic on the private display.
+        // Send directly to the embedded child without moving or querying a pointer.
+        unsafe { grab(display) };
+        let result = (|| {
+            if self.viewable_editor(parent, width, height)? != Some(child) {
+                return Err("The embedded CLAP editor changed before the click".into());
+            }
+            let mut attributes = MaybeUninit::uninit();
+            if unsafe { query(display, child, attributes.as_mut_ptr()) } == 0 {
+                return Err("Could not verify the embedded CLAP editor's input selection".into());
+            }
+            let required = PRESS.1 | RELEASE.1;
+            if unsafe { attributes.assume_init() }.all_event_masks & required != required {
+                return Err("The embedded CLAP editor did not select primary button events".into());
+            }
+            for (event_type, mask, state) in [PRESS, RELEASE] {
+                let mut event = Event { padding: [0; 24] };
+                event.button = ButtonEvent {
+                    event_type,
+                    serial: 0,
+                    send_event: 1,
+                    display,
+                    window: child,
+                    root: unsafe { root(display) },
+                    subwindow: 0,
+                    time: 0,
+                    x: click.x as c_int,
+                    y: click.y as c_int,
+                    x_root: click.x as c_int,
+                    y_root: click.y as c_int,
+                    state,
+                    button: 1,
+                    same_screen: 1,
+                };
+                if unsafe { send(display, child, 0, mask, &mut event) } == 0 {
+                    return Err("Could not send a primary click to the embedded CLAP editor".into());
+                }
+            }
+            Ok(())
+        })();
+        unsafe {
+            ungrab(display);
+            sync(display, 0);
+        }
+        result
     }
 
     fn viewable_editor(&self, window: Window, width: u32, height: u32) -> Result<Option<Window>> {
