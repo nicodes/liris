@@ -1296,6 +1296,12 @@ pub(super) fn help() -> Value {
         "apply":"POST the same make_pattern_unique change in a guarded edit batch",
         "cli_describe":"liris audio describe preview-make-pattern-unique"
     });
+    help["docs_text_fragments"] = json!({
+        "copy":"POST [PROJECT_PREFIX]/preview-edit with revision and a copy_text_fragment change",
+        "file":"Save just version, text and runs from the copy response. The revision identifies the source snapshot.",
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and a paste_text_fragment change. The fragment field is the original UTF-8 JSON text.",
+        "paste":"POST [PROJECT_PREFIX]/apply with revision and a reviewed paste_text_fragment change"
+    });
     help["docs_format_painter"] = json!({
         "read":"POST [PROJECT_PREFIX]/preview-edit with revision and a paint_text_format change without targets",
         "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and a paint_text_format change",
@@ -9437,6 +9443,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/docs-compare.js" => (
             include_bytes!("../studio/docs-compare.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/docs-text-fragment.js" => (
+            include_bytes!("../studio/docs-text-fragment.js"),
             "text/javascript; charset=utf-8",
         ),
         "/docs-format-painter.js" => (

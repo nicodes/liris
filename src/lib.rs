@@ -94,6 +94,7 @@ pub use docs::slides::arrange::{
 pub use docs::structure::{
     ReportStructureAction, ReportStructureBlock, ReportStructureLevel, ReportStructurePlan,
 };
+pub use docs::text_fragment::{TEXT_FRAGMENT_MAX_BYTES, TextFragment};
 pub mod artwork_find;
 pub use docs::pdf::bates as pdf_bates;
 pub use docs::pdf::{
@@ -1658,6 +1659,8 @@ enum Change {
         runs: Option<Vec<Run>>,
     },
     PaintTextFormat(docs::format_painter::PaintTextFormat),
+    CopyTextFragment(docs::text_fragment::TextRange),
+    PasteTextFragment(docs::text_fragment::PasteTextFragment),
     FormatText {
         id: String,
         start: usize,
@@ -2468,6 +2471,8 @@ impl Change {
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
             | Self::PaintTextFormat(_)
+            | Self::CopyTextFragment(_)
+            | Self::PasteTextFragment(_)
             | Self::FormatText { .. }
             | Self::ProposeParagraph(_)
             | Self::DecideReview(_)
@@ -3868,6 +3873,10 @@ impl Document {
                 runs,
             } => self.set_paragraph(&id, text, style, runs)?,
             Change::PaintTextFormat(edit) => self.paint_text_format(&edit)?,
+            Change::CopyTextFragment(_) => {
+                return Err("Copying a text fragment is read-only".into());
+            }
+            Change::PasteTextFragment(edit) => self.paste_text_fragment(&edit)?,
             Change::FormatText {
                 id,
                 start,

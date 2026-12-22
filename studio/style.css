@@ -6567,3 +6567,8 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .photo-mask-refine-proof[hidden]{display:none}
 .photo-mask-refine-proof figure{margin:0;min-width:0}
 .photo-mask-refine-proof img{display:block;width:100%;height:clamp(75px,24vh,220px);object-fit:contain;background:#14171d}
+
+#docs-fragment-dialog{width:min(36rem,calc(100vw - 1rem));max-height:calc(100dvh - 1rem);overflow:auto}
+#docs-fragment-dialog section,#docs-fragment-dialog label{display:grid;min-width:0;gap:.35rem}
+#docs-fragment-dialog :is(header,p,label){overflow-wrap:anywhere}
+#docs-fragment-dialog :is(input,select){width:100%;min-width:0}

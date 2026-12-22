@@ -30,6 +30,7 @@ mod inline;
 pub(crate) mod pdf;
 mod photo_contact_sheet;
 mod photo_print_layout;
+pub(crate) mod text_fragment;
 pub use photo_contact_sheet::{
     PhotoContactSheetOptions, PhotoContactSheetPaper, PhotoContactSheetPlan,
 };

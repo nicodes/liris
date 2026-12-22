@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d26f8d05bec2be2a3d59a823293829c44fc1c128a8815e3f032de7d042d2f4fb -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: f482095d470334596d956480cae94580e3a56d0e10bb078bbb141edfc5c0cd9e -->
 
 # Liris
 
@@ -7060,6 +7060,19 @@ liris docs undo survey.json --if-revision 5
 `--offset` counts Unicode scalar values before the marker. Here the first marker follows the period after “marsh”. Moving the text moves the marker. If you replace text across a marker, move or remove the note first. To revise a note, reuse its ID. Omit the number in the note body. Liris numbers footnotes with decimal digits at the foot of the page and endnotes with lowercase Roman numerals after the report body.
 
 DOCX supports plain note paragraphs with standard markers. Custom marks, styled note bodies, alternate numbering and ODT export with notes are unsupported. A footnote and its reference line must fit on the same page for print. If the preview reports that they are too tall, shorten the note, enlarge the page or make it an endnote.
+
+### Copy formatted text between Docs projects
+
+In **Docs**, select saved text, open **Text fragment…**, and choose **Download selected text**. In another project, place the caret or select the text to replace, open the same dialog, choose the fragment file and pick **Keep direct formatting** or **Text only**. Choose **Preview paste**, then **Paste fragment**. Undo restores the replaced text, its formatting and any shifted anchors.
+
+```sh
+liris docs copy-text-fragment source.json '{"id":"origin","start":0,"end":12}' --if-revision 3 --output fragment.json
+liris docs inspect-text-fragment fragment.json
+liris docs preview-paste-text-fragment recipient.json fragment.json '{"id":"target","start":7,"end":11}' --mode rich --if-revision 3
+liris docs paste-text-fragment recipient.json fragment.json '{"id":"target","start":7,"end":11}' --mode rich --if-revision 3
+```
+
+A fragment holds one nonempty range, up to 16 KiB of text and 512 direct formatting runs in at most 64 KiB of JSON. Offsets count Unicode scalars, with an exclusive end, and cannot divide a grapheme. The pasted text must keep a grapheme boundary on both sides in the resulting paragraph. Equal destination offsets insert at the caret. Rich mode retains bold, italic, underline and strikethrough, including explicit off values. Plain mode uses the destination paragraph style without direct marks. This workflow keeps the paragraph style and preserves neighboring runs. It refuses to copy overlapping review comments or report note anchors and refuses edits through protected anchors. Unsupported paragraph-spanning content must be copied as separate fragments.
 
 ### Paint character formatting across paragraphs
 

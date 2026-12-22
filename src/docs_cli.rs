@@ -26,6 +26,7 @@ pub(crate) mod sort;
 pub(crate) mod structure;
 pub(crate) mod subtotals;
 pub(crate) mod table;
+pub(crate) mod text_fragment;
 pub(crate) mod views;
 
 pub(super) const VERBS: &[&str] = &[
@@ -88,6 +89,10 @@ pub(super) const VERBS: &[&str] = &[
     "pick-text-format",
     "preview-format-painter",
     "paint-text-format",
+    "copy-text-fragment",
+    "inspect-text-fragment",
+    "preview-paste-text-fragment",
+    "paste-text-fragment",
     "preview-report-structure",
     "apply-report-structure",
     "preview-report-sources",

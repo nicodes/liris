@@ -3712,12 +3712,15 @@ impl ProjectFile {
                     ));
                 }
                 if expected_revision.is_none()
-                    && changes
-                        .iter()
-                        .any(|change| matches!(change, Change::PaintTextFormat(_)))
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::PaintTextFormat(_) | Change::PasteTextFragment(_)
+                        )
+                    })
                 {
                     return Err(ProjectError::InvalidEdit(
-                        "Painting text formatting requires an expected revision".into(),
+                        "Painting text formatting and pasting text fragments require an expected revision".into(),
                     ));
                 }
                 if expected_revision.is_none()
