@@ -35784,6 +35784,116 @@ fn audio_strip_silence_previews_exact_gaps_preserves_assets_and_is_undoable() {
 }
 
 #[test]
+fn audio_prepare_return_test_saves_wav_and_reuses_exact_measurement_settings() {
+    let ws = Workspace::new();
+    let audio = |args: &[&str]| ws.workspace_ok("audio", args);
+    let prepare = "prepare-return-test";
+    let measure = "measure-roundtrip";
+    let written = audio(&[
+        prepare,
+        "reference.wav",
+        "--sample-rate",
+        "44100",
+        "--max-delay-ms",
+        "180",
+    ]);
+    let wav = fs::read(ws.0.join("reference.wav")).unwrap();
+    let (channels, rate, samples) = support::decode_pcm16(&wav);
+    assert_eq!((rate, channels, samples.len()), (44_100, 1, 110_250));
+    assert_eq!(
+        written,
+        audio(&[prepare, "--sample-rate", "44100", "--max-delay-ms", "180"])
+    );
+    let stdout = ws
+        .workspace_command(
+            "audio",
+            &[
+                prepare,
+                "--sample-rate",
+                "44100",
+                "--max-delay-ms",
+                "180",
+                "--output",
+                "wav",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert!(stdout.status.success());
+    assert_eq!(stdout.stdout, wav);
+
+    fs::write(
+        ws.0.join("settings.json"),
+        serde_json::to_vec(&written).unwrap(),
+    )
+    .unwrap();
+    let returned = ws.0.join("return.wav");
+    let compare = || {
+        audio(&[
+            measure,
+            "reference.wav",
+            "return.wav",
+            "--same-origin",
+            "true",
+            "--test-settings",
+            "settings.json",
+        ])
+    };
+    let save_return = |frames: &[i16]| {
+        let mut bytes = wav[..44].to_vec();
+        bytes.extend(frames.iter().flat_map(|frame| frame.to_le_bytes()));
+        fs::write(&returned, &bytes).unwrap();
+    };
+    let delay = 137;
+    let mut signal = vec![0; samples.len()];
+    for (output, input) in signal.iter_mut().skip(delay).zip(&samples) {
+        *output = -*input / 2;
+    }
+    save_return(&signal);
+    let report = compare();
+    assert_eq!(report["status"], "matched");
+    assert_eq!(report["delay_frames"], delay);
+    assert_eq!(report["spread_frames"], 0);
+    for row in report["windows"].as_array().unwrap() {
+        assert_eq!(row["polarity"], "inverted");
+        assert!((row["signed_gain"].as_f64().unwrap() + 0.5).abs() < 0.01);
+    }
+    signal.fill(0);
+    save_return(&signal);
+    let silent = compare();
+    assert!(silent["delay_frames"].is_null());
+    assert_eq!(silent["windows"][0]["status"], "silent-return");
+
+    let window = rate as usize * 80 / 1000;
+    for start in written["starts"].as_array().unwrap() {
+        let start = start.as_u64().unwrap() as usize;
+        for lag in [100, 4_200] {
+            signal[start + lag..start + lag + window]
+                .copy_from_slice(&samples[start..start + window]);
+        }
+    }
+    save_return(&signal);
+    let ambiguous = compare();
+    assert!(ambiguous["delay_frames"].is_null());
+    assert_eq!(ambiguous["windows"][0]["status"], "ambiguous");
+
+    ws.workspace_fails("audio", &[prepare, "reference.wav"]);
+    assert_eq!(fs::read(ws.0.join("reference.wav")).unwrap(), wav);
+    ws.workspace_fails("audio", &[prepare, "invalid.wav", "--sample-rate", "96000"]);
+    ws.workspace_fails("audio", &[prepare, "invalid.wav", "--output", "wav"]);
+    assert!(!ws.0.join("invalid.wav").exists());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("missing.wav", ws.0.join("linked.wav")).unwrap();
+        ws.workspace_fails("audio", &[prepare, "linked.wav"]);
+        assert!(ws.0.join("linked.wav").is_symlink());
+        assert!(!ws.0.join("missing.wav").exists());
+    }
+    let defaults = audio(&[prepare, "default.wav"]);
+    assert_eq!(defaults["sample_rate"], 48_000);
+}
+
+#[test]
 fn audio_monitor_pcm_emits_binary_audio_and_meter_events_on_separate_streams() {
     let workspace = Workspace::new();
     let commands = workspace.workspace_ok("audio", &["help"]);

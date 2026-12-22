@@ -1,5 +1,7 @@
 //! A deterministic, low-level file reference for offline return measurements.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -33,6 +35,13 @@ pub struct ReturnTestSettings {
 pub struct ReturnTest {
     pub settings: ReturnTestSettings,
     pub wav: Vec<u8>,
+}
+
+impl ReturnTest {
+    /// Publishes the generated WAV at a new destination.
+    pub fn write_reference(&self, path: &Path) -> Result<(), String> {
+        crate::project::store(path, &self.wav, false).map_err(|error| error.to_string())
+    }
 }
 
 pub fn prepare_return_test(sample_rate: u32, max_delay_ms: u32) -> Result<ReturnTest, String> {

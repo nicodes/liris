@@ -128,7 +128,10 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Audio],
-        &["measure-roundtrip"],
+        &[
+            crate::audio::roundtrip::VERB,
+            crate::audio::return_test::VERB,
+        ],
         "audio-roundtrip",
         "Measure round-trip delay",
     ),

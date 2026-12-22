@@ -6,7 +6,12 @@ const AudioRoundtrip = (() => {
         <p>Choose two WAVs from one clock. Sample frame zero in each file must represent the same instant. This measures relative signal delay without playing, recording or changing your project.</p>
         <details id="audio-return-test">
           <summary>Prepare a return test</summary>
-          <p>Generate a quiet reference with three separated test packets. This panel does not play the reference or open recording devices. Record the return in a setup that preserves the same clock and sample-zero instant.</p>
+          <p>Download a quiet reference WAV and its matching settings for a later return test.</p>
+          <ol>
+            <li>Place the original reference at sample zero. Record the return in the same transport pass with a shared sample clock.</li>
+            <li>Start with low playback volume and mute input monitoring on the return track to avoid feedback.</li>
+            <li>Export the return from the same sample-zero instant. Keep the original rate and leading and trailing silence.</li>
+          </ol>
           <label class="roundtrip-field">Reference sample rate<select name="testRate">
             <option value="48000">48 kHz</option><option value="44100">44.1 kHz</option>
           </select></label>
@@ -18,6 +23,7 @@ const AudioRoundtrip = (() => {
             <button type="button" data-test-use disabled>Use generated reference</button>
           </div>
           <p id="audio-return-status" role="status"></p>
+          <p>Keep the reference, settings and return together. Compare the delay, gain and polarity across the three windows. To measure again in Studio, regenerate at the saved sample rate and maximum delay.</p>
         </details>
       <form>
         <fieldset>
