@@ -18,6 +18,7 @@ const VideoScopesStudio = (() => {
           <button type="button" id="video-scopes-next">Next frame</button>
           <button type="submit" id="video-scopes-analyze">Analyze frame</button>
           <button type="button" id="video-scopes-monitor">Frame monitor…</button>
+          <button type="button" id="video-scopes-snapshots">Frame snapshots…</button>
           <button type="button" id="video-scopes-refresh" hidden>Review latest revision</button>
         </div>
       </form>
@@ -65,6 +66,7 @@ const VideoScopesStudio = (() => {
     get('refresh').disabled = pending
     get('analyze').disabled = pending || stale
     get('monitor').disabled = stale || !Number.isInteger(frame) || frame<0 || frame>=doc.timeline.frames
+    get('snapshots').disabled = get('monitor').disabled
     get('previous').disabled = pending || stale || !Number.isInteger(frame) || frame <= 0
     get('next').disabled = pending || stale || !Number.isInteger(frame) || frame >= doc.timeline.frames - 1
     get('status').textContent = state.message
@@ -205,6 +207,12 @@ const VideoScopesStudio = (() => {
         if (session===state) state.message=error.message
         sync()
       }
+    })
+    get('snapshots').addEventListener('click',()=>{
+      const state=session, frame=get('frame').valueAsNumber
+      if (!state || state.revision!==doc.revision) return
+      get('dialog').close()
+      VideoFrameSnapshots.open(frame,state.board)
     })
     get('monitor').addEventListener('click',()=>{
       const state=session, frame=get('frame').valueAsNumber

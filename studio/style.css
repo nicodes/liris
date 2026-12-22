@@ -6631,3 +6631,11 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #photo-sampler-rows { display: grid; gap: .4rem; list-style: none; padding: 0; }
 #photo-sampler-rows li { display: flex; align-items: center; gap: .6rem; }
 .photo-sampler-swatch { flex: 0 0 1rem; height: 1rem; border: 1px solid currentColor; border-radius: .2rem; }
+
+#video-snapshot-dialog { box-sizing:border-box;width:min(46rem,calc(100vw - 1rem));max-height:calc(100dvh - 1rem);overflow:auto;overflow-wrap:anywhere }
+#video-snapshot-fields { min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.5rem;margin-block:.6rem }
+#video-snapshot-dialog label { display:grid;min-width:0 }
+#video-snapshot-dialog :is(input,select) { box-sizing:border-box;width:100%;min-width:0 }
+#video-snapshot-dialog .publication-actions { margin-block:.6rem }
+#video-snapshot-image { display:block;max-width:100%;max-height:45dvh;object-fit:contain;background:#28313e }
+#video-snapshot-image[hidden] { display:none }

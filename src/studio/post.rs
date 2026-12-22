@@ -11,6 +11,10 @@ impl Studio {
         cancelled: &AtomicBool,
     ) -> ApiResult<Reply> {
         match action {
+            Post::InspectVideoSnapshot => video_snapshot::inspect(&body),
+            Post::CompareVideoSnapshot(project, query, view) => {
+                video_snapshot::compare(self, project.as_deref(), query, view, &body)
+            }
             Post::MeasureRoundtrip => roundtrip::post(&body, cancelled),
             Post::InspectClapEditorReport => {
                 let report =

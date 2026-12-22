@@ -39,6 +39,7 @@ pub(crate) mod replace_picture;
 pub(crate) mod reverse_keys;
 pub(crate) mod scopes;
 pub(crate) mod sequence;
+pub(crate) mod snapshots;
 pub(crate) mod source_frames;
 pub(crate) mod speech;
 pub(crate) mod sprite_sheet;
@@ -256,6 +257,9 @@ pub(super) const VERBS: &[&str] = &[
     "read-scopes",
     "read-frame-monitor",
     "render-frame-monitor",
+    "take-frame-snapshot",
+    "inspect-frame-snapshot",
+    "compare-frame-snapshot",
     "preview-clip-grade",
     "set-clip-grade",
     "export-clip-grade",

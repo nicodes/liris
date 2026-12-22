@@ -39,6 +39,7 @@ mod project_sync;
 mod sbs;
 mod sculpt_physics;
 mod strip_silence;
+mod video_snapshot;
 
 use std::{
     borrow::Cow,
@@ -1019,6 +1020,12 @@ pub(super) fn help() -> Value {
         "validate":"POST [PROJECT_PREFIX]/read-clip-grade-preset with portable grade JSON",
         "reuse":"POST [PROJECT_PREFIX]/preview-paste-attributes with revision and spec containing preset, targets and groups:[grade]",
         "cli_describe":"liris video describe export-clip-grade"
+    });
+    help["video_frame_snapshots"] = json!({
+        "capture":"GET [PROJECT_PREFIX]/video-frame-snapshot?revision=N&frame=N[&board=ID]",
+        "inspect":"POST /inspect-video-frame-snapshot with local JSON bytes",
+        "compare":"POST [PROJECT_PREFIX]/compare-video-frame-snapshot?revision=N&frame=N[&board=ID][&view=wipe|difference][&wipe=0..100] with local JSON bytes",
+        "scope":"Capture and compare native frame pixels. Nothing is saved in a project."
     });
     help["video_monitor"] = json!({
         "read":"GET [PROJECT_PREFIX]/video-frame-monitor?revision=N&frame=N[&board=ID&view=rgb-straight&exposure=0&colorized=false&point=X,Y]",
@@ -5493,6 +5500,12 @@ struct StrokeOutlineRequest {
 }
 
 enum Post {
+    InspectVideoSnapshot,
+    CompareVideoSnapshot(
+        Option<String>,
+        video_snapshot::FrameQuery,
+        liris::VideoSnapshotView,
+    ),
     DocsCompare(Option<String>, bool),
     MergeRecipients(Option<String>, merge_recipients::Action),
     SlideTimingPreview(Option<String>),
@@ -5751,6 +5764,20 @@ enum SketchWindowAction {
 impl Post {
     fn from_path(path: &str, query: Option<&str>) -> ApiResult<Self> {
         let (project, endpoint) = project_route(path);
+        if path == "/inspect-video-frame-snapshot" {
+            if query.is_some() {
+                return Err(ApiError::invalid("Supply one local snapshot JSON file"));
+            }
+            return Ok(Self::InspectVideoSnapshot);
+        }
+        if endpoint == "compare-video-frame-snapshot" {
+            let (frame, view) = video_snapshot::FrameQuery::parse(query, true)?;
+            return Ok(Self::CompareVideoSnapshot(
+                project.map(str::to_owned),
+                frame,
+                view.expect("comparison view"),
+            ));
+        }
         if matches!(endpoint, "preview-take-timing" | "correct-take-timing") {
             if query.is_some() {
                 return Err(ApiError::invalid(
@@ -9455,6 +9482,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/video-gaps.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/video-frame-snapshots.js" => (
+            include_bytes!("../studio/video-frame-snapshots.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/video-frame-monitor.js" => (
             include_bytes!("../studio/video-frame-monitor.js"),
             "text/javascript; charset=utf-8",
@@ -9736,6 +9767,11 @@ where
         Post::ImportTxt | Post::ImportDelimited(_) | Post::ImportSheet(..)
     ));
     let (media, limit, error) = match action {
+        Post::InspectVideoSnapshot | Post::CompareVideoSnapshot(..) => (
+            JSON,
+            liris::VIDEO_SNAPSHOT_MAX_BYTES,
+            "Choose a bounded Video snapshot JSON file",
+        ),
         Post::StripSilence(_) => (
             JSON,
             strip_silence::MAX_BODY,
@@ -11604,6 +11640,14 @@ where
                 let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancelled));
                 return blocking(move || {
                     studio.bounce_audio(project.as_deref(), bounce, slot, &cancelled)
+                })
+                .await;
+            }
+            if endpoint == "video-frame-snapshot" {
+                let (query, _) = video_snapshot::FrameQuery::parse(parts.uri.query(), false)?;
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    video_snapshot::capture(&studio, project.as_deref(), query)
                 })
                 .await;
             }

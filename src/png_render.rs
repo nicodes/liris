@@ -2,6 +2,7 @@ mod blend;
 mod frame_sample;
 pub(crate) mod monitor;
 pub(crate) mod scopes;
+pub(crate) mod snapshot;
 mod thin_rect;
 
 use std::cell::RefCell;

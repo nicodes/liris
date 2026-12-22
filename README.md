@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ee4c14bd48b43423c65b535c07a03ac9d7fe0e0b885a8d15698dfd4e0460daf2 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0740d524b9446795a2d5f72c88f4400682f1ec73a585d183816ba714bb061ccc -->
 
 # Liris
 
@@ -7427,6 +7427,24 @@ cmp before.png after.png
 The 75% horizontal guide resolves to 40.5 pixels from the top. Pixel and percentage inputs may go outside the image. Percentage guides resolve against the selected artboard's width or height. Standard renders and Canvas/Draw layout guides are independent.
 
 Export writes portable version 1 JSON. Import appends and refuses duplicate IDs. Confirm **Replace existing guides** in Studio or supply `--replace true` to replace the set. The project saves the guide lock. Overlay visibility is a viewer setting. Exported settings omit both. Preview and apply use the saved revision and each saved guide edit supports Undo.
+
+### Compare a saved Video frame snapshot
+
+In **Video → Video scopes… → Frame snapshots…**, choose a frame and take a reference. Visit another frame or edit the project, then compare against the retained reference. A wipe shows the reference on the left. Difference marks changed pixels, including alpha changes. Download the reference JSON to use it after closing Studio, or load it in another project with the same sampled viewport dimensions.
+
+Run this example in an empty directory.
+
+```sh
+liris video new shot.json --width 48 --height 24
+liris video set-timeline shot.json --fps 12 --frames 12 --if-revision 0
+liris video create shot.json rectangle marker --x 4 --y 5 --width 20 --height 14 --fill '#ea633f' --if-revision 1
+liris video take-frame-snapshot shot.json reference.json --frame 0 --if-revision 2
+liris video set shot.json marker --opacity 0.5 --if-revision 2
+liris video inspect-frame-snapshot reference.json
+liris video compare-frame-snapshot shot.json reference.json compare.png --frame 0 --view difference --if-revision 3 > compare.json
+```
+
+Snapshots store sampled 8-bit sRGBA PNG pixels, a digest, and descriptive frame, artboard and source revision information. Large boards are sampled proportionally to fit 1920 × 1080. Both sides must use the same board dimensions and sampling scale. Comparisons align pixels relative to each viewport. Capture and comparison read saved revisions and leave standard Video renders unchanged.
 
 ### Inspect frame channels and monitor exposure
 
