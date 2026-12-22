@@ -169,7 +169,6 @@ impl<'a> Render<'a> {
             start.saturating_sub(lead as u32)
         };
         let solo = mixer.any_solo();
-        let allowed = |channel: &Channel| !channel.mute && (!solo || channel.solo);
         let mut groups = Vec::new();
         let mut source_work = 0;
         if !matches!(
@@ -181,7 +180,7 @@ impl<'a> Render<'a> {
                     continue;
                 }
                 let channel = mixer.channel(Address::Audio(&route.id));
-                if !allowed(channel) {
+                if !channel.audible(solo) {
                     continue;
                 }
                 let (stereo, mono, clip_work) = clip_sources(
@@ -217,7 +216,7 @@ impl<'a> Render<'a> {
                 .filter(|&track| !matches!(solo_source, Some(StemSource::Track(id)) if track != id))
             {
                 let channel = mixer.channel(Address::Beats(track));
-                if !allowed(channel) {
+                if !channel.audible(solo) {
                     continue;
                 }
                 let notes = sequence.mixer(&document.audio_assets, rate, from, end, |voice, lane| {

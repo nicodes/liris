@@ -108,6 +108,37 @@ fn portable_otio_preserves_sources_lanes_links_and_sample_gaps() {
 }
 
 #[test]
+fn editable_video_exchange_refuses_solo_safe_even_on_an_empty_audio_track() {
+    let (mut doc, _) = scene(4, 255);
+    doc.edit(&[
+        json!({"op":"save_tracks"}),
+        json!({"op":"add_track","id":"reserved","kind":"audio","name":"Reserved recording"}),
+    ])
+    .unwrap();
+    let set = |solo_safe| json!({"op":"set_mix_track","track":"audio:reserved","mix":{"solo_safe":solo_safe}});
+    // The first mixer edit initializes the sample clock recorded in OTIO.
+    doc.edit(&[set(false)]).unwrap();
+    let original_otio = doc.export_otio().unwrap();
+    let original_fcpxml = doc.export_fcpxml().unwrap();
+    doc.edit(&[set(true)]).unwrap();
+    for result in [doc.export_otio(), doc.export_fcpxml()] {
+        assert!(result.unwrap_err().contains("Solo Safe"));
+    }
+    let lanes = doc.video_lanes().unwrap();
+    let reserved = lanes["tracks"]["audio"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "reserved")
+        .unwrap();
+    assert_eq!(reserved["solo_safe"], true);
+    assert!(lanes["audio"].as_array().unwrap().is_empty());
+    doc.edit(&[set(false)]).unwrap();
+    assert_eq!(doc.export_otio().unwrap(), original_otio);
+    assert_eq!(doc.export_fcpxml().unwrap(), original_fcpxml);
+}
+
+#[test]
 fn otio_preflight_rejects_viewport_mismatch_and_alpha_and_honors_cancellation() {
     let (wrong_size, _) = scene(8, 255);
     assert!(

@@ -148,7 +148,7 @@ impl Document {
             clips,
             new_wav_bytes,
             rate: audio.sample_rate,
-            excluded_by_solo: audio.mixer.any_solo() && !source.solo,
+            excluded_by_solo: !source.audible(audio.mixer.any_solo()),
         })
     }
 
@@ -161,9 +161,9 @@ impl Document {
             "source":edit.source,"sample_rate":plan.rate,
             "original":{"muted_before":plan.source.mute,"muted_after":true,"solo_before":plan.source.solo,"solo_after":false,"excluded_by_solo_before":plan.excluded_by_solo},
             "outputs":[
-                {"track":edit.left,"name":plan.names[0],"pan":-1,"muted":false,"solo":plan.source.solo,"channels":1,"gain_db":plan.source.gain_db,
+                {"track":edit.left,"name":plan.names[0],"pan":-1,"muted":false,"solo":plan.source.solo,"solo_safe":plan.source.solo_safe,"channels":1,"gain_db":plan.source.gain_db,
                  "gain_keys":plan.source.gain_keys.len(),"gain_ranges":plan.source.gain_holds.len()},
-                {"track":edit.right,"name":plan.names[1],"pan":1,"muted":false,"solo":plan.source.solo,"channels":1,"gain_db":plan.source.gain_db,
+                {"track":edit.right,"name":plan.names[1],"pan":1,"muted":false,"solo":plan.source.solo,"solo_safe":plan.source.solo_safe,"channels":1,"gain_db":plan.source.gain_db,
                  "gain_keys":plan.source.gain_keys.len(),"gain_ranges":plan.source.gain_holds.len()}
             ],
             "clips":plan.clips.iter().map(|(clip,ids)| json!({

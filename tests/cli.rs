@@ -22748,7 +22748,7 @@ fn video_saved_tracks_preserve_timings_and_control_picture_stacking() {
     );
     assert_eq!(
         saved["tracks"]["audio"],
-        serde_json::json!([{"id":"audio-1","name":"Audio 1","locked":false,"sync_lock":true,"mute":false,"solo":false}])
+        serde_json::json!([{"id":"audio-1","name":"Audio 1","locked":false,"sync_lock":true,"mute":false,"solo":false,"solo_safe":false}])
     );
     assert_eq!(saved["video"], automatic["video"]);
     assert_eq!(saved["audio"], automatic["audio"]);

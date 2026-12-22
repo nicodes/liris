@@ -38,7 +38,7 @@ impl Document {
             .is_some_and(|tracks| tracks.has_audio_output_settings(self))
         {
             return Err(format!(
-                "{format} cannot preserve Audio track mute or solo. Bounce the mix to WAV or render a video."
+                "{format} cannot preserve Audio track Mute, Solo or Solo Safe settings. Bounce the saved mix to WAV or render a video."
             ));
         }
         if self.has_window_audio_links() {

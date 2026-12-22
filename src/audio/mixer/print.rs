@@ -57,7 +57,7 @@ impl Document {
             .find(|route| route.id == edit.source)
             .ok_or("unknown saved Audio track")?;
         let channel = audio.mixer.channel(Address::Audio(&edit.source));
-        if channel.mute || (audio.mixer.any_solo() && !channel.solo) {
+        if !channel.audible(audio.mixer.any_solo()) {
             return Err("Print an audible track. The source is muted or excluded by solo.".into());
         }
         if channel.sidechain.is_some()
@@ -156,7 +156,7 @@ impl Document {
         Ok(json!({
             "source":edit.source,"track":edit.track,"clip":edit.clip,"name":edit.name,
             "source_muted_after":true,"source_solo_after":false,"output":plan.channel.output.as_deref().unwrap_or("master"),
-            "sends":plan.channel.sends,"solo":plan.channel.solo,
+            "sends":plan.channel.sends,"solo":plan.channel.solo,"solo_safe":plan.channel.solo_safe,
             "start":plan.start,"source_end":plan.source_end,"end":plan.end,
             "tail_samples":plan.end-plan.source_end,"minimum_tail_samples":plan.minimum_tail,
             "session_end_before":plan.session_end,"session_end_after":plan.session_end.max(plan.end),
@@ -196,6 +196,7 @@ impl Document {
             output: original.output.clone(),
             sends: original.sends.clone(),
             solo: original.solo,
+            solo_safe: original.solo_safe,
             ..Channel::default()
         };
         original.mute = true;

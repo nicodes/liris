@@ -12402,7 +12402,8 @@ function syncVideoTracks() {
     $('#video-track-output-description').textContent=outputLocked
       ? 'Unlock this track to change its output.'
       : track?.kind==='audio'
-        ? 'Shares the Audio mixer settings. Solo limits the mix to soloed sources. Muted tracks stay silent when soloed.'
+        ? (track.solo_safe ? 'This track is Solo Safe. ' : '') +
+          'Solo keeps soloed and Solo Safe sources audible. Mute still silences the track. Set Solo Safe in the Audio mixer.'
         : 'Picture output affects the program preview and exports. Individual clip visibility stays as set.'
     form.elements.position.disabled ||= Boolean(track?.locked)
     const pendingPosition=Boolean(track?.locked && Object.hasOwn(session.fields,'position') && Number(fields.position)!==track.position)
@@ -12937,7 +12938,7 @@ function renderVideoLanes(projection) {
     return [...rows].sort(([a], [b]) => kind === 'video' ? b - a : a - b).map(([lane, clips]) => {
       const label = prefix + lane, track=tracks?.[kind]?.[lane-1]
       const state=track?.locked?'Locked':track?.sync_lock===false?'Holds position':''
-      const output = track?.enabled===false?'Picture disabled':[track?.mute?'Muted':'',track?.solo?'Solo':''].filter(Boolean).join(' · ')
+      const output = track?.enabled===false?'Picture disabled':[track?.mute?'Muted':'',track?.solo?'Solo':'',track?.solo_safe?'Solo Safe':''].filter(Boolean).join(' · ')
       const caption=track?[label,track.name,state,output].filter(Boolean).join(' · '):label
       const badge=state?`<i class="video-track-badge" aria-hidden="true">${icon(track.locked?'lock':'pause')}</i>`:''
       const heading=track?`<button type="button" class="video-lane-name" data-track-id="${escape(track.id)}"

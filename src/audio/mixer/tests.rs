@@ -905,3 +905,149 @@ fn stereo_split_transfers_solo_and_refuses_muted_or_mixed_sources() {
         .unwrap();
     assert!(mixed.preview_edit(edit).unwrap_err().contains("not stereo"));
 }
+
+#[test]
+fn solo_safe_follows_saved_source_audibility_through_returns_and_stems() {
+    let samples = |value| wave(48_000, 2, &[value; 16]);
+    let mut doc = Document::from_wav(&samples([0.125, 0.]), "solo").unwrap();
+    doc.apply_wav(WavPlacement::new(&samples([0., 0.25]), "safe", 0).unwrap())
+        .unwrap();
+    doc.apply_wav(WavPlacement::new(&samples([0.0625, 0.0625]), "plain", 0).unwrap())
+        .unwrap();
+    let edit = |track, mix| json!({"op":"set_mix_track","track":track,"mix":mix});
+    doc.edit(&[
+        json!({"op":"add_mix_bus","id":"room","name":"Room"}),
+        edit(
+            "audio:audio-2",
+            json!({"output":"none",
+            "sends":[{"bus":"room","gain_db":0,"pre_fader":true}]}),
+        ),
+        edit(
+            "bus:room",
+            json!({"inserts":[{"effect":{"kind":"time_shift","samples":2}}]}),
+        ),
+    ])
+    .unwrap();
+    let baseline = take(&doc, None, Some(20));
+    doc.edit(&[edit("audio:audio-2", json!({"solo_safe":true}))])
+        .unwrap();
+    assert_eq!(take(&doc, None, Some(20)), baseline);
+    assert_eq!(
+        doc.read_mixer().unwrap()["tracks"][1]["mix"]["solo_safe"],
+        true
+    );
+    assert_eq!(
+        doc.read_mixer().unwrap()["tracks"][2]["mix"]["solo_safe"],
+        false
+    );
+    doc.edit(&[edit("audio:audio-1", json!({"solo":true}))])
+        .unwrap();
+
+    let expected: Vec<_> = (0..20)
+        .map(|frame| {
+            [
+                if frame < 16 { 0.125 } else { 0. },
+                if (2..18).contains(&frame) { 0.25 } else { 0. },
+            ]
+        })
+        .collect();
+    assert_eq!(take(&doc, None, Some(20)), expected);
+    assert_eq!(take(&doc, Some(7), Some(19)), expected[7..19]);
+    let streamed = doc
+        .bounce_flac_with_depth(Some(7), Some(19), WavDepth::Pcm24)
+        .unwrap();
+    assert_eq!(
+        crate::audio::flac::normalize(&streamed)
+            .unwrap()
+            .bytes
+            .as_slice(),
+        doc.bounce_wav_with_depth(Some(7), Some(19), WavDepth::Pcm24)
+            .unwrap()
+    );
+    let mut timeline = doc.clone();
+    timeline
+        .edit(&[json!({"op":"set_timeline","fps":24,"frames":2})])
+        .unwrap();
+    let range = timeline.video_audio_range(Some(0), Some(1)).unwrap();
+    assert_eq!(timeline.inspect()["tracks"]["audio"][1]["solo_safe"], true);
+    assert_eq!(
+        take(&timeline, Some(range.start), Some(range.end))[..20],
+        expected
+    );
+
+    let archive = doc
+        .export_stems(StemsOptions {
+            group: StemsGroup::Track,
+            end: Some(20),
+            ..StemsOptions::default()
+        })
+        .unwrap();
+    let mut zip = ZipArchive::new(Cursor::new(archive)).unwrap();
+    for (track, index) in [
+        ("audio-track-01.wav", 0),
+        ("audio-track-02.wav", 1),
+        ("audio-track-03.wav", 2),
+    ] {
+        let mut bytes = Vec::new();
+        zip.by_name(track).unwrap().read_to_end(&mut bytes).unwrap();
+        let track_pcm = expected
+            .iter()
+            .map(|frame| match index {
+                0 => [frame[0], 0.],
+                1 => [0., frame[1]],
+                _ => [0., 0.],
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(float_frames(&bytes), track_pcm);
+    }
+    let ready = doc.inspect();
+    for target in ["master", "bus:room"] {
+        assert!(
+            doc.edit(&[edit(target, json!({"solo_safe":true}))])
+                .is_err()
+        );
+        assert_eq!(doc.inspect(), ready);
+    }
+    doc.edit(&[edit("audio:audio-2", json!({"mute":true}))])
+        .unwrap();
+    assert_eq!(
+        take(&doc, None, Some(20)),
+        expected
+            .iter()
+            .map(|frame| [frame[0], 0.])
+            .collect::<Vec<_>>()
+    );
+    doc.edit(&[
+        edit("audio:audio-2", json!({"mute":false})),
+        edit("bus:room", json!({"mute":true})),
+    ])
+    .unwrap();
+    assert_eq!(
+        take(&doc, None, Some(20)),
+        expected
+            .iter()
+            .map(|frame| [frame[0], 0.])
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn solo_safe_beats_keep_playing_with_soloed_pcm() {
+    let input = wave(48_000, 2, &[[0.125, -0.0625]; 400]);
+    let mut doc = Document::from_wav(&input, "pcm").unwrap();
+    doc.edit(&[
+        json!({"op":"add_pattern","id":"phrase"}),
+        json!({"op":"add_note","pattern":"phrase","id":"hit","voice":"keys","start":0,"length":24,"key":64}),
+        json!({"op":"place_pattern","id":"line","pattern":"phrase","track":4,"start":0}),
+    ]).unwrap();
+    let both = take(&doc, None, Some(400));
+    doc.edit(&[json!({"op":"set_mix_track","track":"audio:audio-1","mix":{"solo":true}})])
+        .unwrap();
+    assert_eq!(take(&doc, None, Some(400)), [[0.125, -0.0625]; 400]);
+    doc.edit(&[json!({"op":"set_mix_track","track":"beats:5","mix":{"solo_safe":true}})])
+        .unwrap();
+    assert_eq!(take(&doc, None, Some(400)), both);
+    doc.edit(&[json!({"op":"set_mix_track","track":"beats:5","mix":{"mute":true}})])
+        .unwrap();
+    assert_eq!(take(&doc, None, Some(400)), [[0.125, -0.0625]; 400]);
+}

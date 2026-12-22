@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0740d524b9446795a2d5f72c88f4400682f1ec73a585d183816ba714bb061ccc -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: dc8a6f4184773c80162a816e1aa3305c67b83a36e8780ab48daf7016785e31e6 -->
 
 # Liris
 
@@ -4311,6 +4311,21 @@ liris audio find-transients session.json recording --from 320 --to 6220 --at 272
 ```
 
 The scan detects probable attacks from abrupt peak rises in the saved PCM, before clip gain, fades and mixer processing. Sensitivity ranges from 0 to 1 and defaults to 0.5. Higher sensitivity can pick up quieter attacks. The detector takes the strongest channel and groups close candidates. Review a half-open range of up to eight seconds inside the clip trim. Each result gives an absolute timeline sample, a source sample and a zero-based channel. Previous and next skip the anchor itself. Exact seek reports a result only where an attack was detected. Review and navigation do not edit the saved project.
+
+### Keep a track audible during solo
+
+In **Audio → Mixer**, select an Audio or Beats source track, check **Solo Safe**, then choose **Apply mix**. The track remains in the saved mix when another source is soloed. Manual mute still silences it and its sends. Solo Safe by itself leaves the mix unchanged.
+
+```sh
+liris audio read-mixer mix.json --if-revision 3
+liris audio set-mix-track mix.json audio:audio-2 --solo-safe true --if-revision 3
+liris audio set-mix-track mix.json audio:audio-1 --solo true --if-revision 4
+liris audio bounce mix.json focused.wav --end 960 --bit-depth 32f --if-revision 5
+```
+
+Use the saved track ID and current project revision from `liris audio read-mixer`. To turn Solo Safe off, run `set-mix-track` with `--solo-safe false`. Undo restores the prior setting. Playback, saved-range audition, bounces, stems and Video WAV share the source mixer. The control preserves existing routing and respects muted aux returns. Aux returns and master receive their existing inputs and have no Solo Safe switch.
+
+In a project with saved tracks, a configured mixer can change Track-grouped stem exports from one file per recorded clip to one file per audio track. Turning on Solo Safe is enough to activate that grouping. Choose Voice grouping to keep recorded clips in separate files.
 
 ### Listen to a saved mixer range
 

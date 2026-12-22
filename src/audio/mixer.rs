@@ -53,6 +53,8 @@ struct Channel {
     pan: f64,
     mute: bool,
     solo: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    solo_safe: bool,
     #[serde(deserialize_with = "keys")]
     gain_keys: Vec<Key>,
     #[serde(deserialize_with = "keys")]
@@ -106,6 +108,8 @@ struct ChannelPatch {
     mute: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     solo: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    solo_safe: Option<bool>,
     #[serde(default, deserialize_with = "optional_keys")]
     gain_keys: Option<Vec<Key>>,
     #[serde(default, deserialize_with = "optional_keys")]
@@ -201,9 +205,25 @@ fn sidechain_patch<'de, D: Deserializer<'de>>(
     Option::deserialize(deserializer).map(Some)
 }
 
+impl SetMixTrack {
+    pub(crate) fn changes_solo_safe(&self) -> bool {
+        self.mix.solo_safe.is_some()
+    }
+}
+
 impl Channel {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    fn audible(&self, solo_active: bool) -> bool {
+        !self.mute && (!solo_active || self.solo || self.solo_safe)
+    }
+
+    fn source_settings(&self) -> Value {
+        let mut settings = json!(self);
+        settings["solo_safe"] = json!(self.solo_safe);
+        settings
     }
 
     fn patch(&mut self, patch: ChannelPatch) {
@@ -218,6 +238,9 @@ impl Channel {
         }
         if let Some(solo) = patch.solo {
             self.solo = solo;
+        }
+        if let Some(solo_safe) = patch.solo_safe {
+            self.solo_safe = solo_safe;
         }
         if let Some(keys) = patch.gain_keys {
             self.gain_keys = keys;
@@ -310,6 +333,9 @@ impl Mixer {
         if self.master.sidechain.is_some() {
             return Err("master does not support a sidechain".into());
         }
+        if self.master.solo_safe || self.buses.values().any(|bus| bus.mix.solo_safe) {
+            return Err("Solo Safe is available on Audio and Beats source tracks".into());
+        }
         if self.master.mute || self.master.solo {
             return Err("master bus does not support mute or solo".into());
         }
@@ -381,7 +407,7 @@ impl Mixer {
 
     pub(super) fn punch_route_audible(&self, id: &str) -> bool {
         let channel = self.channel(Address::Audio(id));
-        !channel.mute && (!self.any_solo() || channel.solo)
+        channel.audible(self.any_solo())
     }
 
     fn any_solo(&self) -> bool {
@@ -393,10 +419,10 @@ impl Mixer {
 }
 
 impl Document {
-    pub(crate) fn audio_track_output(&self, id: &str) -> (bool, bool) {
-        self.audio.as_ref().map_or((false, false), |audio| {
+    pub(crate) fn audio_track_output(&self, id: &str) -> (bool, bool, bool) {
+        self.audio.as_ref().map_or((false, false, false), |audio| {
             let channel = audio.mixer.channel(Address::Audio(id));
-            (channel.mute, channel.solo)
+            (channel.mute, channel.solo, channel.solo_safe)
         })
     }
 
@@ -418,6 +444,9 @@ impl Document {
 
     pub(crate) fn set_mix_track(&mut self, edit: SetMixTrack) -> Result<(), String> {
         let address = Address::parse(&edit.track)?;
+        if edit.changes_solo_safe() && matches!(address, Address::Bus(_) | Address::Master) {
+            return Err("Solo Safe is available on Audio and Beats source tracks".into());
+        }
         if edit.mix == ChannelPatch::default() {
             return Err("set_mix_track requires at least one channel property".into());
         }
@@ -532,7 +561,7 @@ impl Document {
         let route = self.audio_mix_routes()?;
         let mut tracks = route.iter().map(|track| json!({
             "id":format!("audio:{}",track.id),"name":track.name,"kind":"audio",
-            "locked":track.locked,"clips":track.members,"mix":mixer.channel(Address::Audio(&track.id)),
+            "locked":track.locked,"clips":track.members,"mix":mixer.channel(Address::Audio(&track.id)).source_settings(),
         })).collect::<Vec<_>>();
         let sequence = self
             .audio
@@ -543,7 +572,7 @@ impl Document {
                 "id":format!("beats:{}",track+1),"name":format!("Beats {}",track+1),"kind":"beats",
                 "placement_track":track,
                 "placements":sequence.map(|s| s.placement_ids(track)).unwrap_or_default(),
-                "mix":mixer.channel(Address::Beats(track)),
+                "mix":mixer.channel(Address::Beats(track)).source_settings(),
             })
         }));
         tracks.extend(mixer.buses.iter().map(|(id, bus)| {

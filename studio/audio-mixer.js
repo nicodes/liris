@@ -9,6 +9,7 @@ function audioMixerDialog() {
         <label>Pan (−1 left, +1 right)<input id="audio-mixer-pan" name="pan" type="number" min="-1" max="1" step="any" required></label>
         <label class="mix-check"><input id="audio-mixer-mute" name="mute" type="checkbox">Mute</label>
         <label class="mix-check"><input id="audio-mixer-solo" name="solo" type="checkbox">Solo</label>
+        <label class="mix-check" title="Keep this source audible when another track is soloed. Manual mute still applies."><input id="audio-mixer-solo-safe" name="solo_safe" type="checkbox">Solo Safe</label>
         <label>Low-pass (Hz)<input id="audio-mixer-low-pass" name="low_pass_hz" title="500 to 12,000 Hz or 0 to bypass" type="number" min="0" max="12000" step="1" required></label>
         <label>Echo delay (ms)<input id="audio-mixer-echo-delay" name="echo_delay" type="number" min="1" max="500" step="1" required></label>
         <label>Echo wet (%)<input id="audio-mixer-echo-mix" name="echo_mix" type="number" min="0" max="100" step="any" required></label>
@@ -641,9 +642,9 @@ function createAudioMixer(hooks) {
     const channel = chosen()
     const mix = values()
     for (const key of ['gain_db','pan','low_pass_hz']) form.elements[key].value = mix[key] ?? 0
-    for (const key of ['mute','solo']) {
+    for (const key of ['mute','solo','solo_safe']) {
       form.elements[key].checked = Boolean(mix[key])
-      form.elements[key].closest('label').hidden = channel?.kind === 'master' || key === 'solo' && channel?.kind === 'bus'
+      form.elements[key].closest('label').hidden = channel?.kind === 'master' || key !== 'mute' && channel?.kind === 'bus'
     }
     form.elements.echo_delay.value = mix.echo?.delay_ms ?? 120
     form.elements.echo_mix.value = (mix.echo?.mix ?? 0)*100
@@ -712,7 +713,7 @@ function createAudioMixer(hooks) {
   form.addEventListener('input', event=>{
     const field=event.target
     if (['gain_db','pan','low_pass_hz'].includes(field.name) && Number.isFinite(field.valueAsNumber)) mark(field.name,field.valueAsNumber)
-    else if (['mute','solo'].includes(field.name)) mark(field.name,field.checked)
+    else if (['mute','solo','solo_safe'].includes(field.name)) mark(field.name,field.checked)
     else if (['echo_delay','echo_mix'].includes(field.name)) {
       const delay_ms=form.elements.echo_delay.valueAsNumber,mix=form.elements.echo_mix.valueAsNumber/100
       if (!Number.isFinite(delay_ms)||!Number.isFinite(mix)) return
@@ -839,6 +840,7 @@ function createAudioMixer(hooks) {
       p.solo ? 'Solo moves to the print. The original track is muted and stays editable.'
         : 'The original track will be muted and remain editable.',
     ]
+    if (p.solo_safe) details.push('The print stays Solo Safe. Manual mute still applies.')
     const plan=node('print-plan')
     plan.replaceChildren(...details.map(text=>{
       const row=document.createElement('li')
@@ -1041,7 +1043,7 @@ function createAudioMixer(hooks) {
     const preview=result.report
     const details=[
       `Stereo source: unmuted → muted${preview.original.solo_before ? ', Solo moves to both copies' : preview.original.excluded_by_solo_before ? ', another track remains soloed' : ''}.`,
-      ...preview.outputs.map(({track,name,pan,solo})=>`${name} (${track}) · mono, hard ${pan<0?'left':'right'}${solo?' · Solo':''}`),
+      ...preview.outputs.map(({track,name,pan,solo,solo_safe})=>`${name} (${track}) · mono, hard ${pan<0?'left':'right'}${solo?' · Solo':''}${solo_safe?' · Solo Safe':''}`),
       ...preview.clips.map(({source,start,end,offset,depth,muted})=>
         `${source} · samples ${start}–${end-1} · source offset ${offset} · ${depth}${muted?' · muted':''}`),
     ]

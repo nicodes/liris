@@ -230,7 +230,8 @@ impl SavedTracks {
                     match kind {
                         TrackKind::Video => row["enabled"] = json!(track.enabled),
                         TrackKind::Audio => {
-                            let (mute, solo) = document.audio_track_output(&track.id);
+                            let (mute, solo, solo_safe) = document.audio_track_output(&track.id);
+                            row["solo_safe"] = json!(solo_safe);
                             row["mute"] = json!(mute);
                             row["solo"] = json!(solo);
                         }
@@ -251,8 +252,8 @@ impl SavedTracks {
 
     pub(crate) fn has_audio_output_settings(&self, document: &Document) -> bool {
         self.audio.iter().any(|track| {
-            let (mute, solo) = document.audio_track_output(&track.id);
-            mute || solo
+            let (mute, solo, solo_safe) = document.audio_track_output(&track.id);
+            mute || solo || solo_safe
         })
     }
 
@@ -266,7 +267,8 @@ impl SavedTracks {
                 state["enabled"] = json!(track.enabled);
             }
             TrackKind::Audio => {
-                let (mute, solo) = document.audio_track_output(id);
+                let (mute, solo, solo_safe) = document.audio_track_output(id);
+                state["solo_safe"] = json!(solo_safe);
                 state["kind"] = json!("audio");
                 state["mute"] = json!(mute);
                 state["solo"] = json!(solo);

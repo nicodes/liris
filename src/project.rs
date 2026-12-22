@@ -3537,6 +3537,14 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if expected_revision.is_none() && changes.iter().any(|change| {
+                    matches!(change, Change::SetMixTrack(edit) if edit.changes_solo_safe())
+                }) {
+                    return Err(ProjectError::InvalidEdit(
+                        "Solo Safe changes require an expected revision".into(),
+                    ));
+                }
+
                 if (expected_revision.is_none() || changes.len() != 1)
                     && changes.iter().any(|change| {
                         matches!(
