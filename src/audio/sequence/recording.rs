@@ -228,7 +228,7 @@ impl Document {
         let audio = self.audio.get_or_insert_with(|| Audio::new(rate));
         let sequence = audio.sequence.get_or_insert_with(Sequence::default);
         sequence.end.take();
-        if sequence.placements.is_empty()
+        if sequence.uses_implicit_pattern()
             && let Some(first) = sequence.patterns.first()
         {
             let id = (1..)
@@ -303,7 +303,8 @@ impl Sequence {
             .iter()
             .filter(|item| item.pattern == pattern.id)
             .count()
-            > 1;
+            > 1
+            || self.inactive_pattern_use(&pattern.id).is_some();
         let left_id = if shared {
             (1..)
                 .map(|n| format!("split-take-{n}"))

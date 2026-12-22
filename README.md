@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bf50b65bcac1acb437570b154762c74908d97d62bd0172d9e3000a89fdae229c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: ee05129935e2c64ad8676e04763779a13beb2d30f1e3f0d5aeb677fdbeecffcf -->
 
 # Liris
 
@@ -4417,6 +4417,20 @@ liris audio make-pattern-unique song.json second verse-copy --name 'Verse variat
 ```
 
 The placement keeps its start, track, mute and source range. The copy preserves note IDs within its own pattern, their timing, pitch, velocity and pan, and the exact duration of any recorded MIDI take. Other placements still use the original. Undo restores the shared pattern. Beats instrument settings are shared by voice across the project. Use an unused new ID and stay within the ordinary pattern and note limits.
+
+### Save alternative pattern arrangements
+
+In **Audio → Beats**, open **Arrangements…** to review the saved pattern playlists. Clone an arrangement to keep its placements and edit only the new layout, or add an empty arrangement. Select which arrangement plays. Rename, reorder or remove saved arrangements through the same preview. One Undo restores the prior playlist and active choice.
+
+```sh
+liris audio list-arrangements session.json --if-revision 1
+edit='{"action":"clone","source":"main","id":"lift","name":"Lift"}'
+liris audio preview-arrangement-edit session.json --spec "$edit" --if-revision 1
+liris audio edit-arrangements session.json --spec "$edit" --if-revision 1
+liris audio edit-arrangements session.json --spec '{"action":"select","id":"main"}' --if-revision 2
+```
+
+Each arrangement has its own placements, including trims, mutes and held-note splits. Patterns, tempo, instruments, mixer and recorded audio are shared. To change notes in just one arrangement, first use **Make pattern unique** on the placement. An empty active arrangement contributes no notes to playback or song MIDI. Explicitly exporting one pattern from the MIDI menu still works. The first arrangement edit preserves any first pattern that played implicitly by creating an equivalent placement in Main. You can keep up to eight arrangements and 512 placements in total. A pattern in use by any arrangement and the last arrangement cannot be deleted. This applies to Audio projects without a Video timeline or Episode.
 
 ### Split an authored pattern without interrupting held notes
 

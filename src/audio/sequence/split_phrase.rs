@@ -144,9 +144,9 @@ impl Sequence {
         Ok(())
     }
 
-    pub(super) fn validate_continuities(&self) -> Result<(), String> {
+    pub(super) fn validate_continuities(&self, placements: &[Placement]) -> Result<(), String> {
         let mut groups = BTreeMap::new();
-        for item in &self.placements {
+        for item in placements {
             let Some(meta) = &item.continuity else {
                 continue;
             };
@@ -260,10 +260,11 @@ impl Sequence {
 
     pub(super) fn visit_placement_spans(
         &self,
+        placements: &[Placement],
         mut visit: impl FnMut(&Pattern, PlayedSpan) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut pending: Option<(&Placement, &Pattern, PlayedSpan)> = None;
-        for item in &self.placements {
+        for item in placements {
             let pattern = &self.patterns[self.pattern_index(&item.pattern)?];
             let span = item.span(pattern)?;
             if let Some((previous, source, mut prior)) = pending {

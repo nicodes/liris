@@ -285,7 +285,7 @@ impl Document {
                 }
             })
             .collect::<HashSet<_>>();
-        if sequence.placements.is_empty()
+        if sequence.uses_implicit_pattern()
             && let Some(current) = sequence.patterns.first()
         {
             let placement_id = (1..)

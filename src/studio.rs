@@ -1309,6 +1309,11 @@ pub(super) fn help() -> Value {
         "apply":"POST the same make_pattern_unique change in a guarded edit batch",
         "cli_describe":"liris audio describe preview-make-pattern-unique"
     });
+    help["audio_pattern_arrangements"] = json!({
+        "list":"POST [PROJECT_PREFIX]/preview-edit with revision and inspect_arrangements",
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and an edit_arrangements change",
+        "apply":"POST [PROJECT_PREFIX]/apply with revision and one reviewed arrangement edit"
+    });
     help["docs_text_fragments"] = json!({
         "copy":"POST [PROJECT_PREFIX]/preview-edit with revision and a copy_text_fragment change",
         "file":"Save just version, text and runs from the copy response. The revision identifies the source snapshot.",
@@ -9464,6 +9469,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/docs-text-fragment.js" => (
             include_bytes!("../studio/docs-text-fragment.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/beat-arrangements.js" => (
+            include_bytes!("../studio/beat-arrangements.js"),
             "text/javascript; charset=utf-8",
         ),
         "/docs-format-painter.js" => (

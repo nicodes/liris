@@ -3537,6 +3537,19 @@ impl ProjectFile {
                 project.commit_document(candidate, revision);
             }
             ProjectEdit::Batch(EditBatch(changes)) => {
+                if (expected_revision.is_none() || changes.len() != 1)
+                    && changes.iter().any(|change| {
+                        matches!(
+                            change,
+                            Change::Sequence(crate::audio::SequenceEdit::EditArrangements { .. })
+                        )
+                    })
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Pattern arrangement edits require a saved revision and one standalone action".into(),
+                    ));
+                }
+
                 if changes
                     .iter()
                     .any(|change| matches!(change, Change::RefineMask { .. }))

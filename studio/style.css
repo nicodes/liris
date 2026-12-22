@@ -6603,3 +6603,8 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 .sheet-sparkline :is(.sheet-sparkline-line,.sheet-sparkline-axis) { fill: none; stroke: currentColor; vector-effect: non-scaling-stroke; }
 .sheet-sparkline-line { stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .sheet-sparkline-axis { opacity: .42; stroke-width: 1; }
+
+#beat-arrangements-dialog{width:min(36rem,calc(100vw - 1rem));max-height:calc(100dvh - 1rem);overflow:auto}
+#beat-arrangements-dialog fieldset,#beat-arrangements-dialog label{display:grid;gap:.35rem;min-width:0}
+#beat-arrangements-dialog :is(p,li,label){overflow-wrap:anywhere}
+#beat-arrangements-dialog :is(input,select){width:100%;min-width:0}

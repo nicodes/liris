@@ -1563,6 +1563,7 @@ enum Change {
     },
     #[serde(skip)]
     Sequence(audio::SequenceEdit),
+    InspectArrangements {},
     RemoveWorkbookMacros,
     AddSheet {
         id: String,
@@ -2247,7 +2248,8 @@ impl Change {
         if matches!(
             value.get("op").and_then(Value::as_str),
             Some(
-                "set_tempo"
+                "edit_arrangements"
+                    | "set_tempo"
                     | "set_tempo_map"
                     | "set_beat_synth"
                     | "set_beat_sample_controls"
@@ -2435,6 +2437,7 @@ impl Change {
             | Self::TransferMixAutomation(_)
             | Self::RemoveClip { .. }
             | Self::Sequence(_)
+            | Self::InspectArrangements {}
             | Self::RemoveWorkbookMacros
             | Self::AddSheet { .. }
             | Self::RenameSheet { .. }
@@ -2993,6 +2996,7 @@ impl Document {
         if let Some(layout) = &candidate.publication {
             layout.validate(&candidate)?;
         }
+        candidate.validate_arrangement_workspace()?;
         candidate.refresh_motion_guides()?;
         candidate.validate_timeline()?;
         candidate.validate_video_adjustments()?;
@@ -3808,6 +3812,9 @@ impl Document {
             Change::TransferMixAutomation(edit) => self.transfer_mix_automation(edit)?,
             Change::RemoveClip { id } => self.remove_clip(&id)?,
             Change::Sequence(edit) => self.edit_sequence(edit)?,
+            Change::InspectArrangements {} => {
+                return Err("Arrangement inspection is read-only".into());
+            }
             Change::RemoveWorkbookMacros => self.remove_workbook_macros()?,
             Change::AddSheet { id, name } => self.add_sheet(id, name)?,
             Change::RenameSheet { id, name } => self.rename_sheet(&id, name)?,
@@ -4357,6 +4364,7 @@ impl Document {
     }
 
     fn validate_document(&self, check_tracks: bool) -> Result<(), String> {
+        self.validate_arrangement_workspace()?;
         recordings::validate(&self.recordings)?;
         self.validate_episode()?;
         if !valid_dimension(self.width) || !valid_dimension(self.height) {

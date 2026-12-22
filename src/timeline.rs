@@ -849,6 +849,11 @@ impl Document {
     }
 
     pub(super) fn set_timeline(&mut self, timeline: Timeline) -> Result<(), String> {
+        if self.has_pattern_arrangements() {
+            return Err(
+                "A project with saved pattern arrangements cannot acquire a Video timeline".into(),
+            );
+        }
         timeline.validate()?;
         self.validate_markers_in(timeline.frames)?;
         if self

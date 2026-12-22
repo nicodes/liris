@@ -439,6 +439,11 @@ impl Document {
         &self,
         proposal: &EpisodeProposal,
     ) -> Result<EpisodeResolution, String> {
+        if self.has_pattern_arrangements() {
+            return Err(
+                "A project with saved pattern arrangements cannot acquire an Episode".into(),
+            );
+        }
         self.validate_episode_proposal(&proposal.brief, proposal.clips.iter())?;
         timing::resolve(
             &proposal.brief,

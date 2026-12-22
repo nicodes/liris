@@ -19,6 +19,7 @@ pub(crate) mod plugin_bounce;
 pub(crate) use offline_clap::linux::{
     VST3_WORKER_ARGUMENT, WORKER_ARGUMENT as CLAP_WORKER_ARGUMENT, worker as run_plugin_worker,
 };
+pub(crate) mod arrangements;
 pub(crate) mod heal;
 pub(crate) mod punch;
 pub(crate) mod range_audition;
@@ -76,6 +77,9 @@ pub(super) const VERBS: &[&str] = &[
     range_audition::VERB,
     stereo_review::VERB,
     transients::VERB,
+    arrangements::LIST,
+    arrangements::PREVIEW,
+    arrangements::APPLY,
     editor_report::VERB,
     "export-mix-strip",
     "inspect-mix-strip",
@@ -1022,7 +1026,7 @@ pub(super) fn sequence_help() -> Value {
         "unique_pattern":"Make one playlist placement independent while preserving timings, takes, and note IDs. Preview lists siblings that stay on the original.",
         "split_take":"split-placement cuts a recorded take into two editable patterns. A crossing note ends on the left and retriggers on the right.",
         "split_authored":"An authored split keeps both placements on the shared pattern, preserves the original outer trim, and continues held notes without a new attack or release at the split. Edits to placement geometry, source or track detach the changed fragment. Muting opens the seam until neighboring mute states match again. Deleting a fragment opens the exposed edge. Detached edges use normal trim, with no attack for a note that began before the fragment.",
-        "bounce":"Without placements, bounce auditions the first pattern. With placements, bounce mixes all unmuted placements plus sample clips, retaining the duration of muted placements.",
+        "bounce":"Bounce mixes the active arrangement and audio clips, retaining the duration of muted placements. Legacy projects without saved arrangements or placements still audition their first pattern.",
         "batch_example":[
             {"op":"set_tempo","bpm":108,"swing":0.25},
             {"op":"add_pattern","id":"intro","bars":2},

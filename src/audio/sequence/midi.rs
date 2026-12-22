@@ -184,7 +184,9 @@ impl Document {
             });
             Ok(())
         })?;
-        if voices.is_empty() {
+        let empty_arrangement =
+            pattern.is_none() && sequence.arrangements.is_some() && sequence.placements.is_empty();
+        if voices.is_empty() && !empty_arrangement {
             return Err("MIDI export has no audible pattern notes".into());
         }
         let format: u16 = u16::from(options.split == MidiSplit::Voice);

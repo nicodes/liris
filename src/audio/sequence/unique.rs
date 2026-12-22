@@ -20,6 +20,7 @@ struct Plan<'a> {
     placement: &'a Placement,
     source: &'a Pattern,
     siblings: Vec<&'a Placement>,
+    other_layouts: Vec<(&'a str, &'a str, &'a Placement)>,
     name: &'a str,
 }
 
@@ -34,7 +35,7 @@ impl Document {
             .and_then(|audio| audio.sequence.as_ref())
             .ok_or("The project has no Beats playlist")?;
         let plan = sequence.plan_unique(edit)?;
-        Ok(json!({
+        let mut report = json!({
             "op":"make_pattern_unique",
             "placement":plan.placement,
             "original_pattern":{"id":plan.source.id,"name":plan.source.name},
@@ -42,7 +43,13 @@ impl Document {
                 "ticks":plan.source.ticks(),"take_ticks":plan.source.take_ticks},
             "unchanged_placements":plan.siblings,
             "note_ids":plan.source.notes.iter().map(|note| &note.id).collect::<Vec<_>>()
-        }))
+        });
+        if !plan.other_layouts.is_empty() {
+            report["unchanged_other_arrangements"] =
+                json!(plan.other_layouts.iter().map(|(id,name,placement)|
+                json!({"id":id,"name":name,"placement":placement})).collect::<Vec<_>>());
+        }
+        Ok(report)
     }
 }
 
@@ -75,7 +82,10 @@ impl Sequence {
             .iter()
             .filter(|item| item.id != placement.id && item.pattern == placement.pattern)
             .collect();
-        if siblings.is_empty() {
+        let other_layouts = self
+            .inactive_pattern_placements(&source.id)
+            .collect::<Vec<_>>();
+        if siblings.is_empty() && other_layouts.is_empty() {
             return Err(format!(
                 "Placement {:?} already has an independent pattern",
                 placement.id
@@ -103,6 +113,7 @@ impl Sequence {
             placement,
             source,
             siblings,
+            other_layouts,
             name,
         })
     }

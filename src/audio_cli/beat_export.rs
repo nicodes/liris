@@ -39,7 +39,7 @@ impl Format {
             Self::Midi => json!({
                 "route":"GET [PROJECT_PREFIX]/export.mid?revision=N[&pattern=ID][&timing=played|written][&split=voice|single][&drums=gm|authored]",
                 "maximum_bytes":MIDI_MAX_BYTES,
-                "scope":"Exports the playlist, or the first pattern without placements. Select --pattern to export just that pattern. MIDI carries note events and stepped tempo. Audio clips, embedded samples, synth settings and one-shot tails require rendered audio or a native project.",
+                "scope":"Exports the active playlist. Legacy projects without saved arrangements or placements use the first pattern. An empty saved arrangement exports no notes. Select --pattern to export just that pattern. MIDI carries note events and stepped tempo. Audio clips, embedded samples, synth settings and one-shot tails require rendered audio or a native project.",
                 "defaults":{"timing":"played","split":"voice","drums":"gm"},
                 "timing":"Played includes swing. Written uses the authored note ticks.",
                 "split":"Voice writes a type 1 file. Single writes a type 0 file.",

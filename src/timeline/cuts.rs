@@ -245,6 +245,10 @@ impl Document {
             Change::ApplyMixStrip { track, preset } => {
                 return self.preview_mix_strip(track, preset.clone());
             }
+            Change::InspectArrangements {} => return self.read_pattern_arrangements(),
+            Change::Sequence(crate::audio::SequenceEdit::EditArrangements { edit }) => {
+                return self.preview_pattern_arrangements(edit.clone());
+            }
             Change::Sequence(crate::audio::SequenceEdit::SplitPlacement { id, new_id, at }) => {
                 return self.preview_split_placement(id, new_id, *at);
             }

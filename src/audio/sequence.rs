@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::{AUDIO_MAX_END, Audio, Document, WavePool};
 use crate::{present, valid_layer_id};
 
+mod arrangements;
+use arrangements::{ArrangementEdit, Arrangements};
 mod instrument;
 mod midi;
 pub use instrument::{BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, SamplePlayback};
@@ -206,6 +208,12 @@ pub(super) struct Sequence {
     swing: f64,
     patterns: Vec<Pattern>,
     placements: Vec<Placement>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    arrangements: Option<Arrangements>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tempo_points: Vec<TempoPoint>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -223,6 +231,7 @@ impl Default for Sequence {
             swing: 0.0,
             patterns: Vec::new(),
             placements: Vec::new(),
+            arrangements: None,
             tempo_points: Vec::new(),
             instruments: BTreeMap::new(),
             clock: OnceLock::new(),
@@ -234,6 +243,9 @@ impl Default for Sequence {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SequenceEdit {
+    EditArrangements {
+        edit: ArrangementEdit,
+    },
     SetTempo {
         #[serde(default, deserialize_with = "present")]
         bpm: Option<f64>,
@@ -415,6 +427,9 @@ impl Document {
     }
 
     pub(crate) fn edit_sequence(&mut self, edit: SequenceEdit) -> Result<(), String> {
+        if matches!(&edit, SequenceEdit::EditArrangements { .. }) {
+            self.require_arrangement_workspace()?;
+        }
         let rate = self
             .audio
             .as_ref()
@@ -464,6 +479,7 @@ impl Sequence {
 
     fn edit(&mut self, edit: SequenceEdit) -> Result<(), String> {
         match edit {
+            SequenceEdit::EditArrangements { edit } => self.edit_arrangements(edit)?,
             SequenceEdit::SetTempo { bpm, swing } => {
                 if bpm.is_none() && swing.is_none() {
                     return Err("set_tempo requires bpm or swing".into());
@@ -523,6 +539,11 @@ impl Sequence {
                     .any(|placement| placement.pattern == id)
                 {
                     return Err(format!("pattern {id:?} is in use by a placement"));
+                }
+                if let Some(arrangement) = self.inactive_pattern_use(&id) {
+                    return Err(format!(
+                        "pattern {id:?} is in use by arrangement {arrangement:?}"
+                    ));
                 }
                 self.patterns.remove(index);
             }
@@ -722,14 +743,23 @@ impl Sequence {
 
     fn visit_patterns(
         &self,
+        visit: impl FnMut(&Pattern, PlayedSpan) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.visit_layout(&self.placements, self.uses_implicit_pattern(), visit)
+    }
+
+    fn visit_layout(
+        &self,
+        placements: &[Placement],
+        implicit: bool,
         mut visit: impl FnMut(&Pattern, PlayedSpan) -> Result<(), String>,
     ) -> Result<(), String> {
-        if self.placements.is_empty() {
+        if implicit {
             if let Some(pattern) = self.patterns.first() {
                 visit(pattern, PlayedSpan::whole(pattern))?;
             }
         } else {
-            self.visit_placement_spans(&mut visit)?;
+            self.visit_placement_spans(placements, &mut visit)?;
         }
         Ok(())
     }
@@ -871,8 +901,23 @@ impl Sequence {
                 }
             }
         }
+        self.validate_arrangements(rate)?;
+        self.validate_layout(&self.placements, rate, self.uses_implicit_pattern())
+    }
+
+    fn validate_layout(
+        &self,
+        layout: &[Placement],
+        rate: u32,
+        implicit: bool,
+    ) -> Result<u32, String> {
+        if layout.len() > SEQUENCE_MAX_PLACEMENTS {
+            return Err(format!(
+                "Pattern arrangement exceeds {SEQUENCE_MAX_PLACEMENTS} placements"
+            ));
+        }
         let mut placements = HashSet::new();
-        for placement in &self.placements {
+        for placement in layout {
             if !valid_layer_id(&placement.id) || !placements.insert(&placement.id) {
                 return Err(format!(
                     "invalid or duplicate placement ID {:?}",
@@ -883,9 +928,9 @@ impl Sequence {
                 return Err(format!("pattern track must be below {TRACKS}"));
             }
         }
-        self.validate_continuities()?;
+        self.validate_continuities(layout)?;
         let mut end = 0;
-        self.visit_patterns(|_, span| {
+        self.visit_layout(layout, implicit, |_, span| {
             let last = self.sample(span.end(), rate);
             if last > AUDIO_MAX_END {
                 return Err(format!(
@@ -897,16 +942,21 @@ impl Sequence {
         })?;
         let mut events = 0;
         let mut work = 0;
-        self.visit_notes(|event| {
-            let (start, stop, _) = self.event_span(&event, end, rate);
-            events += 1;
-            work += u64::from(stop.saturating_sub(start));
-            if events > SEQUENCE_MAX_EXPANDED_EVENTS || work > SEQUENCE_MAX_EVENT_FRAMES {
-                return Err(
-                    "pattern sequence exceeds the expanded note or sample work limit".into(),
-                );
+        self.visit_layout(layout, implicit, |pattern, span| {
+            if span.muted {
+                return Ok(());
             }
-            Ok(())
+            self.pattern_notes(pattern, span, true, &mut |event| {
+                let (start, stop, _) = self.event_span(&event, end, rate);
+                events += 1;
+                work += u64::from(stop.saturating_sub(start));
+                if events > SEQUENCE_MAX_EXPANDED_EVENTS || work > SEQUENCE_MAX_EVENT_FRAMES {
+                    return Err(
+                        "pattern sequence exceeds the expanded note or sample work limit".into(),
+                    );
+                }
+                Ok(())
+            })
         })?;
         Ok(end)
     }
