@@ -68,10 +68,11 @@ impl Frame {
                 .all(|size| (0.25..=2400.0).contains(&size))
             || layout.page_index(&self.page).is_err()
             || self.image_crop.is_some_and(|crop| !crop.valid())
-            || self.native_image_geometry.is_some_and(|geometry| {
-                self.image_crop.is_some() || self.image_quarter_turns.is_some()
+            || self.native_image_geometry.as_ref().is_some_and(|geometry| {
+                self.image_crop.is_some()
+                    || self.image_quarter_turns.is_some()
                     || self.rotation_degrees.is_some()
-                    || matches!(geometry, NativeImageGeometry::Verified { viewport } if !viewport.valid())
+                    || !geometry.valid()
             })
             || self
                 .image_quarter_turns
@@ -104,6 +105,7 @@ impl Frame {
     fn fit(&self) -> &'static str {
         match self.native_image_geometry {
             Some(NativeImageGeometry::Verified { .. }) => "verified-native-crop",
+            Some(NativeImageGeometry::VerifiedClipping { .. }) => "verified-native-clipping",
             Some(NativeImageGeometry::UnsupportedClipping) => "unsupported-native-clipping",
             None if self.image_crop.is_some() => "verified-idml-crop",
             None => "centered-cover",
@@ -111,11 +113,11 @@ impl Frame {
     }
 
     fn saved_fit_provenance(&self) -> Option<&'static str> {
-        matches!(
-            self.native_image_geometry,
-            Some(NativeImageGeometry::Verified { .. })
-        )
-        .then_some("saved-native-viewport")
+        match self.native_image_geometry {
+            Some(NativeImageGeometry::Verified { .. }) => Some("saved-native-viewport"),
+            Some(NativeImageGeometry::VerifiedClipping { .. }) => Some("saved-native-clipping"),
+            _ => None,
+        }
     }
 
     fn check_supported_image(&self) -> Result<(), String> {
@@ -130,8 +132,12 @@ impl Frame {
 
     fn fit_image(&self, image: &Image, pixels: &mut u64) -> Result<Image, String> {
         self.check_supported_image()?;
-        if let Some(NativeImageGeometry::Verified { viewport }) = self.native_image_geometry {
-            fit_native_publication_artwork(image, viewport, pixels)
+        if let Some((geometry, viewport)) = self
+            .native_image_geometry
+            .as_ref()
+            .and_then(|geometry| geometry.viewport().map(|viewport| (geometry, viewport)))
+        {
+            fit_native_publication_artwork(image, viewport, geometry.clip(), pixels)
         } else {
             fit_publication_artwork(
                 image,
@@ -148,10 +154,11 @@ impl Frame {
         bytes: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
         let (width, height) = (info.width, info.height);
-        let viewport = match self.native_image_geometry {
-            Some(NativeImageGeometry::Verified { viewport }) => viewport,
-            _ if info.media_type == "image/jpeg" => return Ok(bytes),
-            _ => return Err("Cached TIFF placement requires a verified native crop. Recover the original stories again, or provide a reviewed PNG or JPEG".into()),
+        let geometry = self.native_image_geometry.as_ref();
+        let viewport = match geometry.and_then(NativeImageGeometry::viewport) {
+            Some(viewport) => viewport,
+            None if info.media_type == "image/jpeg" => return Ok(bytes),
+            None => return Err("Cached TIFF placement requires a verified native crop. Recover the original stories again, or provide a reviewed PNG or JPEG".into()),
         };
         let png = if info.media_type == "image/tiff" {
             if viewport.source != [info.source_width, info.source_height] {
@@ -160,6 +167,8 @@ impl Frame {
                 );
             }
             crate::raster::normalize_cached_tiff_placement(&bytes, width, height, viewport)?
+        } else if geometry.and_then(NativeImageGeometry::clip).is_some() {
+            crate::raster::normalize_cached_clipped_jpeg(&bytes, width, height, viewport)?
         } else {
             if !viewport.matches_aspect(width, height) {
                 return Err(
@@ -253,7 +262,7 @@ impl ArtworkSlot {
                                 rotation_degrees,
                                 image_quarter_turns,
                                 image_crop,
-                                native_image_geometry: asset.native_image_geometry,
+                                native_image_geometry: asset.native_image_geometry.clone(),
                             })
                         },
                     )

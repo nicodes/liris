@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use super::resample::bilinear_sample;
 
+mod native_clip;
+pub(crate) use native_clip::{NativeImageClip, NativeImagePathPoint};
+
 const MAX_SOURCE_PIXELS: u64 = 4_000_000;
 
 /// Verified IDML image viewport after applying the image's supported orientation.
@@ -40,11 +43,40 @@ pub(crate) struct NativeImageViewport {
     pub(crate) rect: [f64; 4],
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum NativeImageGeometry {
-    Verified { viewport: NativeImageViewport },
+    Verified {
+        viewport: NativeImageViewport,
+    },
+    VerifiedClipping {
+        viewport: NativeImageViewport,
+        clip: NativeImageClip,
+    },
     UnsupportedClipping,
+}
+
+impl NativeImageGeometry {
+    pub(crate) fn viewport(&self) -> Option<NativeImageViewport> {
+        match self {
+            Self::Verified { viewport } | Self::VerifiedClipping { viewport, .. } => {
+                Some(*viewport)
+            }
+            Self::UnsupportedClipping => None,
+        }
+    }
+
+    pub(crate) fn clip(&self) -> Option<&NativeImageClip> {
+        match self {
+            Self::VerifiedClipping { clip, .. } => Some(clip),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.viewport().is_none_or(NativeImageViewport::valid)
+            && self.clip().is_none_or(NativeImageClip::valid)
+    }
 }
 
 impl NativeImageViewport {
@@ -73,22 +105,45 @@ pub(crate) fn normalize_cached_tiff_placement(
     height: u32,
     viewport: NativeImageViewport,
 ) -> Result<Vec<u8>, String> {
-    let target_height = if viewport.matches_aspect(width, height) {
-        height
-    } else {
-        let expected =
-            f64::from(width) * f64::from(viewport.source[1]) / f64::from(viewport.source[0]);
-        let difference = (expected - f64::from(height)).abs();
-        let rounded = expected.round() as u32;
-        if difference > 1.0
-            || difference > expected * 0.005
-            || !viewport.matches_aspect(width, rounded)
-        {
-            return Err("Cached TIFF does not match the verified native image aspect ratio".into());
-        }
-        rounded
-    };
+    let target_height = proxy_height(width, height, viewport)
+        .ok_or("Cached TIFF does not match the verified native image aspect ratio")?;
     let rgba = super::depth::decode_cached_tiff_rgba(bytes, width, height)?;
+    encode_cache_rows(rgba, width, height, target_height)
+}
+
+pub(crate) fn normalize_cached_clipped_jpeg(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    viewport: NativeImageViewport,
+) -> Result<Vec<u8>, String> {
+    let target_height = proxy_height(width, height, viewport)
+        .ok_or("Cached JPEG does not match the verified native image aspect ratio")?;
+    let png = super::normalize_cached_jpeg_placement(bytes, (width, height))?;
+    if height == target_height {
+        return Ok(png);
+    }
+    let (_, _, rgba) = decode_rgba(&png, true)?;
+    encode_cache_rows(rgba, width, height, target_height)
+}
+
+fn proxy_height(width: u32, height: u32, viewport: NativeImageViewport) -> Option<u32> {
+    if viewport.matches_aspect(width, height) {
+        return Some(height);
+    }
+    let expected = f64::from(width) * f64::from(viewport.source[1]) / f64::from(viewport.source[0]);
+    let difference = (expected - f64::from(height)).abs();
+    let rounded = expected.round() as u32;
+    (difference <= 1.0 && difference <= expected * 0.005 && viewport.matches_aspect(width, rounded))
+        .then_some(rounded)
+}
+
+fn encode_cache_rows(
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    target_height: u32,
+) -> Result<Vec<u8>, String> {
     let rgba = if target_height == height {
         rgba
     } else {
@@ -117,6 +172,7 @@ pub(crate) fn normalize_cached_tiff_placement(
 pub(crate) fn fit_native_publication_artwork(
     image: &Image,
     viewport: NativeImageViewport,
+    clip: Option<&NativeImageClip>,
     pixels: &mut u64,
 ) -> Result<Image, String> {
     if !viewport.valid() {
@@ -127,7 +183,7 @@ pub(crate) fn fit_native_publication_artwork(
     if !viewport.matches_aspect(image.width, image.height) {
         return Err("Replacement does not match the verified native image aspect ratio".into());
     }
-    if viewport.rect == [0.0, 0.0, 1.0, 1.0] {
+    if clip.is_none() && viewport.rect == [0.0, 0.0, 1.0, 1.0] {
         return Ok(image.clone());
     }
     let [left, top, right, bottom] = viewport.rect;
@@ -144,6 +200,9 @@ pub(crate) fn fit_native_publication_artwork(
         return Err("Native artwork crop with padding exceeds the pixel limit".into());
     }
     *pixels += count;
+    let mask = clip
+        .map(|clip| clip.coverage(viewport, columns, rows))
+        .transpose()?;
     let (_, _, source) = decode_rgba(&image.png, true)?;
     let last_x = image.width as i32 - 1;
     let last_y = image.height as i32 - 1;
@@ -160,11 +219,18 @@ pub(crate) fn fit_native_publication_artwork(
         let y = top * height + (f64::from(row) + 0.5) * region_height / f64::from(rows);
         for column in 0..columns {
             let x = left * width + (f64::from(column) + 0.5) * region_width / f64::from(columns);
-            let pixel = if (0.0..width).contains(&x) && (0.0..height).contains(&y) {
+            let mut pixel = if (0.0..width).contains(&x) && (0.0..height).contains(&y) {
                 bilinear_sample(x - 0.5, y - 0.5, &sample)
             } else {
                 [0; 4]
             };
+            if let Some(mask) = &mask {
+                let coverage = mask.data()[(row * columns + column) as usize];
+                pixel[3] = ((u16::from(pixel[3]) * u16::from(coverage) + 127) / 255) as u8;
+                if pixel[3] == 0 {
+                    pixel = [0; 4];
+                }
+            }
             output.extend_from_slice(&pixel);
         }
     }
@@ -412,7 +478,7 @@ mod native_crop_tests {
             source: [8, 8],
             rect: [-0.5, 0.0, 1.0, 1.5],
         };
-        let fitted = fit_native_publication_artwork(&image, viewport, &mut 0).unwrap();
+        let fitted = fit_native_publication_artwork(&image, viewport, None, &mut 0).unwrap();
         let (width, height, pixels) = decode_rgba(&fitted.png, true).unwrap();
         assert_eq!((width, height), (3, 3));
         assert_eq!(&pixels[..12], &[0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 255]);
@@ -424,6 +490,7 @@ mod native_crop_tests {
                     source: [4, 8],
                     ..viewport
                 },
+                None,
                 &mut 0
             )
             .unwrap_err()
@@ -431,9 +498,53 @@ mod native_crop_tests {
         );
         let mut exhausted = super::super::MAX_RASTER_EDIT_PIXELS;
         assert!(
-            fit_native_publication_artwork(&image, viewport, &mut exhausted,)
+            fit_native_publication_artwork(&image, viewport, None, &mut exhausted)
                 .unwrap_err()
                 .contains("pixel limit")
+        );
+    }
+
+    #[test]
+    fn native_crop_antialiases_curves_and_preserves_even_odd_holes_and_source_alpha() {
+        let node = |anchor| NativeImagePathPoint {
+            anchor,
+            handles: None,
+        };
+        let clipped = NativeImageClip {
+            contours: vec![
+                vec![
+                    NativeImagePathPoint {
+                        anchor: [0.5, 0.0625],
+                        handles: Some([[0.25, 0.0625], [0.75, 0.0625]]),
+                    },
+                    node([0.9375, 0.5]),
+                    node([0.5, 0.9375]),
+                    node([0.0625, 0.5]),
+                ],
+                vec![
+                    node([0.375, 0.375]),
+                    node([0.625, 0.375]),
+                    node([0.625, 0.625]),
+                    node([0.375, 0.625]),
+                ],
+            ],
+        };
+        let image = encode_image(64, 64, [219, 93, 27, 180].repeat(64 * 64)).unwrap();
+        let viewport = NativeImageViewport {
+            source: [64, 64],
+            rect: [0., 0., 1., 1.],
+        };
+        let fitted =
+            fit_native_publication_artwork(&image, viewport, Some(&clipped), &mut 0).unwrap();
+        let (width, height, rgba) = decode_rgba(&fitted.png, true).unwrap();
+        assert_eq!((width, height), (64, 64));
+        let sample = |x: usize, y: usize| &rgba[(y * 64 + x) * 4..][..4];
+        assert_eq!(sample(5, 5), [0; 4]);
+        assert_eq!(sample(32, 32), [0; 4]);
+        assert_eq!(sample(32, 15), [219, 93, 27, 180]);
+        assert!(
+            rgba.chunks_exact(4)
+                .any(|pixel| (1..180).contains(&pixel[3]))
         );
     }
 }

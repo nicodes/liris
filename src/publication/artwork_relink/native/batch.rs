@@ -132,7 +132,11 @@ impl ProjectFile {
             let rasters = verify_cached_artworks(
                 source,
                 verified.iter().map(|(_, index, frame, binding)| {
-                    (*index, &binding.record, frame.native_image_geometry)
+                    (
+                        *index,
+                        &binding.record,
+                        frame.native_image_geometry.as_ref(),
+                    )
                 }),
                 &mut cancelled,
             );

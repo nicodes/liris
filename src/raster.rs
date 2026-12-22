@@ -93,8 +93,9 @@ mod publication;
 mod resample;
 pub use publication::ImportedImageCrop;
 pub(crate) use publication::{
-    NativeImageGeometry, NativeImageViewport, fit_native_publication_artwork,
-    fit_publication_artwork, normalize_cached_tiff_placement, normalize_publication_artwork,
+    NativeImageClip, NativeImageGeometry, NativeImagePathPoint, NativeImageViewport,
+    fit_native_publication_artwork, fit_publication_artwork, normalize_cached_clipped_jpeg,
+    normalize_cached_tiff_placement, normalize_publication_artwork,
 };
 mod sequence;
 pub(crate) use adjust::Adjustment;

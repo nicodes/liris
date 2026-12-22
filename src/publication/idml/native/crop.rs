@@ -1,7 +1,9 @@
 //! Typed, frame-local viewport of a native placed raster.
 
 use super::{BAD, NativeResult, Profile, rectangle};
-use crate::raster::{NativeImageGeometry, NativeImageViewport};
+use crate::raster::{
+    NativeImageClip, NativeImageGeometry, NativeImagePathPoint, NativeImageViewport,
+};
 
 const IMAGE_TRANSFORM: u32 = 0x151;
 const IMAGE_BOUNDS: u32 = 0x1633;
@@ -14,17 +16,26 @@ pub(super) fn inspect(
     graphic: &[u8],
     frame: &[u8],
 ) -> Option<NativeImageGeometry> {
-    let path = component(profile, graphic, IMAGE_PATH);
-    // An unresolved clipping component must not be interpreted as an empty path.
-    if !matches!(path, Ok(None | Some([0, 0, 0, 0]))) {
-        return Some(NativeImageGeometry::UnsupportedClipping);
+    match component(profile, graphic, IMAGE_PATH) {
+        Ok(None | Some([0, 0, 0, 0])) => geometry(profile, graphic, frame)
+            .ok()
+            .map(|(viewport, _)| NativeImageGeometry::Verified { viewport }),
+        Ok(Some(path)) if profile == Profile::Legacy => {
+            let clipping = geometry(profile, graphic, frame).and_then(|(viewport, bounds)| {
+                decode_clip(profile, path, bounds)
+                    .map(|clip| NativeImageGeometry::VerifiedClipping { viewport, clip })
+            });
+            Some(clipping.unwrap_or(NativeImageGeometry::UnsupportedClipping))
+        }
+        _ => Some(NativeImageGeometry::UnsupportedClipping),
     }
-    geometry(profile, graphic, frame)
-        .ok()
-        .map(|viewport| NativeImageGeometry::Verified { viewport })
 }
 
-fn geometry(profile: Profile, graphic: &[u8], frame: &[u8]) -> NativeResult<NativeImageViewport> {
+fn geometry(
+    profile: Profile,
+    graphic: &[u8],
+    frame: &[u8],
+) -> NativeResult<(NativeImageViewport, [f64; 4])> {
     let matrix = component(profile, graphic, IMAGE_TRANSFORM)?.ok_or(BAD)?;
     let bounds = component(profile, graphic, IMAGE_BOUNDS)?.ok_or(BAD)?;
     let dimensions = component(profile, graphic, IMAGE_DIMENSIONS)?.ok_or(BAD)?;
@@ -82,7 +93,73 @@ fn geometry(profile: Profile, graphic: &[u8], frame: &[u8]) -> NativeResult<Nati
         ]
         .map(fraction),
     };
-    viewport.valid().then_some(viewport).ok_or(BAD)
+    viewport
+        .valid()
+        .then_some((viewport, [left, top, right, bottom]))
+        .ok_or(BAD)
+}
+
+fn decode_clip(
+    profile: Profile,
+    bytes: &[u8],
+    [left, top, right, bottom]: [f64; 4],
+) -> NativeResult<NativeImageClip> {
+    let count = profile.u32(bytes, 0)? as usize;
+    if !(1..=NativeImageClip::MAX_CONTOURS).contains(&count) {
+        return Err(BAD);
+    }
+    let mut offset = 4;
+    let mut remaining = NativeImageClip::MAX_POINTS;
+    let mut contours = Vec::with_capacity(count);
+    let point = |offset| -> NativeResult<[f64; 2]> {
+        Ok([
+            (profile.float(bytes, offset)? - left) / (right - left),
+            (profile.float(bytes, offset + 8)? - top) / (bottom - top),
+        ])
+    };
+    for _ in 0..count {
+        let points = profile.u32(bytes, offset)? as usize;
+        offset += 4;
+        if !(3..=remaining).contains(&points) {
+            return Err(BAD);
+        }
+        remaining -= points;
+        let mut contour = Vec::with_capacity(points);
+        for _ in 0..points {
+            let kind = profile.u32(bytes, offset)?;
+            offset += 4;
+            let node = match kind {
+                // The coordinates are incoming handle, anchor, outgoing handle.
+                1 => {
+                    let node = NativeImagePathPoint {
+                        anchor: point(offset + 16)?,
+                        handles: Some([point(offset)?, point(offset + 32)?]),
+                    };
+                    offset += 48;
+                    node
+                }
+                2 => {
+                    let node = NativeImagePathPoint {
+                        anchor: point(offset)?,
+                        handles: None,
+                    };
+                    offset += 16;
+                    node
+                }
+                _ => return Err(BAD),
+            };
+            contour.push(node);
+        }
+        if bytes.get(offset..offset + 2) != Some(&[0, 0]) {
+            return Err(BAD);
+        }
+        offset += 2;
+        contours.push(contour);
+    }
+    let clip = NativeImageClip { contours };
+    (offset == bytes.len() && clip.valid())
+        .then_some(clip)
+        .ok_or(BAD)
 }
 
 fn component(profile: Profile, mut object: &[u8], key: u32) -> NativeResult<Option<&[u8]>> {
@@ -220,5 +297,62 @@ mod tests {
         let mut duplicate = graphic(profile, [0.5, 0.0, 0.0, 0.5, 16.0, 30.0]);
         tag(&mut duplicate, profile, IMAGE_BOUNDS, &[0; 32]);
         assert!(inspect(profile, &duplicate, &frame).is_none());
+    }
+
+    #[test]
+    fn native_crop_recovers_closed_legacy_curves_and_refuses_unknown_records() {
+        let profile = Profile::Legacy;
+        let mut path = Vec::new();
+        put_u32(&mut path, profile, 2);
+        put_u32(&mut path, profile, 4);
+        put_u32(&mut path, profile, 1);
+        for n in [0.0, 40.0, 0.0, 0.0, 80.0, 0.0] {
+            put_f64(&mut path, profile, n);
+        }
+        for (x, y) in [(160., 0.), (160., 80.), (0., 80.)] {
+            put_u32(&mut path, profile, 2);
+            put_f64(&mut path, profile, x);
+            put_f64(&mut path, profile, y);
+        }
+        path.extend([0; 2]);
+        put_u32(&mut path, profile, 4);
+        for (x, y) in [(40., 20.), (120., 20.), (120., 60.), (40., 60.)] {
+            put_u32(&mut path, profile, 2);
+            put_f64(&mut path, profile, x);
+            put_f64(&mut path, profile, y);
+        }
+        path.extend([0; 2]);
+        let inspect_path = |path: &[u8]| {
+            let mut image = graphic(profile, [0.45, 0., 0., 0.75, 24., 30.]);
+            tag(&mut image, profile, IMAGE_PATH, path);
+            inspect(profile, &image, &frame(profile))
+        };
+        let Some(NativeImageGeometry::VerifiedClipping { viewport, clip }) = inspect_path(&path)
+        else {
+            panic!("Expected the verified contours");
+        };
+        assert_eq!(viewport.rect, [0., 0., 1., 1.]);
+        assert_eq!(clip.contours.len(), 2);
+        assert_eq!(clip.contours[0][0].anchor, [0., 0.]);
+        assert_eq!(clip.contours[0][0].handles, Some([[0., 0.5], [0.5, 0.]]));
+        assert_eq!(clip.contours[1][2].anchor, [0.75, 0.75]);
+        assert_eq!(clip.contours[1][2].handles, None);
+        let mut unknown_kind = path.clone();
+        unknown_kind[11] = 3;
+        let mut unknown_flags = path.clone();
+        *unknown_flags.last_mut().unwrap() = 1;
+        let mut excessive_count = path.clone();
+        excessive_count[7] = 100;
+        for invalid in [
+            &path[..path.len() - 1],
+            &unknown_kind,
+            &unknown_flags,
+            &excessive_count,
+        ] {
+            assert_eq!(
+                inspect_path(invalid),
+                Some(NativeImageGeometry::UnsupportedClipping)
+            );
+        }
     }
 }

@@ -8472,8 +8472,9 @@ function syncPublicationRelink() {
   field('slot').disabled=busy
   const cached=state.kind==='cached'
   const supported=chosen?.status!=='unsupported'
+  const verified=['verified-native-crop','verified-native-clipping'].includes(chosen?.fit)
   const eligible=chosen?.status==='missing'&&(chosen.cached_artwork_format==='image/jpeg'||
-    (chosen.cached_artwork_format==='image/tiff'&&chosen.fit==='verified-native-crop'))
+    (chosen.cached_artwork_format==='image/tiff'&&verified))
   field('kind-label').hidden=!eligible
   field('kind').disabled=busy
   field('kind').value=state.kind
@@ -8499,7 +8500,9 @@ function syncPublicationRelink() {
     ? 'Only the file you choose is read.'
     : chosen.fit==='unsupported-native-clipping'
       ? 'The source image uses an unsupported clipping path. This artwork stays unresolved.'
-      : chosen.fit==='verified-native-crop'
+      : chosen.fit==='verified-native-clipping'
+        ? 'Verified native clipping path. The restored picture preserves curves and transparent holes at the recorded scale and offset.'
+        : chosen.fit==='verified-native-crop'
         ? 'Verified native crop from saved project geometry. This uses the recorded scale and offset, with transparent space beyond the source image.'
         : placement.image_crop && !cached
           ? 'Verified IDML crop. Choose the same image aspect ratio to preserve its original position and scale in the frame.'
@@ -8550,7 +8553,8 @@ async function previewPublicationRelink() {
       state.preview={revision,id,bytes,plan:report.plan,url:'data:image/png;base64,'+report.proof_png}
       const dimensions=(width,height)=>width+' × '+height
       const format=info.media_type==='image/tiff'?'TIFF':'JPEG'
-      state.message=(info.reduced_proxy?'Reduced cached ':'Cached ')+format+' · '+dimensions(info.width,info.height)+' pixels (source '+dimensions(info.source_width,info.source_height)+'). '+(report.fit==='verified-native-crop'?'Verified crop preserves any transparent padding.':'Centered cover may crop pixels.')+(format==='TIFF'?' TIFF is placed as PNG. A reduced proxy may be rounded by one row.':'')+' Review this page before placing.'
+      const fit=report.fit==='verified-native-clipping'?'Verified clipping preserves curves and holes.':report.fit==='verified-native-crop'?'Verified crop preserves any transparent padding.':'Centered cover may crop pixels.'
+      state.message=(info.reduced_proxy?'Reduced cached ':'Cached ')+format+' · '+dimensions(info.width,info.height)+' pixels (source '+dimensions(info.source_width,info.source_height)+'). '+fit+(format==='TIFF'?' TIFF is placed as PNG. A reduced proxy may be rounded by one row.':'')+' Review this page before placing.'
     } else {
       if (!png.type.startsWith('image/png')) throw Error('Studio did not return an artwork preview.')
       state.preview={revision,id,bytes,url:URL.createObjectURL(png)}

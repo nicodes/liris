@@ -88,7 +88,7 @@ pub(in crate::publication) fn verify_cached_artwork(
     bytes: &[u8],
     slot_index: usize,
     expected: &crate::publication::idml::NativeAssetPlacement,
-    viewport: Option<NativeImageGeometry>,
+    viewport: Option<&NativeImageGeometry>,
 ) -> Result<NativeCachedRaster, String> {
     extract(
         bytes,
@@ -104,7 +104,7 @@ pub(in crate::publication) fn verify_cached_artworks<'a>(
         Item = (
             usize,
             &'a crate::publication::idml::NativeAssetPlacement,
-            Option<NativeImageGeometry>,
+            Option<&'a NativeImageGeometry>,
         ),
     >,
     mut cancelled: impl FnMut() -> bool,
@@ -138,7 +138,7 @@ fn verified_binding(
     links: &[crate::publication::idml::IdmlLinkedAsset],
     slot: usize,
     expected: &crate::publication::idml::NativeAssetPlacement,
-    viewport: Option<NativeImageGeometry>,
+    viewport: Option<&NativeImageGeometry>,
 ) -> NativeResult<NativeCachedRaster> {
     if links
         .get(slot)
@@ -157,18 +157,22 @@ fn verified_binding(
     {
         return Err("The native graphic record does not match this verified artwork slot");
     }
-    verify_native_image_geometry(viewport, assets::native_image_geometry(index, expected))?;
+    verify_native_image_geometry(
+        viewport,
+        assets::native_image_geometry(index, expected).as_ref(),
+    )?;
     read(index, expected.graphic_uid, true)
 }
 
 fn verify_native_image_geometry(
-    saved: Option<NativeImageGeometry>,
-    source: Option<NativeImageGeometry>,
+    saved: Option<&NativeImageGeometry>,
+    source: Option<&NativeImageGeometry>,
 ) -> NativeResult<()> {
-    if source == Some(NativeImageGeometry::UnsupportedClipping) {
+    if matches!(source, Some(NativeImageGeometry::UnsupportedClipping)) {
         return Err(SOURCE_CLIPPING_REFUSAL);
     }
-    if saved.is_some() && saved != source {
+    if (saved.is_some() || source.and_then(NativeImageGeometry::clip).is_some()) && saved != source
+    {
         return Err(
             "The saved native crop does not match the original graphic. Recover the original stories again.",
         );
@@ -184,7 +188,7 @@ fn extract(
     binding: Option<(
         usize,
         &crate::publication::idml::NativeAssetPlacement,
-        Option<NativeImageGeometry>,
+        Option<&NativeImageGeometry>,
     )>,
 ) -> NativeResult<NativeCachedRaster> {
     let (index, links) = verified_links(bytes)?;
@@ -303,9 +307,11 @@ mod geometry_binding_tests {
 
     #[test]
     fn source_geometry_checks_saved_crop_and_detects_omitted_clipping() {
-        let verified = crop([0.125, -0.25, 0.875, 1.25]);
-        let substituted = crop([0.25, 0.0, 0.75, 1.0]);
-        let clipping = Some(NativeImageGeometry::UnsupportedClipping);
+        let verified_value = crop([0.125, -0.25, 0.875, 1.25]);
+        let verified = verified_value.as_ref();
+        let substituted_value = crop([0.25, 0.0, 0.75, 1.0]);
+        let substituted = substituted_value.as_ref();
+        let clipping = Some(&NativeImageGeometry::UnsupportedClipping);
         assert!(verify_native_image_geometry(verified, verified).is_ok());
         assert!(verify_native_image_geometry(substituted, verified).is_err());
         assert!(verify_native_image_geometry(verified, None).is_err());

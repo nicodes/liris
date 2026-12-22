@@ -84,7 +84,8 @@ const PublicationNativeBatch = (() => {
     for (const node of field('slots').querySelectorAll('small')) {
       const info = result.placements[node.dataset.statusSlot]
       const cache = info?.cached_rendition
-      const format = cache ? `Verified ${cache.width} × ${cache.height} ${cache.media_type==='image/tiff'?'TIFF':'JPEG'}${cache.reduced_proxy?' · Reduced':''} · ${info.placement.page} · ${info.fit==='verified-native-crop'?'Verified native crop':'Centered cover'}` : info?.detail
+      const fit = info?.fit==='verified-native-clipping' ? 'Verified native clipping' : info?.fit==='verified-native-crop' ? 'Verified native crop' : 'Centered cover'
+      const format = cache ? `Verified ${cache.width} × ${cache.height} ${cache.media_type==='image/tiff'?'TIFF':'JPEG'}${cache.reduced_proxy?' · Reduced':''} · ${info.placement.page} · ${fit}` : info?.detail
       node.textContent = format || ''
     }
     const diagnosed = Object.values(result.placements).filter(item=>item.status !== 'skipped' && item.status !== 'ready')

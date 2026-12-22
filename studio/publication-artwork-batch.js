@@ -115,6 +115,7 @@ const PublicationArtworkBatch = (() => {
         if (place.image_quarter_turns) expected.push(`Image rotation ${90 * place.image_quarter_turns}°`)
         expected.push({ 'verified-idml-crop':'Verified IDML crop',
           'verified-native-crop':'Saved native crop with transparent padding',
+          'verified-native-clipping':'Saved native clipping path with transparent holes',
           'unsupported-native-clipping':'Unsupported image clipping'
         }[use.fit] ?? 'Centered cover')
         geometry.textContent = expected.join(' · ')

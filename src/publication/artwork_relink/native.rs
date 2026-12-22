@@ -117,9 +117,13 @@ impl ProjectFile {
                 "Choose the exact original native source used to recover these stories",
             ));
         }
-        let raster =
-            verify_cached_artwork(source, index, &binding.record, frame.native_image_geometry)
-                .map_err(InvalidEdit)?;
+        let raster = verify_cached_artwork(
+            source,
+            index,
+            &binding.record,
+            frame.native_image_geometry.as_ref(),
+        )
+        .map_err(InvalidEdit)?;
         let info = raster.info().clone();
         if !placement_media(info.media_type) || info.media_type != binding.media_type {
             return Err(invalid(
@@ -151,10 +155,10 @@ impl ProjectFile {
             "revision":revision, "slot":id, "plan":token, "placement":frame, "cached_rendition":info,
             "fit":frame.fit(),
             "fit_provenance":verified_fit_provenance(frame),
-            "warning":if frame.fit() == "verified-native-crop" {
-                "Cached artwork may be reduced. Verified native scale and offset are preserved, including transparent padding. TIFF is normalized to PNG and proxy rounding may adjust one row. Source metadata and native effects are omitted."
-            } else {
-                "Cached artwork may be reduced. Centered cover may crop pixels when no verified native viewport is carried by this project."
+            "warning":match frame.fit() {
+                "verified-native-clipping" => "Cached artwork may be reduced. The verified clipping path, holes, scale and offset are applied to the raster. Proxy rounding may adjust one row.",
+                "verified-native-crop" => "Cached artwork may be reduced. Verified native scale and offset are preserved, including transparent padding. TIFF is normalized to PNG and proxy rounding may adjust one row. Source metadata and native effects are omitted.",
+                _ => "Cached artwork may be reduced. Centered cover may crop pixels when no verified native viewport is carried by this project.",
             }
         });
         if let Some(plan) = plan {
@@ -196,10 +200,10 @@ impl ProjectFile {
 }
 
 fn verified_fit_provenance(frame: &Frame) -> &'static str {
-    if frame.native_image_geometry.is_some() {
-        "source-reverified-native-viewport"
-    } else {
-        "centered-cover"
+    match frame.fit() {
+        "verified-native-clipping" => "source-reverified-native-clipping",
+        "verified-native-crop" => "source-reverified-native-viewport",
+        _ => "centered-cover",
     }
 }
 

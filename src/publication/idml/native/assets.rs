@@ -36,11 +36,24 @@ pub(super) fn inspect(
     if !assets.is_empty() {
         model.warnings.insert("Verified page graphic links retain their source frame bounds for explicit PNG or JPEG resolution. Graphic pixels are omitted until you provide a replacement. Asset locations are never opened.".into());
     }
-    if assets
-        .iter()
-        .any(|asset| asset.native_image_geometry.is_some())
-    {
-        model.warnings.insert("Simple native raster viewports retain verified scale and offset for explicit replacement or supported JPEG and TIFF caches. Native image clipping paths are unsupported.".into());
+    if assets.iter().any(|asset| {
+        asset
+            .native_image_geometry
+            .as_ref()
+            .and_then(crate::raster::NativeImageGeometry::viewport)
+            .is_some()
+    }) {
+        model.warnings.insert("Verified native raster viewports retain scale and offset for explicit replacement or supported JPEG and TIFF caches. Supported legacy clipping contours preserve transparent holes and curves in restored pixels.".into());
+    }
+    if assets.iter().any(|asset| {
+        matches!(
+            asset.native_image_geometry,
+            Some(crate::raster::NativeImageGeometry::UnsupportedClipping)
+        )
+    }) {
+        model.warnings.insert(
+            "Native clipping paths outside the verified recovery profile stay unresolved.".into(),
+        );
     }
     if omitted != 0 {
         model.warnings.insert(format!(
