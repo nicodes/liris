@@ -1820,7 +1820,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "repair" => (
             vec![argument("id", "raster-layer-id", true)],
             photo::stamp_options(verb),
-            "ID --points JSON [--method content-aware|proximity|texture|guided-arc|guided-corner] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
+            "ID --points JSON [--method content-aware|proximity|texture|guided-arc|guided-corner|edge-repair] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both]",
             "drawing.json image-1 --points '[[20.5,20.5]]' --size 12".into(),
         ),
         "preview-repair" => {
@@ -1831,7 +1831,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             (
                 vec![argument("id","raster-layer-id",true), argument("output","path-or-stdout",true)],
                 options,
-                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture|guided-arc|guided-corner] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--view before|result|areas] [--board ID] --if-revision N",
+                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture|guided-arc|guided-corner|edge-repair] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--view before|result|areas] [--board ID] --if-revision N",
                 "drawing.json image-1 preview.png --points '[[20.5,20.5]]' --method texture --preserve-edges true --if-revision 0".into(),
             )
         }
@@ -3273,6 +3273,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "limits":"One dab up to 32 source pixels wide. Rays 35 through 145 degrees apart. Opaque, sufficiently contrasting, smooth faces must agree at both guides and around the brush.",
                 "preview":"liris photo preview-repair corner.json image proposed.png --points '[[38,36]]' --edge-points '[[38,36],[57,36],[38,55]]' --size 14 --method guided-corner --if-revision 0",
                 "apply":"liris photo repair corner.json image --points '[[38,36]]' --edge-points '[[38,36],[57,36],[38,55]]' --size 14 --method guided-corner --if-revision 0"
+            });
+            description["edge_repair"] = json!({
+                "behavior":"Mark the interruption where it crosses one straight edge or corner. Surrounding opaque source pixels must support the same continuation. Compare the proposed pixels against the saved image, and protect any detail you intend to keep.",
+                "limits":"One dab 4–32 source pixels in diameter without smoothing or guide points. Context defaults to 32 source pixels of padding. The sampled brush controls the possible changes. Source alpha and protected pixels stay exact.",
+                "preview":"liris photo preview-repair edge.json image proposed.png --points '[[42.5,37.5]]' --size 16 --method edge-repair --if-revision 0",
+                "apply":"liris photo repair edge.json image --points '[[42.5,37.5]]' --size 16 --method edge-repair --if-revision 0"
             });
         }
         "clone" | "heal" => {

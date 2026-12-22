@@ -254,7 +254,11 @@ impl Repair<'_> {
     }
 }
 
-fn clip_pixel(polygon: &[Position], normal: Position, intercept: f64) -> ([Position; 6], usize) {
+pub(super) fn clip_pixel(
+    polygon: &[Position],
+    normal: Position,
+    intercept: f64,
+) -> ([Position; 6], usize) {
     let mut output = [[0.0; 2]; 6];
     let mut count = 0;
     for (&a, &b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {

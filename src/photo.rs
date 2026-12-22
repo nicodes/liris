@@ -708,10 +708,10 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
             "description":"Guided arc uses three clean points on one circular edge. Guided corner uses [vertex, first edge point, second edge point]. Clean guides stay outside the single small dab. Both methods require the reviewed revision."}));
         options.push(json!({"name":"--protect-rects","required":false,"type":"JSON array of [x,y,width,height] integer rectangles",
             "maximum_rectangles":liris::MAX_PHOTO_REPAIR_PROTECTED_AREAS,"batch_field":"protected_rects",
-            "description":"Keep the original RGBA within source-pixel rectangles. Review the effective brush with --view areas. Protection limits writes, leaves inference unchanged, and requires the reviewed revision when applying."}));
+            "description":"Keep the original RGBA within source-pixel rectangles. Review the effective brush with --view areas. Edge repair also excludes protected source pixels from inference. Applying protected repair requires the reviewed revision."}));
         options.push(json!({"name":"--context-padding","required":false,"type":"integer",
             "minimum":PHOTO_REPAIR_CONTEXT_MIN,"maximum":PHOTO_REPAIR_CONTEXT_MAX,
-            "unit":"source pixels","batch_field":"context_padding","methods":["texture","guided-arc","guided-corner"],
+            "unit":"source pixels","batch_field":"context_padding","methods":["texture","guided-arc","guided-corner","edge-repair"],
             "description":"Limit inference to the sampled brush bounding rectangle plus this margin, clipped to the layer's image bounds. Only the brush can change pixels. Preserve the layer alpha channel."}));
     } else if matches!(
         verb,
@@ -837,7 +837,8 @@ pub(super) fn repair_methods() -> Value {
         "proximity":"Matches a single dab to nearby pixels and follows surrounding detail during a drag.",
         "texture":"Rebuilds detail from the texture of nearby clean pixels.",
         "guided-arc":"Fits a circle through three user-supplied source edge points and fills one small dab between verified guide samples. The default context padding is 32 pixels. Requires opaque support and refuses ambiguous or unsupported guides.",
-        "guided-corner":"Continues two straight rays through an intended vertex around a single dab no wider than 32 source pixels. Requires opaque two-color support and coherent, distinct clean guide points on both edges. Default context is 32 source pixels. Only the unprotected brush area can change."
+        "guided-corner":"Continues two straight rays through an intended vertex around a single dab no wider than 32 source pixels. Requires opaque two-color support and coherent, distinct clean guide points on both edges. Default context is 32 source pixels. Only the unprotected brush area can change.",
+        "edge-repair":"Continues an interrupted straight edge or corner from clean pixels outside a single marked dab, 4–32 source pixels in diameter. Review the proposed result and apply with the same revision. Curves, weak edges, and competing detail can require a tighter dab, protection, guided repair, or sampled Heal."
     })
 }
 

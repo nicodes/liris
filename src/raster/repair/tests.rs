@@ -864,3 +864,241 @@ fn corner_suggestion_requires_surrounding_consensus_and_is_read_only() {
     assert_eq!(rejected["status"], "declined");
     assert!(rejected.get("change").is_none());
 }
+
+#[test]
+fn edge_repair_continues_textured_straight_edges_and_corners() {
+    let center = [46.3, 32.1];
+    for (heading, angle, diameter, grain) in [
+        (0.42_f64, None, 16, 2.0),
+        (2.33, None, 21, 4.0),
+        (0.13, Some(1.22_f64), 18, 3.0),
+        (-2.24, Some(1.85), 21, 3.0),
+    ] {
+        let pattern = |x: usize, y: usize| {
+            let [dx, dy] = [x as f64 + 0.5 - center[0], y as f64 + 0.5 - center[1]];
+            let part = |a: f64, b: f64| {
+                let left = b * heading.cos() - a * heading.sin();
+                left >= 0.0
+                    && angle.is_none_or(|angle| {
+                        let heading = heading + angle;
+                        a * heading.sin() - b * heading.cos() >= 0.0
+                    })
+            };
+            let mut filled = 0;
+            for row in 0..7 {
+                for col in 0..7 {
+                    filled += usize::from(part(
+                        dx + (f64::from(col) + 0.5) / 7.0 - 0.5,
+                        dy + (f64::from(row) + 0.5) / 7.0 - 0.5,
+                    ));
+                }
+            }
+            let fraction = filled as f64 / 49.0;
+            let texture = (0.43 * dx + 1.47 * dy).sin() * grain;
+            let mixed_light = 0.64 * dx - 0.45 * dy + fraction * 0.35 * dx;
+            let mut color = [0, 0, 0, 255];
+            for (i, (a, b)) in [(57.0, 202.0), (108.0, 166.0), (140.0, 91.0)]
+                .into_iter()
+                .enumerate()
+            {
+                color[i] = (a + (b - a) * fraction + texture + mixed_light).round() as u8;
+            }
+            color
+        };
+        let defect = |x: usize, y: usize| {
+            (x as f64 + 0.9 - center[0]).hypot(y as f64 + 0.3 - center[1]) < 4.4
+        };
+        let (mut document, clean) = surface(pattern, defect, [199, 46, 182, 255]);
+        let source = read(&document);
+        let stroke = json!({"op":"repair","id":"image","method":"edge-repair","points":[center],
+            "size":diameter,"protected_rects":[[47,35,1,1]]});
+        let mut texture = stroke.clone();
+        texture["method"] = json!("texture");
+        texture["context_padding"] = json!(32);
+        texture["preserve_edges"] = json!(true);
+        let mut baseline = document.clone();
+        baseline.edit(&[texture]).unwrap();
+        let baseline = read(&baseline);
+        let settings: RepairStroke = {
+            let mut stroke = stroke.clone();
+            stroke.as_object_mut().unwrap().remove("op");
+            serde_json::from_value(stroke).unwrap()
+        };
+        let mask = settings
+            .sample_mask([WIDTH, HEIGHT], &mut 0)
+            .unwrap()
+            .unwrap();
+        let footprint = Repair::new([WIDTH, HEIGHT], &source, &mask);
+        let areas = document
+            .preview_photo_repair_details(stroke.clone())
+            .unwrap();
+        let report = areas.protection.unwrap();
+        assert_eq!(report.protected_pixels, 1);
+        assert!(report.context_is_bounded);
+        assert_eq!(read(&document), source);
+        document
+            .edit(&[stroke])
+            .unwrap_or_else(|e| panic!("{heading}, {angle:?}: {e}"));
+        let repaired = read(&document);
+        let mut scores = [0; 3];
+        let mut kept = 0;
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let i = (y * WIDTH + x) * 4;
+                assert_eq!(repaired[i + 3], source[i + 3]);
+                if footprint.coverage([x as i32, y as i32]) == 0.0 || (x, y) == (47, 35) {
+                    assert_eq!(repaired[i..i + 4], source[i..i + 4]);
+                } else if defect(x, y) {
+                    for (sum, data) in scores.iter_mut().zip([&source, &baseline, &repaired]) {
+                        *sum += (i..i + 3)
+                            .map(|at| usize::from(data[at].abs_diff(clean[at])))
+                            .max()
+                            .unwrap();
+                    }
+                } else if repaired[i..i + 4] == source[i..i + 4] {
+                    kept += 1;
+                }
+            }
+        }
+        assert!(kept > 100);
+        assert!(
+            scores[2] * 4 < scores[0],
+            "{heading}, {angle:?}: {scores:?}"
+        );
+        assert!(scores[2] < scores[1], "{heading}, {angle:?}: {scores:?}");
+    }
+}
+
+#[test]
+fn edge_repair_declines_unsupported_and_ambiguous_marks_without_editing() {
+    let stroke =
+        json!({"op":"repair","id":"image","method":"edge-repair","points":[[45,32]],"size":16});
+    for control in [
+        "glyph",
+        "wide glyph",
+        "rim",
+        "touching pigment",
+        "double",
+        "curved",
+        "clean",
+        "one flank",
+        "alpha",
+    ] {
+        let touching =
+            |x, y| control == "touching pigment" && (49..52).contains(&x) && (30..33).contains(&y);
+        let pattern = |x: usize, y: usize| {
+            if touching(x, y) {
+                return [14, 230, 48, 255];
+            }
+            let x = x as f64 + 0.5 - 45.0;
+            let y = y as f64 + 0.5 - 32.0;
+            let d = if control == "curved" {
+                y - x * x / 40.0
+            } else {
+                y
+            };
+            let stripe = control == "double" && (-5.0..-3.0).contains(&d);
+            let contrast = if d > 0.0 || stripe { 88.0 } else { 0.0 };
+            let lighting = 0.68 * x + 0.27 * y + 2.0 * (0.6 * x + 0.38 * y).sin();
+            if (control == "glyph"
+                && (y.abs() < 1.0 && x.abs() < 4.4 || (x + 2.1).abs() < 0.8 && y.abs() < 3.1))
+                || (control == "wide glyph"
+                    && ((x.abs() < 1.6 && y.abs() < 4.3)
+                        || ((-5.0..-2.0).contains(&y) && x.abs() < 5.0)))
+                || (control == "rim" && (x - 9.8).abs() < 1.8 && y.abs() < 1.6)
+            {
+                return [230, 72, 150, 255];
+            }
+            let alpha = if control == "alpha" && x > 0.0 {
+                210
+            } else {
+                255
+            };
+            let value = if control == "one flank" {
+                contrast * (1.0 - x / 9.0).clamp(0.0, 1.0)
+            } else {
+                contrast
+            };
+            [
+                85.0 + value + lighting,
+                103.0 + value + lighting,
+                69.0 + value + lighting,
+                f64::from(alpha),
+            ]
+            .map(|v| v.round() as u8)
+        };
+        let defect = |x: usize, y: usize| {
+            !matches!(control, "glyph" | "wide glyph" | "clean")
+                && !touching(x, y)
+                && (x as f64 + 0.5 - 45.0).hypot(y as f64 + 0.5 - 32.0) < 4.7
+        };
+        let (mut document, _) = surface(pattern, defect, [209, 51, 172, 255]);
+        let source = read(&document);
+        let Err(error) = document.edit(std::slice::from_ref(&stroke)) else {
+            panic!("Edge repair accepted {control}");
+        };
+        assert!(error.contains("Try a tighter mark"), "{control}: {error}");
+        assert_eq!(read(&document), source, "{control}");
+        if control == "touching pigment" {
+            let mut protected = stroke.clone();
+            protected["protected_rects"] = json!([[49, 30, 3, 3]]);
+            document.edit(&[protected]).unwrap();
+            let result = read(&document);
+            assert_ne!(result, source);
+            for y in 30..33 {
+                let offset = (y * WIDTH + 49) * 4;
+                assert_eq!(result[offset..offset + 12], source[offset..offset + 12]);
+            }
+        }
+    }
+}
+
+#[test]
+fn edge_repair_project_commit_requires_revision_and_undoes_exactly() {
+    use crate::{EditBatch, ProjectEdit, ProjectError, ProjectFile, project::tests::TestDirectory};
+
+    let (document, _) = surface(
+        |x, _| {
+            if x < 46 {
+                [52, 91, 134, 255]
+            } else {
+                [183, 154, 86, 255]
+            }
+        },
+        |x, y| (x as f64 + 0.5 - 46.0).hypot(y as f64 + 0.5 - 32.0) < 4.0,
+        [224, 83, 169, 255],
+    );
+    let directory = TestDirectory::new();
+    let path = directory.0.join("edge.json");
+    let file = ProjectFile::new(&path);
+    let original = read(&document);
+    file.create(document).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let change =
+        json!({"op":"repair","id":"image","method":"edge-repair","points":[[46,32]],"size":16});
+    let batch = || ProjectEdit::Batch(EditBatch::try_from(vec![change.clone()]).unwrap());
+    assert!(
+        file.update(None, batch())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("expected revision")
+    );
+    assert!(matches!(
+        file.update(Some(1), batch()),
+        Err(ProjectError::Conflict {
+            current_revision: 0
+        })
+    ));
+    let mut preview = file.read().unwrap().document;
+    preview.edit(std::slice::from_ref(&change)).unwrap();
+    let proposed = read(&preview);
+    assert_ne!(proposed, original);
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    let committed = file.update(Some(0), batch()).unwrap();
+    assert_eq!(committed.revision, 1);
+    assert_eq!(read(&committed.document), proposed);
+    let undone = file.update(Some(1), ProjectEdit::Undo).unwrap();
+    assert_eq!(undone.revision, 2);
+    assert_eq!(read(&undone.document), original);
+}

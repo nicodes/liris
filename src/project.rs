@@ -4162,7 +4162,7 @@ impl ProjectFile {
                 if expected_revision.is_none()
                     && let Some(method) = changes.iter().find_map(|change| {
                         if let Change::Repair(stroke) = change {
-                            stroke.guided_name()
+                            stroke.revision_guard_name()
                         } else {
                             None
                         }

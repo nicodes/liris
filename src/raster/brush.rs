@@ -251,6 +251,10 @@ impl DabSettings {
         self.size
     }
 
+    pub(super) fn dab_radius(&self, point: BrushPoint) -> f64 {
+        self.dab(point.coordinates()).radius
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if !(0.5..=5000.0).contains(&self.size) {
             return Err("brush size must be between 0.5 and 5000 pixels".into());
