@@ -1,4 +1,4 @@
-/* global $, mode, doc, busy, drag, importing, request, projectPrefix, reloadState, say, focusControl, saveDownload */
+/* global $, mode, doc, busy, drag, importing, request, projectPrefix, reloadState, say, focusControl, saveDownload, artboards, activeBoard */
 const ActionRecipesStudio = (() => {
   const el = name => $('#action-recipe-'+name)
   const available = () => mode === 'draw' || mode === 'canvas'
@@ -18,12 +18,32 @@ const ActionRecipesStudio = (() => {
         </div>
       </section>
       <section>
+        <button type="button" id="action-recipe-new">New artwork recipe</button>
+        <fieldset id="action-recipe-editor" hidden>
+          <legend>Artwork recipe steps</legend>
+          <p>Give each step a target role. Choose its actual layer when you review the recipe. Disabled steps stay in the file and are skipped.</p>
+          <label>Artwork recipe name<input type="text" id="action-recipe-artwork-name" maxlength="100"></label>
+          <ol id="action-recipe-draft"></ol>
+          <div class="action-recipe-buttons">
+            <button type="button" id="action-recipe-add-step">Add step</button>
+            <button type="button" id="action-recipe-check-draft">Review step targets</button>
+            <button type="button" id="action-recipe-export-draft" disabled>Download artwork recipe</button>
+          </div>
+        </fieldset>
+      </section>
+      <section>
         <label>Recipe file<input id="action-recipe-file" type="file" accept=".json,application/json"></label>
         <div id="action-recipe-plan" hidden>
           <h3 id="action-recipe-plan-name"></h3>
           <ol id="action-recipe-steps"></ol>
           <div id="action-recipe-targets"></div>
+          <label id="action-recipe-board-field" hidden>Proof artboard<select id="action-recipe-board"></select></label>
           <p id="action-recipe-mapping"></p>
+          <div id="action-recipe-proof" hidden>
+            <figure><img id="action-recipe-before" alt="Artwork before the action"><figcaption>Before</figcaption></figure>
+            <figure><img id="action-recipe-after" alt="Artwork after the action"><figcaption>After</figcaption></figure>
+          </div>
+          <ul id="action-recipe-proof-detail"></ul>
           <div class="action-recipe-buttons">
             <button type="button" id="action-recipe-preview">Preview</button>
             <button type="button" id="action-recipe-replay" class="cta">Replay action</button>
@@ -39,7 +59,16 @@ const ActionRecipesStudio = (() => {
     const trigger = el('open')
     if (trigger) trigger.hidden = !available()
     if (!session) return
+    if (session.prefix !== projectPrefix && !session.mutating) {
+      el('dialog').close()
+      return
+    }
     const pending = session.pending
+    el('editor').disabled = Boolean(pending)
+    el('new').disabled = Boolean(pending)
+    el('add-step').disabled = el('draft').children.length >= 64
+    el('export-draft').disabled = !session.recipe || session.recipe.version !== 2
+    el('board').disabled = Boolean(pending)
     el('arm').textContent = armed ? 'Cancel capture' : 'Capture next edit'
     el('download').hidden = !captured
     el('download').disabled = pending
@@ -48,9 +77,11 @@ const ActionRecipesStudio = (() => {
     const selects = [...el('targets').querySelectorAll('select')]
     const values = selects.map(node=>node.value)
     const mapped = values.every(Boolean) && values.length === new Set(values).size
+      && (session.recipe?.version !== 2 || values.length > 0)
     for (const select of selects) select.disabled = pending
     el('preview').disabled = pending || !session.recipe || !mapped
     const current = session.preview?.revision === doc.revision
+    if (!current) clearProof()
     el('replay').disabled = pending || !mapped || !current || busy || importing || Boolean(drag)
     el('mapping').textContent = !session.preview ? '' : current
       ? Object.entries(session.preview.mapping).map(([label,id])=>`${label} → ${id}`).join(' · ')
@@ -77,6 +108,117 @@ const ActionRecipesStudio = (() => {
     el('error').textContent = error
   }
 
+  function clearProof() {
+    el('proof').hidden = true
+    el('before').removeAttribute('src')
+    el('after').removeAttribute('src')
+    el('proof-detail').replaceChildren()
+  }
+
+  function invalidateDraft() {
+    session.recipe = session.preview = null
+    el('plan').hidden = true
+    clearProof()
+    status()
+    sync()
+  }
+
+  const newStep = () => ({target:'subject',enabled:true,edit:{kind:'move',dx:8,dy:0}})
+
+  function editFields(row, edit) {
+    const config = {
+      move:[['dx','Horizontal shift','number',8],['dy','Vertical shift','number',0]],
+      opacity:[['value','Opacity','number',1]],
+      fill:[['color','Fill color or none','text','#206a8f']],
+      stroke:[['color','Stroke color or none','text','#172f40']],
+    }
+    row.querySelector('.action-recipe-values').replaceChildren(...config[edit.kind].map(([name,title,type,start])=>{
+      const label = Object.assign(document.createElement('label'),{textContent:title})
+      const input = Object.assign(document.createElement('input'),{type,value:edit[name]??start})
+      if (type === 'number') input.step = 'any'
+      input.dataset.parameter = name
+      label.append(input)
+      return label
+    }))
+  }
+
+  function draftRecipe() {
+    const steps = [...el('draft').children].map(row=>{
+      const edit = {kind:row.querySelector('select').value}
+      for (const input of row.querySelectorAll('[data-parameter]')) {
+        edit[input.dataset.parameter] = input.type === 'number' ? input.valueAsNumber : input.value.trim()
+      }
+      return {target:row.querySelector('[data-role]').value.trim(),enabled:row.querySelector('[type=checkbox]').checked,edit}
+    })
+    return {version:2,name:el('artwork-name').value.trim(),steps}
+  }
+
+  function renderDraft(steps) {
+    el('draft').replaceChildren(...steps.map((step,index)=>{
+      const row=document.createElement('li')
+      row.className='action-recipe-step'
+      const enabled=document.createElement('label'), target=document.createElement('label'), kind=document.createElement('label')
+      const check=Object.assign(document.createElement('input'),{type:'checkbox',checked:step.enabled})
+      enabled.append(check,document.createTextNode(' Enabled'))
+      target.textContent='Target role'
+      const role=Object.assign(document.createElement('input'),{type:'text',value:step.target,maxLength:64})
+      role.dataset.role=''
+      target.append(role)
+      kind.textContent='Operation'
+      const select=document.createElement('select')
+      select.append(...[['move','Relative move'],['opacity','Opacity'],['fill','Solid fill'],['stroke','Solid stroke']].map(([value,name])=>new Option(name,value)))
+      select.value=step.edit.kind
+      kind.append(select)
+      const fields=Object.assign(document.createElement('div'),{className:'action-recipe-values'})
+      const buttons=Object.assign(document.createElement('div'),{className:'action-recipe-buttons'})
+      for (const [action,name,disabled] of [['up','Move up',index===0],['down','Move down',index===steps.length-1],['remove','Remove',steps.length===1]]) {
+        const button=Object.assign(document.createElement('button'),{type:'button',textContent:name,disabled})
+        button.dataset.stepAction=action
+        button.setAttribute('aria-label',`${name} step ${index+1}`)
+        buttons.append(button)
+      }
+      row.append(enabled,target,kind,fields,buttons)
+      editFields(row,step.edit)
+      return row
+    }))
+  }
+
+  function startEditor(recipe) {
+    el('editor').hidden=false
+    el('artwork-name').value=recipe.name
+    renderDraft(recipe.steps)
+  }
+
+  async function checkDraft() {
+    const current=session
+    if (!current || current.pending) return
+    const recipe=draftRecipe()
+    current.controller?.abort()
+    const controller=new AbortController()
+    current.controller=controller
+    current.pending=true
+    const ownsRequest=()=>session===current && current.prefix===projectPrefix && current.controller===controller
+    status('Checking recipe steps…')
+    sync()
+    try {
+      const info=await request('/inspect-action',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(recipe),signal:controller.signal})
+      if (!ownsRequest() || controller.signal.aborted) return
+      current.recipe=recipe
+      current.preview=null
+      renderPlan(info)
+      status(info.targets.length ? 'Recipe ready. Map each target role, then preview the result.' : 'Recipe ready to download. Enable a step to preview or replay.')
+    } catch (error) {
+      if (ownsRequest() && !controller.signal.aborted) status('',error.message)
+    } finally {
+      if (ownsRequest()) {
+        current.pending=false
+        sync()
+        if (current.recipe) focusControl(el('targets').querySelector('select')||el('export-draft'))
+      }
+    }
+  }
+
   function renderPlan(info) {
     el('plan-name').textContent = info.name
     el('steps').replaceChildren(...info.operations.map(operation=>
@@ -90,6 +232,12 @@ const ActionRecipesStudio = (() => {
       label.append(select)
       return label
     }))
+    const authored=info.version===2
+    el('board-field').hidden=!authored
+    if (authored) {
+      el('board').replaceChildren(...artboards().map(board=>new Option(board.name,board.id)))
+      el('board').value=activeBoard().id
+    }
     el('plan').hidden = false
   }
 
@@ -101,6 +249,7 @@ const ActionRecipesStudio = (() => {
     const controller = current.controller
     current.pending = true
     current.recipe = current.preview = null
+    el('editor').hidden = true
     el('plan').hidden = true
     status()
     sync()
@@ -112,6 +261,7 @@ const ActionRecipesStudio = (() => {
       const info = await request('/inspect-action',{method:'POST',headers:{'Content-Type':'application/json'},body:data,signal:controller.signal})
       if (session!==current || controller.signal.aborted) return
       current.recipe = JSON.parse(data)
+      if (info.version===2) startEditor(current.recipe)
       renderPlan(info)
     } catch (error) {
       if (session===current && !controller.signal.aborted) status('',error.message)
@@ -128,6 +278,8 @@ const ActionRecipesStudio = (() => {
     const current = session, button = el(replay?'replay':'preview')
     if (!current || button.disabled) return
     const revision = doc.revision
+    const proof = !replay && current.recipe.version===2
+    const body = {revision,recipe:current.recipe,...(proof ? {proof:true,board:el('board').value} : {})}
     const targets = Object.fromEntries([...el('targets').querySelectorAll('select')].map(node=>[node.dataset.target,node.value]))
     current.pending = true
     current.mutating = replay
@@ -139,16 +291,24 @@ const ActionRecipesStudio = (() => {
     try {
       const result = await request(projectPrefix+(replay?'/replay-action':'/preview-action'),{
         method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
-        body:JSON.stringify({revision,targets,recipe:current.recipe}),
+        body:JSON.stringify({...body,targets}),
       })
-      if (session!==current || controller.signal.aborted) return
+      if (session!==current || controller.signal.aborted || current.prefix!==projectPrefix) return
       if (replay) {
         saved = true
         current.preview = null
         await reloadState()
         status('Action saved as one edit.')
       } else {
-        current.preview = result
+        current.preview = proof ? result.review : result
+        if (proof) {
+          el('before').src='data:image/png;base64,'+result.before_png
+          el('after').src='data:image/png;base64,'+result.after_png
+          el('proof').hidden=false
+          el('proof-detail').replaceChildren(...result.review.layers.map(layer=>
+            Object.assign(document.createElement('li'),{textContent:`${layer.name||layer.id} · Position ${layer.x}, ${layer.y} · Fill ${layer.fill} · Stroke ${layer.stroke} · Opacity ${layer.opacity}`})
+          ))
+        }
         status('Recipe validated for the current revision.')
       }
     } catch (error) {
@@ -171,8 +331,10 @@ const ActionRecipesStudio = (() => {
       if (!available() || busy || importing || drag) return
       const menu = $('#project-menu')
       if (menu.matches(':popover-open')) menu.hidePopover()
-      session = {}
+      session = {prefix:projectPrefix}
       el('file').value = ''
+      el('editor').hidden = true
+      clearProof()
       el('plan').hidden = true
       status(captured ? 'Captured at revision '+captured.revision+'.' : '')
       dialog.showModal()
@@ -215,6 +377,49 @@ const ActionRecipesStudio = (() => {
       }
     })
     el('file').addEventListener('change',event=>inspect(event.currentTarget.files[0]))
+    el('new').addEventListener('click',()=>{
+      startEditor({name:'Artwork recipe',steps:[newStep()]})
+      invalidateDraft()
+      focusControl(el('artwork-name'))
+    })
+    el('add-step').addEventListener('click',()=>{
+      const draft=draftRecipe()
+      renderDraft([...draft.steps,newStep()])
+      invalidateDraft()
+      focusControl(el('draft').lastElementChild.querySelector('[data-role]'))
+    })
+    el('editor').addEventListener('input',event=>{
+      if (event.target.matches('#action-recipe-draft select')) {
+        editFields(event.target.closest('li'),{kind:event.target.value})
+      }
+      invalidateDraft()
+    })
+    el('draft').addEventListener('click',event=>{
+      const button=event.target.closest('[data-step-action]')
+      if (!button) return
+      const row=button.closest('li')
+      const steps=draftRecipe().steps
+      const from=[...el('draft').children].indexOf(row)
+      const [step]=steps.splice(from,1)
+      const action=button.dataset.stepAction
+      const to=action==='up'?from-1:action==='down'?from+1:Math.min(from,steps.length-1)
+      if (action!=='remove') steps.splice(to,0,step)
+      renderDraft(steps)
+      invalidateDraft()
+      const selected=el('draft').children[to]
+      focusControl(selected.querySelector(`[data-step-action="${action}"]:not([disabled])`)||selected.querySelector('[data-role]'))
+    })
+    el('check-draft').addEventListener('click',checkDraft)
+    el('export-draft').addEventListener('click',()=>{
+      if (!session?.recipe || session.recipe.version!==2) return
+      saveDownload(new Blob([JSON.stringify(session.recipe,null,2)],{type:'application/json'}),'artwork-recipe.json')
+      status('Artwork recipe download started.')
+    })
+    el('board').addEventListener('change',()=>{
+      session.preview=null
+      status()
+      sync()
+    })
     el('targets').addEventListener('change',()=>{
       session.preview = null
       status()

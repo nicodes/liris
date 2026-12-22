@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 0f15b6ec780bfaa93d734568c262828ab2643ea5916bde66788a7188b54ac2ab -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1ccbacfdc0d55e41ffac15da00acb91f016310d6df7068e822564875e4cf3f67 -->
 
 # Liris
 
@@ -7855,3 +7855,16 @@ liris photo copy-revision photo.json 3 retouch-copy.json --if-revision 7
 ```
 
 Use the latest write revision as the guard and the listed saved ID as the target. Pass a new .json destination to have Liris refuse clobbering a file, or use `-` for stdout. Hidden layers and their embedded assets stay editable. Unrelated Undo and Redo content, named versions, local comments, handoff notes and sync settings stay with the original project. The copy may still contain metadata in retained media. Liris refuses embedded Smart Object projects that cannot be verified as standalone snapshots. The destination is a new file and follows local file creation permissions.
+
+### Author a reusable artwork recipe
+
+In **Draw or Canvas → Projects → Editing actions**, choose **New artwork recipe**. Add, reorder or disable steps and give each a target role. **Review step targets** checks the definition. Map each enabled role to a distinct layer, choose a proof artboard and compare **Before** and **After**. Download the recipe to use in another project, or choose **Replay action** to save the reviewed edits together. Undo restores the prior artwork.
+
+```sh
+liris draw author-action --spec '{"version":2,"name":"Proof accent","steps":[{"target":"subject","enabled":true,"edit":{"kind":"move","dx":12,"dy":4}},{"target":"subject","enabled":true,"edit":{"kind":"fill","color":"#a9532b"}},{"target":"subject","enabled":false,"edit":{"kind":"opacity","value":0.65}}]}' > action.json
+liris draw inspect-action action.json
+liris draw preview-action artwork.json action.json --map '{"subject":"mark"}' --proof-output review.png --if-revision 0
+liris draw replay-action artwork.json action.json --map '{"subject":"mark"}' --if-revision 0
+```
+
+Version two supports relative motion on untransformed layers and literal fill, stroke and opacity on ordinary visible, unlocked top-level vectors. Paint steps refuse linked paints, gradients or patterns in the field being changed. Artboard proofs are limited to two million pixels. Recipe files carry no source paths and run only on explicit replay. Captured version-one actions still use the existing capture and replay workflow.

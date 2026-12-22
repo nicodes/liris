@@ -7,6 +7,8 @@ use serde_json::Value;
 
 use crate::{Change, Document, EditBatch, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 
+mod artwork;
+
 pub const ACTION_MAX_BYTES: usize = 256 * 1024;
 const MAX_STEPS: usize = 64;
 const VERSION: u32 = 1;
@@ -25,6 +27,10 @@ pub struct ActionRecipeInfo {
     pub targets: Vec<String>,
     pub outputs: Vec<String>,
     pub operations: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<Value>>,
 }
 
 #[derive(Serialize)]
@@ -45,6 +51,10 @@ pub struct ActionLayer {
     pub height: f64,
     pub fill: String,
     pub visible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -135,7 +145,7 @@ impl ActionRecipe {
 
     /// Lists the recipe operations and the IDs that require an explicit mapping.
     pub fn info(&self) -> Result<ActionRecipeInfo, ProjectError> {
-        if self.version != VERSION {
+        if !matches!(self.version, VERSION | artwork::VERSION) {
             return Err(invalid("unsupported action recipe version"));
         }
         if self.name.trim() != self.name
@@ -147,6 +157,17 @@ impl ActionRecipe {
         }
         if !(1..=MAX_STEPS).contains(&self.steps.len()) {
             return Err(invalid("action recipe requires 1 to 64 steps"));
+        }
+        if self.version == artwork::VERSION {
+            let steps = artwork::Step::read_all(&self.steps)?;
+            return Ok(ActionRecipeInfo {
+                name: self.name.clone(),
+                targets: artwork::Step::targets(&steps),
+                outputs: Vec::new(),
+                operations: steps.iter().map(artwork::Step::operation).collect(),
+                version: Some(self.version),
+                steps: Some(self.steps.clone()),
+            });
         }
         let steps = self
             .steps
@@ -188,7 +209,14 @@ impl ActionRecipe {
                 .into_iter()
                 .map(|step| step.operation.to_owned())
                 .collect(),
+            version: None,
+            steps: None,
         })
+    }
+
+    /// Whether this is a typed artwork recipe rather than a captured version-one edit.
+    pub fn is_artwork(&self) -> bool {
+        self.version == artwork::VERSION
     }
 
     fn capture(snapshot: &Snapshot, name: &str, changes: &[Value]) -> Result<Self, ProjectError> {
@@ -239,7 +267,7 @@ impl ActionRecipe {
         &self,
         snapshot: &Snapshot,
         targets: &BTreeMap<String, String>,
-    ) -> Result<(ActionPreview, EditBatch), ProjectError> {
+    ) -> Result<(ActionPreview, EditBatch, Document), ProjectError> {
         let action = self.info()?;
         if targets.len() != action.targets.len()
             || action.targets.iter().any(|key| !targets.contains_key(key))
@@ -282,21 +310,24 @@ impl ActionRecipe {
             occupied.insert(id.clone());
             mapping.insert(alias.clone(), id);
         }
-        let changes = self
-            .steps
-            .iter()
-            .map(|value| {
-                let step = parse_step(value)?;
-                let mut resolved = value.clone();
-                if let Some(symbol) = step.target {
-                    resolved["id"] = Value::from(mapping[symbol].clone());
-                }
-                if let Some((field, symbol)) = step.output {
-                    resolved[field] = Value::from(mapping[symbol].clone());
-                }
-                Ok(resolved)
-            })
-            .collect::<Result<Vec<_>, ProjectError>>()?;
+        let changes = if self.is_artwork() {
+            artwork::Step::changes(&artwork::Step::read_all(&self.steps)?, document, targets)?
+        } else {
+            self.steps
+                .iter()
+                .map(|value| {
+                    let step = parse_step(value)?;
+                    let mut resolved = value.clone();
+                    if let Some(symbol) = step.target {
+                        resolved["id"] = Value::from(mapping[symbol].clone());
+                    }
+                    if let Some((field, symbol)) = step.output {
+                        resolved[field] = Value::from(mapping[symbol].clone());
+                    }
+                    Ok(resolved)
+                })
+                .collect::<Result<Vec<_>, ProjectError>>()?
+        };
         let candidate = document
             .edited_changes(
                 changes
@@ -304,7 +335,7 @@ impl ActionRecipe {
                     .map(|change| Change::parse(change).map_err(|error| error.to_string())),
             )
             .map_err(ProjectError::InvalidEdit)?;
-        let layers = action_layers(&candidate, &mapping);
+        let layers = action_layers(&candidate, &mapping, self.is_artwork());
         let batch = EditBatch::try_from(changes)?;
         Ok((
             ActionPreview {
@@ -314,11 +345,16 @@ impl ActionRecipe {
                 layers,
             },
             batch,
+            candidate,
         ))
     }
 }
 
-fn action_layers(document: &Document, mapping: &BTreeMap<String, String>) -> Vec<ActionLayer> {
+fn action_layers(
+    document: &Document,
+    mapping: &BTreeMap<String, String>,
+    artwork: bool,
+) -> Vec<ActionLayer> {
     let ids = mapping
         .values()
         .map(String::as_str)
@@ -336,6 +372,8 @@ fn action_layers(document: &Document, mapping: &BTreeMap<String, String>) -> Vec
             height: layer.height,
             fill: layer.fill.clone(),
             visible: layer.visible,
+            stroke: artwork.then(|| layer.stroke.clone()),
+            opacity: artwork.then_some(layer.opacity),
         })
         .collect()
 }
@@ -389,7 +427,41 @@ impl ProjectFile {
     ) -> Result<ActionPreview, ProjectError> {
         recipe
             .prepare(&self.action_snapshot(revision)?, targets)
-            .map(|(preview, _)| preview)
+            .map(|(preview, _, _)| preview)
+    }
+
+    /// Reviews a typed action and renders before/after PNGs of one explicit or first artboard.
+    pub fn preview_artwork_action(
+        &self,
+        revision: u64,
+        recipe: &ActionRecipe,
+        targets: &BTreeMap<String, String>,
+        board: Option<&str>,
+    ) -> Result<(ActionPreview, Vec<u8>, Vec<u8>), ProjectError> {
+        if !recipe.is_artwork() {
+            return Err(invalid(
+                "Rendered action proof requires an authored version-two recipe",
+            ));
+        }
+        let snapshot = self.action_snapshot(revision)?;
+        let boards = snapshot.document.artboards();
+        let page = match board {
+            Some(id) => boards.iter().find(|board| board.id == id),
+            None => boards.first(),
+        }
+        .ok_or_else(|| invalid("Unknown action proof artboard"))?;
+        if page.width.ceil() * page.height.ceil() > 2_000_000.0 {
+            return Err(invalid(
+                "Action proof supports artboards up to two million pixels",
+            ));
+        }
+        let (review, _, candidate) = recipe.prepare(&snapshot, targets)?;
+        let render = |document: &Document| {
+            document
+                .render_png(Some(&page.id), 1, None)
+                .map_err(invalid)
+        };
+        Ok((review, render(&snapshot.document)?, render(&candidate)?))
     }
 
     /// Replays a recipe as a guarded native edit batch and returns the actual IDs.
@@ -399,10 +471,10 @@ impl ProjectFile {
         recipe: &ActionRecipe,
         targets: &BTreeMap<String, String>,
     ) -> Result<ActionPreview, ProjectError> {
-        let (mut preview, batch) = recipe.prepare(&self.action_snapshot(revision)?, targets)?;
+        let (mut preview, batch, _) = recipe.prepare(&self.action_snapshot(revision)?, targets)?;
         let saved = self.update(Some(revision), ProjectEdit::Batch(batch))?;
         preview.revision = saved.revision;
-        preview.layers = action_layers(&saved.document, &preview.mapping);
+        preview.layers = action_layers(&saved.document, &preview.mapping, recipe.is_artwork());
         Ok(preview)
     }
 }
@@ -410,6 +482,69 @@ impl ProjectFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authored_steps_use_mapped_layers_in_order_and_skip_disabled_targets() {
+        let mut document = Document::new(64, 48).unwrap();
+        document.edit(&[serde_json::json!({
+            "op":"create","kind":"rectangle","id":"badge","x":4,"y":5,"width":12,"height":10,"fill":"#123456"
+        })]).unwrap();
+        let snapshot = Snapshot {
+            revision: 3,
+            document,
+        };
+        let definition = br##"{"version":2,"name":"Proof","steps":[
+            {"target":"subject","enabled":true,"edit":{"kind":"move","dx":6,"dy":2}},
+            {"target":"missing","enabled":false,"edit":{"kind":"fill","color":"#aa0000"}},
+            {"target":"subject","enabled":true,"edit":{"kind":"move","dx":-2,"dy":1}},
+            {"target":"subject","enabled":true,"edit":{"kind":"opacity","value":0.5}},
+            {"target":"subject","enabled":true,"edit":{"kind":"stroke","color":"#112233"}}
+        ]}"##;
+        let recipe = ActionRecipe::read(definition).unwrap();
+        let targets = BTreeMap::from([("subject".into(), "badge".into())]);
+        let (plan, _, candidate) = recipe.prepare(&snapshot, &targets).unwrap();
+        assert_eq!(plan.action.targets, ["subject"]);
+        assert_eq!(plan.action.operations[1], "fill (disabled)");
+        assert_eq!(plan.layers[0].opacity, Some(0.5));
+        assert_eq!(plan.layers[0].stroke.as_deref(), Some("#112233"));
+        assert_eq!((plan.layers[0].x, plan.layers[0].y), (8.0, 8.0));
+        assert_eq!(candidate.layers[0].fill, "#123456");
+        assert_eq!(snapshot.document.layers[0].x, 4.0);
+
+        let mut locked = snapshot;
+        locked
+            .document
+            .edit(&[serde_json::json!({"op":"set","id":"badge","locked":true})])
+            .unwrap();
+        assert!(
+            recipe
+                .prepare(&locked, &targets)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("locked")
+        );
+        assert_eq!(locked.document.layers[0].x, 4.0);
+    }
+
+    #[test]
+    fn authored_disabled_steps_still_reject_unknown_properties_and_host_ops() {
+        for edit in [
+            r#"{"kind":"move","dx":0,"dy":0,"command":"shell"}"#,
+            r#"{"kind":"replay","file":"other.json"}"#,
+            r#"{"kind":"opacity","value":1.5}"#,
+        ] {
+            let input = format!(
+                r#"{{"version":2,"name":"Check","steps":[{{"target":"subject","enabled":false,"edit":{edit}}}]}}"#
+            );
+            assert!(
+                ActionRecipe::read(input.as_bytes())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("action step 1")
+            );
+        }
+    }
 
     #[test]
     fn action_recipe_rejects_forward_output_references_and_host_steps() {

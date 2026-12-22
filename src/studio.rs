@@ -1151,7 +1151,7 @@ pub(super) fn help() -> Value {
     });
     help["action_recipes"] = json!({
         "inspect":"POST /inspect-action",
-        "preview":"POST [PROJECT_PREFIX]/preview-action",
+        "preview":"POST [PROJECT_PREFIX]/preview-action, with optional proof:true and board for a version-two artwork recipe",
         "replay":"POST [PROJECT_PREFIX]/replay-action",
         "capture":"POST [PROJECT_PREFIX]/apply with capture_action set to the recipe name"
     });

@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use liris::ActionRecipe;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    ApiError, ApiResult, ProjectFile, Reply, StatusCode, Studio, decode, json, json_reply,
+    ApiError, ApiResult, Bytes, JSON, ProjectFile, Reply, SlottedBody, StatusCode, Studio, decode,
+    json, json_reply, response,
 };
 
 pub(super) enum Request {
@@ -53,6 +55,36 @@ impl Request {
         let recipe = ActionRecipe::read(&recipe).map_err(ApiError::edit)?;
         let (_, path) = studio.map_project(project.as_deref())?;
         let file = ProjectFile::new(path);
+        if request.proof {
+            if replay {
+                return Err(ApiError::invalid(
+                    "Render an artwork recipe proof before replay",
+                ));
+            }
+            let slot = studio
+                .png_exports
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| ApiError::unavailable("Studio is rendering artwork. Try again."))?;
+            let (review, before, after) = file
+                .preview_artwork_action(
+                    request.revision,
+                    &recipe,
+                    &request.targets,
+                    request.board.as_deref(),
+                )
+                .map_err(ApiError::edit)?;
+            let bytes = serde_json::to_vec(&json!({
+                "review":review,"before_png":STANDARD.encode(before),"after_png":STANDARD.encode(after)
+            })).map_err(ApiError::unavailable)?;
+            let body = Bytes::from_owner(SlottedBody { bytes, _slot: slot });
+            return Ok(response(StatusCode::OK, JSON, body));
+        }
+        if request.board.is_some() {
+            return Err(ApiError::invalid(
+                "A proof artboard requires a rendered preview",
+            ));
+        }
         let result = if replay {
             file.replay_action(request.revision, &recipe, &request.targets)
         } else {
@@ -68,6 +100,9 @@ impl Request {
 struct UseAction {
     revision: u64,
     recipe: Value,
+    #[serde(default)]
+    proof: bool,
+    board: Option<String>,
     #[serde(default)]
     targets: BTreeMap<String, String>,
 }
