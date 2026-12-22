@@ -42,12 +42,14 @@ pub(crate) use fill::FillDown;
 mod format;
 mod formula;
 mod freeze;
+mod sparklines;
 mod views;
 pub(crate) use filter::SetRangeFilter;
 use format::CellStyle;
 pub(crate) use format::FormatRange;
 pub use format::{GRID_MAX_DECIMALS, GRID_MAX_STYLED_CELLS};
 pub(crate) use freeze::SetFreezePanes;
+pub(crate) use sparklines::SparklineEdit;
 pub(crate) use views::SheetViewEdit;
 mod pivot;
 pub use pivot::GRID_MAX_PIVOTS;
@@ -321,6 +323,8 @@ pub(super) struct Sheet {
     range_filter: Option<filter::RangeFilter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     views: Vec<views::View>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sparklines: BTreeMap<Address, sparklines::Sparkline>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     xlsx_source_merges: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -397,6 +401,7 @@ fn validate_sheets(sheets: &[Sheet]) -> Result<(), String> {
         ));
     }
     views::validate_all(sheets)?;
+    sparklines::validate(sheets)?;
     chart::validate(sheets)?;
     table::validate(sheets)?;
     pivot::validate(sheets)?;
@@ -490,6 +495,9 @@ fn calculate(sheets: &[Sheet]) -> Result<Vec<CalculatedCells>, String> {
         if !stable {
             return Err("Worksheet filter and subtotal visibility did not settle".into());
         }
+    }
+    for (sheet, cells) in sheets.iter().zip(&result) {
+        sparklines::validate_calculated(sheet, cells)?;
     }
     let text_bytes: usize = result
         .iter()
@@ -617,6 +625,12 @@ impl Docs {
                                 json!(sheet.filtered_rows(cells).unwrap_or_default());
                         }
                     }
+                    if !sheet.sparklines.is_empty() && error.is_none() {
+                        match sheet.sparkline_view(cells, &sheet.sparklines) {
+                            Ok(charts) => info["sparklines"] = charts,
+                            Err(error) => info["sparkline_error"] = json!(error),
+                        }
+                    }
                     if !sheet.views.is_empty() {
                         info["views"] = json!(sheet.views);
                     }
@@ -727,6 +741,7 @@ impl Document {
                 freeze_import_warning: None,
                 range_filter: None,
                 views: Vec::new(),
+                sparklines: BTreeMap::new(),
                 xlsx_source_merges: false,
                 manually_hidden_rows: Default::default(),
                 outline: Default::default(),

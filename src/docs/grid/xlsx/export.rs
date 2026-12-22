@@ -405,6 +405,7 @@ fn worksheet<'a>(
         }
         xml.push_str("</tableParts>");
     }
+    super::sparklines::write(&mut xml, sheet);
     xml.push_str("</worksheet>");
     Ok((xml, any_dynamic))
 }

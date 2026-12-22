@@ -4010,6 +4010,15 @@ impl ProjectFile {
                         "Saved sheet views require an expected revision and their own edit".into(),
                     ));
                 }
+                if changes
+                    .iter()
+                    .any(|change| matches!(change, Change::Sparkline(_)))
+                    && (expected_revision.is_none() || changes.len() != 1)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "Sparklines require an expected revision and their own edit".into(),
+                    ));
+                }
                 if expected_revision.is_none()
                     && changes
                         .iter()

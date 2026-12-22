@@ -29077,6 +29077,7 @@ function sheetStage() {
       <div class="sheet-analysis-tools">
       <button type="button" id="sheet-format-open" aria-label="Format selected cells" aria-haspopup="dialog" title="Format selected cells (Ctrl or ⌘ Shift F)">${icon('type')}<span>Format</span></button>
       <button type="button" id="sheet-charts-open" aria-label="Sheet charts" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8V5"/></svg><span>Charts</span></button>
+      <button type="button" id="sheet-sparkline-open" aria-haspopup="dialog">Sparklines…</button>
       <button type="button" id="sheet-tables-open" aria-label="Sheet tables" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 10h18M9 10v9m6-9v9"/></svg><span>Tables</span></button>
       <button type="button" id="sheet-pivots-open" aria-label="Pivot reports" aria-haspopup="dialog"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 9h16m-11 0v11m4-7h4m-2-2v4"/></svg><span>Pivot</span></button>
       <button type="button" id="sheet-highlight-open" aria-label="Conditional colors" aria-haspopup="dialog"><span>Highlight</span></button>
@@ -29139,6 +29140,7 @@ function sheetStage() {
   ${sheetFormatDialog()}
   ${sheetFreezeDialog()}
   ${SheetViews.markup()}
+  ${SheetSparklines.markup()}
   ${sheetFilterDialog()}
   ${sheetSplitDialog()}
   ${sheetFillDialog()}
@@ -29607,14 +29609,16 @@ function renderSheetGrid() {
       const direct = sheet.styles?.[address]
       const style = highlight ? {...direct, ...highlight} : direct
       const styled = sheetStyleDisplay(style)
+      const sparkline = sheet.sparklines?.[address]
+      const sparkSummary = SheetSparklines.summary(sparkline)
       const display = escape(sheetCellDisplay(cell))
       const outsideList = invalid.has(address)
       const title = cell?.display_warning || (outsideList ? 'Value is outside list choices'
         : cell?.spill_from ? `Spilled from ${cell.spill_from}` : cell?.spill_range ? `Spills into ${cell.spill_range}` : '')
       cells.push(`<div class="sheet-cell${col<pinColumns?' sheet-frozen-column':''}${outsideList ? ' sheet-invalid-list' : ''}${tableClass}${pivotClass}${selected ? ' sheet-selected' : ''}${active ? ' sheet-active' : ''}${draft ? ' sheet-dirty' : ''}${cell?.error ? ' sheet-error' : ''}${sheetColor.test(style?.fill) ? ' sheet-custom-fill' : ''}
         ${typeof cell?.value === 'number' ? ' sheet-number' : ''}" id="sheet-cell-${address}" data-cell="${address}"
-        role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}${outsideList ? ', outside list choices' : ''}${highlight ? ', conditional color' : ''}${cell?.display_warning ? ', ' + escape(cell.display_warning) : ''}"
-        ${title ? `title="${escape(title)}"` : ''} style="left:${columnX(col)}px;${styled}">${display}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
+        role="gridcell" aria-colindex="${col + 2}" aria-selected="${selected}" aria-label="${address}${display ? ' ' + display : ''}${sparkSummary ? ', ' + escape(sparkSummary) : ''}${outsideList ? ', outside list choices' : ''}${highlight ? ', conditional color' : ''}${cell?.display_warning ? ', ' + escape(cell.display_warning) : ''}"
+        ${title ? `title="${escape(title)}"` : ''} style="left:${columnX(col)}px;${styled}">${display}${SheetSparklines.graphic(sparkline)}${cell?.spill_from || cell?.spill_range ? '<i class="sheet-spill" aria-hidden="true"></i>' : ''}</div>`)
     }
     rows.push(`<div class="sheet-data-row${frozen?' sheet-frozen-row':''}" role="row" aria-rowindex="${row + 2}" style="top:${y}px">${cells.join('')}</div>`)
   }
@@ -29743,6 +29747,7 @@ function renderSheets() {
   syncSheetHighlight()
   syncSheetFreezeDialog(sheet)
   SheetViews.sync()
+  SheetSparklines.refresh()
   syncSheetFilter(sheet)
   syncSheetFill()
   syncSheetSort()
@@ -30134,6 +30139,17 @@ function sheetAction(action, value) {
 
 function setupSheets() {
   setupSheetFreeze()
+  SheetSparklines.mount({
+    visible:()=>mode==='docs' && docsView==='sheets',
+    snapshot:()=>({sheet:currentSheet(),project:projectPrefix,revision:doc?.revision,
+      address:sheetAddress(sheetActive),range:$('#sheet-address').value}),
+    working:()=>sheetWorking || busy,
+    error:()=>sheetMessage,
+    preview:(project,revision,change)=>request(project+'/preview-edit',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,change})
+    }),
+    commit:(change,revision)=>sheetEdit([change],revision),
+  })
   SheetViews.mount({
     visible:()=>mode==='docs' && docsView==='sheets',
     snapshot:()=>({sheet:currentSheet(),project:projectPrefix,revision:doc?.revision}),

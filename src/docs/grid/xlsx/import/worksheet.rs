@@ -75,6 +75,7 @@ pub(super) struct Totals {
 #[derive(Default)]
 pub(super) struct ImportedSheet {
     pub(super) cells: BTreeMap<Address, String>,
+    pub(super) sparklines: BTreeMap<Address, super::super::super::sparklines::Sparkline>,
     pub(super) styles: BTreeMap<Address, CellStyle>,
     pub(super) drawing: Option<String>,
     pub(super) tables: Vec<String>,
@@ -90,7 +91,7 @@ pub(super) struct ImportedSheet {
 
 pub(super) fn parse_sheet(
     xml: &str,
-    ns: &str,
+    (ns, sheet_name): (&str, &str),
     strings: &[String],
     styles: &Styles,
     totals: &mut Totals,
@@ -102,6 +103,7 @@ pub(super) fn parse_sheet(
     if !root.has_tag_name((ns, "worksheet")) {
         return Err("invalid worksheet XML".into());
     }
+    let sparklines = super::super::sparklines::read(root, ns, sheet_name)?;
     let list_validation = super::super::validation::read(root, ns, validation)?;
     let highlight_rules = super::super::conditional::read_rules(root, ns, &styles.differential)?;
     let data = child(root, ns, "sheetData")?.ok_or("worksheet lacks sheetData")?;
@@ -231,6 +233,7 @@ pub(super) fn parse_sheet(
     };
     let (freeze_panes, freeze_import_warning) = super::super::panes::read(root, ns);
     let mut result = ImportedSheet {
+        sparklines,
         range_filter,
         source_merges,
         hidden_rows,

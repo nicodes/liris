@@ -153,6 +153,7 @@ impl Document {
         let data = Range::new(Address::new(first, range.start.col()), range.end);
         let cells = &docs.calculated_grid()?[index];
         protect_layout(sheet, range, OPERATION)?;
+        sheet.protect_sparkline_destinations(data, OPERATION)?;
         protect_hidden(sheet, cells, range, OPERATION)?;
         protect_spills(sheet, cells, data, OPERATION)?;
         let mut remaining = 0;

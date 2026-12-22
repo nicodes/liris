@@ -482,6 +482,14 @@ pub(super) fn help() -> Value {
     });
     help["sculpt_routes"] = sculpt_routes_help();
     help["spreadsheet_edits"] = spreadsheet_edits_help();
+    help["sheet_sparklines"] = json!({
+        "read": "GET [PROJECT_PREFIX]/state (docs.sheets[].sparklines)",
+        "preview": "POST [PROJECT_PREFIX]/preview-edit with revision and one sparkline change",
+        "commit": "POST [PROJECT_PREFIX]/edit with revision and the reviewed sparkline change",
+        "set": {"op":"sparkline","sheet":"sheet-1","edit":{"action":"set","charts":[{"cell":"E1","range":"A1:D1","kind":"line","markers":true}]}},
+        "remove": {"op":"sparkline","sheet":"sheet-1","edit":{"action":"remove","cells":["E1"]}},
+        "cli_describe": "liris docs describe preview-sparklines",
+    });
     help["sheet_views"] = json!({
         "read": "GET [PROJECT_PREFIX]/state (docs.sheets[].views)",
         "preview": "POST [PROJECT_PREFIX]/preview-edit with revision and restore change",
@@ -8929,6 +8937,10 @@ fn project_route(path: &str) -> (Option<&str>, &str) {
 fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
     Some(match path {
         "/" => (INDEX, HTML),
+        "/sheet-sparklines.js" => (
+            include_bytes!("../studio/sheet-sparklines.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/sheet-views.js" => (
             include_bytes!("../studio/sheet-views.js"),
             "text/javascript; charset=utf-8",

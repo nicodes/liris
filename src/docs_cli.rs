@@ -23,6 +23,7 @@ pub(crate) mod freeze;
 pub(crate) mod merge_recipients;
 pub(crate) mod pivot;
 pub(crate) mod sort;
+pub(crate) mod sparklines;
 pub(crate) mod structure;
 pub(crate) mod subtotals;
 pub(crate) mod table;
@@ -111,6 +112,10 @@ pub(super) const VERBS: &[&str] = &[
     "clear-range-filter",
     "read-freeze-panes",
     "read-sheet-views",
+    "read-sparklines",
+    "preview-sparklines",
+    "set-sparklines",
+    "remove-sparklines",
     "save-sheet-view",
     "replace-sheet-view",
     "rename-sheet-view",
@@ -723,7 +728,7 @@ pub(super) const IMPORT_FORMATS: &[&str] = &[
 pub(super) const EXPORT_FORMATS: &[&str] = &[
     "txt", "md", "docx", "odt", "rtf", "pdf", "csv", "tsv", "xlsx", "xlsm",
 ];
-pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent, dollar currency and supported custom numeric/calendar formatting. Unknown numeric format codes and built-in IDs are preserved and shown with a warning. The 1904 date system is unsupported. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Literal and absolute range list validation with a dropdown and Stop or Warning behavior round-trips. Workbook names used by list rules resolve to their source ranges. Standard frozen panes round-trip per sheet. Unsupported pane views are omitted with a sheet diagnostic. Numeric comparisons and supported same-sheet conditional expressions exchange as one rectangular range per rule. Other conditional formats are refused. Import refuses unsupported validation rules. Macros and external workbook resources are outside XLSX interchange.";
+pub(super) const XLSX_SCOPE: &str = "XLSX exchanges a workbook of named sheets, cell values, and supported formulas, including same-workbook references and dynamic arrays. Export writes all sheets and their calculated caches. Export rejects unsupported formulas. Export preserves direct bold, italic, single underline, strikethrough, RGB text and fill colors, horizontal alignment, and number, percent, dollar currency and supported custom numeric/calendar formatting. Unknown numeric format codes and built-in IDs are preserved and shown with a warning. The 1904 date system is unsupported. Supported live column, bar, line and area charts exchange as editable definitions. Chart styling and position are omitted. Supported same-sheet sparklines exchange with native x14 definitions and gap handling. Their Accent 1 color uses the receiving application’s default theme on export. Unsupported sparkline features are refused. Pivot reports export as saved cells. Supported named tables retain ranges, styles, banding and emphasis. Import with --without-charts or --without-tables to skip either feature. Both options may be combined. Literal and absolute range list validation with a dropdown and Stop or Warning behavior round-trips. Workbook names used by list rules resolve to their source ranges. Standard frozen panes round-trip per sheet. Unsupported pane views are omitted with a sheet diagnostic. Numeric comparisons and supported same-sheet conditional expressions exchange as one rectangular range per rule. Other conditional formats are refused. Import refuses unsupported validation rules. Macros and external workbook resources are outside XLSX interchange.";
 pub(super) const IMPORT_SHEET_SCOPE: &str = "Adds a new sheet to an existing project as one undoable edit. The name defaults to its ID. Use a .csv or .tsv extension or specify --format, required for stdin. --as-text preserves fields such as 0012, 5.00, TRUE and leading apostrophes as literal text.";
 pub(super) const FIRST_SHEET_NAME: &str = "Sheet 1";
 pub(super) const DELIMITED_SCOPE: &str = "CSV and TSV import creates one editable sheet named Sheet 1 (sheet-1) and treats fields beginning with = or an apostrophe as literal text. CSV auto-detects comma, semicolon or tab and accepts a first-line sep= directive. CSV export retains the sheet’s separator. TSV always uses tab. Export writes only calculated values and errors as CRLF-terminated UTF-8 from A1 through the last used row and column. The rectangle is limited to 16,384 cells, including blanks. Export defaults to the first sheet. Use --sheet ID to select another sheet.";

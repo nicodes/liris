@@ -195,7 +195,7 @@ impl Document {
             }
             let imported = parse_sheet(
                 &source,
-                ns,
+                (ns, name),
                 &strings,
                 &styles,
                 &mut totals,
@@ -205,6 +205,7 @@ impl Document {
             .map_err(|error| format!("XLSX sheet {name:?}: {error}"))?;
             let sheet = &mut document.docs.as_mut().expect("new Docs project").sheets[index];
             sheet.cells = imported.cells;
+            sheet.sparklines = imported.sparklines;
             sheet.styles = imported.styles;
             sheet.list_validation = imported.list_validation;
             sheet.highlight_rules = imported.highlight_rules;

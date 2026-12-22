@@ -6580,3 +6580,26 @@ html[data-reduce-interface-motion] *, html[data-reduce-interface-motion] *::befo
 #cad-arc-dialog :is(input,select){box-sizing:border-box;width:100%;min-width:0}
 #cad-arc-dialog svg{width:100%;height:110px;margin-top:6px}
 #cad-arc-dialog svg[hidden]{display:none}
+
+#sheet-sparkline-dialog {
+  box-sizing: border-box;
+  width: min(34rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#sheet-sparkline-fields { display: grid; gap: .45rem; min-width: 0; margin-block: .65rem; }
+#sheet-sparkline-fields label { display: grid; min-width: 0; gap: .25rem; }
+#sheet-sparkline-fields :is(select,input[type="text"]) { box-sizing: border-box; width: 100%; min-width: 0; }
+#sheet-sparkline-fields .sheet-sparkline-check { display: flex; align-items: center; }
+#sheet-sparkline-proof:not([hidden]) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
+#sheet-sparkline-proof > div { border: 1px solid var(--line); padding: .4rem; min-width: 0; }
+#sheet-sparkline-proof h3 { margin: 0 0 .4rem; font-size: .9rem; }
+#sheet-sparkline-values { max-height: 10rem; overflow: auto; padding-inline-start: 1.65rem; }
+#sheet-sparkline-dialog .cluster { flex-wrap: wrap; margin-block: .6rem; }
+.sheet-sparkline { display: block; width: 100%; height: 100%; fill: currentColor; }
+.sheet-cell > .sheet-sparkline { position: absolute; inset: 4px 7px; width: calc(100% - 14px); height: calc(100% - 8px); pointer-events: none; }
+#sheet-sparkline-proof .sheet-sparkline { height: 3rem; }
+.sheet-sparkline :is(.sheet-sparkline-line,.sheet-sparkline-axis) { fill: none; stroke: currentColor; vector-effect: non-scaling-stroke; }
+.sheet-sparkline-line { stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.sheet-sparkline-axis { opacity: .42; stroke-width: 1; }

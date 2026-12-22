@@ -289,6 +289,7 @@ impl SheetImport {
             freeze_import_warning: None,
             range_filter: None,
             views: Vec::new(),
+            sparklines: BTreeMap::new(),
             xlsx_source_merges: false,
             manually_hidden_rows: Default::default(),
             outline: Default::default(),
@@ -332,6 +333,9 @@ impl Document {
             None if docs.sheets.is_empty() => return Err("document has no Docs sheets".into()),
             None => 0,
         };
+        if !docs.sheets[index].sparklines.is_empty() {
+            return Err("CSV and TSV cannot carry worksheet sparklines. Export as XLSX or remove the sparklines first.".into());
+        }
         let cells = &docs.calculated_grid()?[index];
         let separator = match format {
             Delimiter::Csv => docs.sheets[index].csv_separator,

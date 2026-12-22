@@ -13,7 +13,7 @@ pub use grid::XLSM_VBA_MAX_BYTES;
 pub(crate) use grid::{
     AddHighlightRule, ChartEdit, DistinctRows, FillDown, FormatRange, GroupSubtotals,
     Input as GridInput, PivotEdit, SetFreezePanes, SetListValidation, SetRangeFilter, SheetImport,
-    SheetViewEdit, SortRange, SplitColumn, TableEdit,
+    SheetViewEdit, SortRange, SparklineEdit, SplitColumn, TableEdit,
 };
 pub use grid::{
     DELIMITED_IMPORT_MAX_BYTES, Delimiter, GRID_MAX_CELLS, GRID_MAX_CHART_CATEGORIES,

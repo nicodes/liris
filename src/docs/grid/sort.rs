@@ -192,6 +192,7 @@ impl Document {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let data = Range::new(Address::new(first, range.start.col()), range.end);
+        sheet.protect_sparkline_destinations(data, "Worksheet sort")?;
         let calculated = &docs.calculated_grid()?[index];
         protect_hidden(sheet, calculated, range, "Worksheet sort")?;
         let mut rows = (first..=range.end.row())

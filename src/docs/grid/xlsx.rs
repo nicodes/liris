@@ -5,6 +5,7 @@ mod export;
 mod filters;
 mod import;
 mod panes;
+mod sparklines;
 mod validation;
 
 /// Maximum compressed size accepted by XLSX import.

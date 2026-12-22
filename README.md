@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 7af5e436adc3379b12b053b611b64e7ae3018c4aca0a39833094b3ae96e03c1f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: bf50b65bcac1acb437570b154762c74908d97d62bd0172d9e3000a89fdae229c -->
 
 # Liris
 
@@ -7932,3 +7932,19 @@ liris photo refine-mask portrait.json image --spec "$spec" --if-revision 1
 ```
 
 The example uses source transparency to initialize the mask. On a layer with an existing mask, start at Preview with the current revision. Square uses neighboring maximum or minimum coverage. Round adds a one-pixel radial falloff and has a smaller work budget. Border is expanded minus contracted coverage. Invert complements each stored value. Pixels outside the layer’s mask are transparent. The source image, mask feather, density and enabled state stay editable and unchanged.
+
+### Show a live trend inside a worksheet cell
+
+In **Sheets → Sparklines**, choose a blank destination and a local row or column with two to 128 cells. Choose a line, column or win/loss chart and review the current values before applying. Line markers are optional. Blank, text and error values appear as gaps. Hidden rows are omitted. Sparklines follow recalculated formulas. Removing a sparkline keeps its source data, and Undo restores the chart.
+
+This example uses an existing workbook with worksheet `sheet-1`, revision 1, values across A1:D1 and a blank E1.
+
+```sh
+charts='[{"cell":"E1","range":"A1:D1","kind":"line","markers":true}]'
+liris docs preview-sparklines trends.json sheet-1 '{"action":"set","charts":[{"cell":"E1","range":"A1:D1","kind":"line","markers":true}]}' --if-revision 1
+liris docs set-sparklines trends.json sheet-1 "$charts" --if-revision 1
+liris docs read-sparklines trends.json sheet-1 --if-revision 2
+liris docs export trends.json trends.xlsx --format xlsx
+```
+
+XLSX carries supported same-sheet definitions with individual chart axes. The Accent 1 color uses the receiving app’s default workbook theme. Sort and remove-duplicates leave sparklines at their cell addresses and refuse ranges that would move those destinations. Custom axes, cross-sheet sources and hidden columns are outside the supported exchange subset. Use the native project for Undo. CSV and TSV cannot contain sparklines and refuse to export a worksheet with them.

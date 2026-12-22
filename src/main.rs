@@ -486,6 +486,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| docs_cli::find::describe(verb))
             .or_else(|| docs_cli::freeze::describe(verb))
             .or_else(|| docs_cli::views::describe(verb))
+            .or_else(|| docs_cli::sparklines::describe(verb))
             .or_else(|| docs_cli::filter::describe(verb))
             .or_else(|| docs_cli::fill::describe(verb))
             .or_else(|| docs_cli::sort::describe(verb))
@@ -4443,6 +4444,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "add_sheet",
                 "set_freeze_panes",
                 "sheet_view",
+                "sparkline",
                 "remove_workbook_macros",
                 "rename_sheet",
                 "remove_sheet",
@@ -6184,6 +6186,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Docs && docs_cli::filter::VERBS.contains(&input[0].as_str()) {
         return docs_cli::filter::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Docs && docs_cli::sparklines::VERBS.contains(&input[0].as_str()) {
+        return docs_cli::sparklines::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Docs && docs_cli::views::VERBS.contains(&input[0].as_str()) {
         return docs_cli::views::run(&input[0], &input[1..]);
