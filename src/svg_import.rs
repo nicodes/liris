@@ -112,7 +112,7 @@ impl Document {
         if paint.blend != Blend::Normal {
             return Err("blend modes on the SVG viewport are unsupported".into());
         }
-        for child in importer.visit_children(root, &paint, None, 0)? {
+        for child in importer.visit_children(root, paint)? {
             importer.finish(child, transform)?;
         }
         document.validate()?;
@@ -172,6 +172,29 @@ struct Imported {
     transform: Transform,
 }
 
+// Imported layers and groups are finished in postorder. Keep pending group
+// state in a bounded heap stack so nested SVG cannot multiply visitor frames.
+struct VisitFrame<'a, 'input> {
+    paint: Paint,
+    fallback_id: Option<&'a str>,
+    remaining: std::vec::IntoIter<Node<'a, 'input>>,
+    imported: Vec<Imported>,
+    group: Option<PendingGroup<'a, 'input>>,
+}
+
+struct PendingGroup<'a, 'input> {
+    node: Node<'a, 'input>,
+    fallback_id: Option<&'a str>,
+    name: Option<String>,
+    blend: Blend,
+    opacity: f64,
+    displayed: bool,
+    presentation_matters: bool,
+    transform: Transform,
+    has_mask_paint: bool,
+    mask_id: Option<String>,
+}
+
 fn at_element<T>(
     node: Node<'_, '_>,
     work: impl FnOnce() -> Result<T, String>,
@@ -189,15 +212,62 @@ fn at_element<T>(
 impl Importer<'_, '_> {
     fn visit_children(
         &mut self,
-        node: Node<'_, '_>,
-        paint: &Paint,
-        fallback_id: Option<&str>,
-        depth: usize,
+        root: Node<'_, '_>,
+        paint: Paint,
     ) -> Result<Vec<Imported>, String> {
-        self.validate_child_metadata(node)?;
-        graphics(node)
-            .filter_map(|child| self.visit(child, paint, fallback_id, depth + 1).transpose())
-            .collect()
+        self.validate_child_metadata(root)?;
+        let mut frames = vec![VisitFrame {
+            paint,
+            fallback_id: None,
+            remaining: graphics(root).collect::<Vec<_>>().into_iter(),
+            imported: Vec::new(),
+            group: None,
+        }];
+        loop {
+            let depth = frames.len();
+            let frame = frames.last_mut().expect("root visit frame");
+            if let Some(node) = frame.remaining.next() {
+                if depth > MAX_DEPTH {
+                    return at_element(node, || {
+                        Err(format!(
+                            "SVG nesting exceeds the depth limit of {MAX_DEPTH}"
+                        ))
+                    });
+                }
+                let tag = node.tag_name().name();
+                let paint = at_element(node, || {
+                    if !is_shape(tag) && tag != "g" {
+                        return Err(format!("unsupported SVG element <{tag}>"));
+                    }
+                    Paint::for_node(node, &frame.paint)
+                })?;
+                if tag == "g" {
+                    let nested = at_element(node, || {
+                        validate_attributes(node, tag, self.mode)?;
+                        self.begin_group(node, paint, frame.fallback_id)
+                    })?;
+                    frames.push(nested);
+                } else {
+                    let item =
+                        at_element(node, || self.visit_shape(node, paint, frame.fallback_id))?;
+                    frame.imported.push(item);
+                }
+            } else {
+                let frame = frames.pop().expect("completed visit frame");
+                let Some(group) = frame.group else {
+                    return Ok(frame.imported);
+                };
+                if let Some(item) =
+                    at_element(group.node, || self.finish_group(group, frame.imported))?
+                {
+                    frames
+                        .last_mut()
+                        .expect("group parent visit frame")
+                        .imported
+                        .push(item);
+                }
+            }
+        }
     }
 
     fn validate_child_metadata(&self, node: Node<'_, '_>) -> Result<(), String> {
@@ -215,73 +285,55 @@ impl Importer<'_, '_> {
         Ok(())
     }
 
-    fn visit(
+    fn visit_shape(
         &mut self,
         node: Node<'_, '_>,
-        inherited: &Paint,
+        mut paint: Paint,
         fallback_id: Option<&str>,
-        depth: usize,
-    ) -> Result<Option<Imported>, String> {
-        at_element(node, || {
-            if depth > MAX_DEPTH {
-                return Err(format!(
-                    "SVG nesting exceeds the depth limit of {MAX_DEPTH}"
-                ));
+    ) -> Result<Imported, String> {
+        if self.mode == ImportMode::Stencil
+            && paint.fill == "none"
+            && !paint.authored_fill_rule
+            && node.ancestors().any(|ancestor| {
+                CUT_ANNOTATIONS
+                    .iter()
+                    .any(|name| ancestor.attribute(*name) == Some("cut"))
+            })
+        {
+            // Marked stroke-only contours describe boundaries, not painted regions.
+            paint.fill_rule = FillRule::Evenodd;
+        }
+        let id = self.id(node.attribute("id"), fallback_id);
+        let viewport = (self.document.width, self.document.height);
+        let binding = self.appearance.pattern(&paint.fill);
+        let paint = if binding.is_some() {
+            Paint {
+                fill: "none".into(),
+                ..paint
             }
-            let tag = node.tag_name().name();
-            if !is_shape(tag) && tag != "g" {
-                return Err(format!("unsupported SVG element <{tag}>"));
-            }
-            let mut paint = Paint::for_node(node, inherited)?;
-            if tag == "g" {
-                validate_attributes(node, tag, self.mode)?;
-                return self.visit_group(node, &paint, fallback_id, depth);
-            }
-            if self.mode == ImportMode::Stencil
-                && paint.fill == "none"
-                && !paint.authored_fill_rule
-                && node.ancestors().any(|ancestor| {
-                    CUT_ANNOTATIONS
-                        .iter()
-                        .any(|name| ancestor.attribute(*name) == Some("cut"))
-                })
-            {
-                // Marked stroke-only contours describe boundaries, not painted regions.
-                paint.fill_rule = FillRule::Evenodd;
-            }
-            let id = self.id(node.attribute("id"), fallback_id);
-            let viewport = (self.document.width, self.document.height);
-            let binding = self.appearance.pattern(&paint.fill);
-            let paint = if binding.is_some() {
-                Paint {
-                    fill: "none".into(),
-                    ..paint
-                }
-            } else {
-                paint
-            };
-            let (mut layer, transform) = load_shape(
-                node,
-                id,
-                &paint,
-                viewport,
-                self.mode,
-                self.gradients.paint(&paint.fill)?,
-            )?;
-            layer.pattern = binding;
-            let target = Target::Layer(self.document.layers.len());
-            self.document.layers.push(layer);
-            Ok(Some(Imported { target, transform }))
-        })
+        } else {
+            paint
+        };
+        let (mut layer, transform) = load_shape(
+            node,
+            id,
+            &paint,
+            viewport,
+            self.mode,
+            self.gradients.paint(&paint.fill)?,
+        )?;
+        layer.pattern = binding;
+        let target = Target::Layer(self.document.layers.len());
+        self.document.layers.push(layer);
+        Ok(Imported { target, transform })
     }
 
-    fn visit_group(
+    fn begin_group<'a, 'input>(
         &mut self,
-        group: Node<'_, '_>,
-        paint: &Paint,
-        fallback_id: Option<&str>,
-        depth: usize,
-    ) -> Result<Option<Imported>, String> {
+        group: Node<'a, 'input>,
+        paint: Paint,
+        fallback_id: Option<&'a str>,
+    ) -> Result<VisitFrame<'a, 'input>, String> {
         let name = group
             .attribute("data-name")
             .map(super::presentation::parse_name)
@@ -349,7 +401,49 @@ impl Importer<'_, '_> {
             } else {
                 None
             };
-        let mut children = self.visit_children(content, &child_paint, child_fallback, depth)?;
+        self.validate_child_metadata(content)?;
+        let remaining = if content == group {
+            original_children
+        } else {
+            graphics(content).collect()
+        };
+        Ok(VisitFrame {
+            paint: child_paint,
+            fallback_id: child_fallback,
+            remaining: remaining.into_iter(),
+            imported: Vec::new(),
+            group: Some(PendingGroup {
+                node: group,
+                fallback_id,
+                name,
+                blend,
+                opacity: paint.opacity,
+                displayed: paint.displayed,
+                presentation_matters,
+                transform,
+                has_mask_paint,
+                mask_id,
+            }),
+        })
+    }
+
+    fn finish_group(
+        &mut self,
+        pending: PendingGroup<'_, '_>,
+        mut children: Vec<Imported>,
+    ) -> Result<Option<Imported>, String> {
+        let PendingGroup {
+            node: group,
+            fallback_id,
+            name,
+            blend,
+            opacity,
+            displayed,
+            presentation_matters,
+            transform,
+            has_mask_paint,
+            mask_id,
+        } = pending;
         if children.is_empty() && !has_mask_paint {
             if mask_id.is_some() {
                 return Err("SVG clip requires at least one supported content node".into());
@@ -419,8 +513,8 @@ impl Importer<'_, '_> {
             frame_items: Default::default(),
             name,
             blend,
-            opacity: paint.opacity,
-            visible: paint.displayed,
+            opacity,
+            visible: displayed,
         });
         Ok(Some(Imported { target, transform }))
     }
@@ -1476,6 +1570,48 @@ mod tests {
             Document::from_svg(&source)
                 .unwrap_err()
                 .contains("expanded SVG clip geometry")
+        );
+    }
+
+    #[test]
+    fn imports_content_at_the_depth_limit_and_refuses_the_next_level() {
+        let source = |wrappers: usize| {
+            format!(
+                r##"<svg width="80" height="16">
+                    <defs><clipPath id="mask"><rect id="cutout" width="4" height="4"/></clipPath></defs>
+                    <rect id="behind" width="80" height="16" fill="#135678"/>
+                    {}<g id="deep-clip" clip-path="url(#mask)" opacity=".5">
+                        <rect id="deep-fill" width="7" height="7" fill="#f47c12"/>
+                    </g>{}
+                    <rect id="above" x="75" width="5" height="5" fill="#8de151"/>
+                </svg>"##,
+                r#"<g transform="translate(1 0)">"#.repeat(wrappers),
+                "</g>".repeat(wrappers),
+            )
+        };
+        // Excluding the root, the clipping group and its visible leaf use two levels.
+        let doc = Document::from_svg(&source(MAX_DEPTH - 2)).unwrap();
+        assert_eq!(doc.layers.len(), 4);
+        assert_eq!(doc.layers[0].id, "behind");
+        assert_eq!(doc.layers[2].id, "deep-fill");
+        assert_eq!(doc.layers[3].id, "above");
+        let [group] = doc.groups.as_slice() else {
+            panic!("pure transform wrappers collapse to one editable clipping group");
+        };
+        assert_eq!(group.id, "deep-clip");
+        assert_eq!(group.clip.as_deref(), Some(doc.layers[1].id.as_str()));
+        assert_eq!(group.members[1], "deep-fill");
+        assert_eq!(group.opacity, 0.5);
+        assert_eq!(
+            serde_json::to_value(group.transform).unwrap(),
+            json!([1., 0., 0., 1., (MAX_DEPTH - 2) as f64, 0.])
+        );
+
+        let error = Document::from_svg(&source(MAX_DEPTH - 1)).unwrap_err();
+        assert!(error.starts_with("at <rect> on line "), "{error}");
+        assert!(
+            error.ends_with("SVG nesting exceeds the depth limit of 64"),
+            "{error}"
         );
     }
 
