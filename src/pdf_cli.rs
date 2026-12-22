@@ -257,7 +257,7 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                 option("checked", "true|false", false),
             ],
             "FILE ID --page PAGE --name NAME --type text|checkbox --bounds X0,Y0,X1,Y1 [--multiline BOOL] [--text TEXT | --checked BOOL]",
-            "form.json visitor --page page-3 --name Visitor --type text --bounds 24,60,144,81",
+            "form.json visitor --page page-3 --name Visitor --type text --bounds 24,60,144,81 --if-revision 2",
         ),
         "set-pdf-field" => (
             vec![file, argument("field", "stable-pdf-field-id", true)],

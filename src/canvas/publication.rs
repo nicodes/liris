@@ -283,6 +283,9 @@ fn command(verb: &str) -> Option<&'static Command> {
 }
 
 fn syntax(command: &Command) -> String {
+    if command.verb == "export-indd-rendition" {
+        return "INPUT|- GRAPHIC_UID OUTPUT|-".into();
+    }
     command
         .arguments
         .iter()
@@ -327,6 +330,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 "inspect-indd"
                     | "inspect-indd-stories"
                     | "export-indd-preview"
+                    | "export-indd-rendition"
                     | "inspect-idml"
                     | "inspect-penpot"
                     | "inspect-sketch"
@@ -361,6 +365,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                         | "inspect-indd-stories"
                         | "import-indd-stories"
                         | "export-indd-preview"
+                        | "export-indd-rendition"
                         | "inspect-idml"
                         | "import-idml"
                         | "inspect-penpot"

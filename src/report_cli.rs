@@ -241,15 +241,15 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
             vec![file],
             vec![option("edit", "one-index-edit-json", true)],
             "FILE --edit JSON",
-            r#"field.json --edit '{"kind":"set-index-mark","id":"harbor","mark":{"paragraph":"overview","term":"Harbor"}}'"#,
+            r#"field.json --edit '{"kind":"set-index-mark","id":"harbor","mark":{"paragraph":"overview","term":"Harbor"}}' --if-revision 2"#,
         ),
         "set-report-index" => (
             vec![file],
             vec![option("title", "single-line-text", false)],
             "FILE [--title TITLE]",
-            "field.json --title 'Field index'",
+            "field.json --title 'Field index' --if-revision 1",
         ),
-        "remove-report-index" => (vec![file], vec![], "FILE", "field.json"),
+        "remove-report-index" => (vec![file], vec![], "FILE", "field.json --if-revision 4"),
         "set-report-index-mark" => (
             vec![file, argument("id", "stable-index-mark-id", true)],
             vec![
@@ -257,13 +257,13 @@ pub(super) fn describe(verb: &str) -> Option<Value> {
                 option("term", "visible-index-term", true),
             ],
             "FILE ID --paragraph PARAGRAPH --term TERM",
-            "field.json harbor --paragraph overview --term Harbor",
+            "field.json harbor --paragraph overview --term Harbor --if-revision 2",
         ),
         "remove-report-index-mark" => (
             vec![file, argument("id", "stable-index-mark-id", true)],
             vec![],
             "FILE ID",
-            "field.json harbor",
+            "field.json harbor --if-revision 3",
         ),
         "set-report-contents" => (
             vec![file],
