@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interactive prototypes · Liris</title>
+<meta name="description" content="In Canvas, open Artboard → Prototype. Choose a layer and its trigger, then choose Go to artboard and a destination, or Go back. Save the link. Open Preview artboard to test…">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/guides/prototypes/">
+<meta property="og:title" content="Interactive prototypes · Liris">
+<meta property="og:description" content="In Canvas, open Artboard → Prototype. Choose a layer and its trigger, then choose Go to artboard and a destination, or Go back. Save the link. Open Preview artboard to test…">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/guides/prototypes/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/">Workspaces</a><a href="../../guides/" aria-current="page">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Canvas guides</p><h1>Interactive prototypes</h1></header><nav class="guide-context" aria-label="Guide navigation"><a href="../#canvas">All guides</a><a href="../../workspaces/canvas/">Workspace</a><a href="../../commands/?workspace=canvas">Commands</a></nav><div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#link-artboards-and-preview-a-prototype">Link artboards and preview a prototype</a>
+<a href="#preview-hover-and-press-interactions">Preview hover and press interactions</a>
+<a href="#advance-a-prototype-on-a-timer">Advance a prototype on a timer</a>
+<a href="#open-a-card-over-an-artboard">Open a card over an artboard</a>
+<a href="#branch-on-a-prototype-boolean">Branch on a prototype Boolean</a>
+<a href="#apply-a-color-mode-to-an-artboard">Apply a color mode to an artboard</a>
+<a href="#download-an-offline-prototype">Download an offline prototype</a></nav></aside><article class="article rich"><section class="guide-topic" id="link-artboards-and-preview-a-prototype"><header class="guide-topic-header"><h2><a href="#link-artboards-and-preview-a-prototype">Link artboards and preview a prototype</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2451">README source</a></span></header><p>In Canvas, open <strong>Artboard → Prototype</strong>. Choose a layer and its trigger, then choose <strong>Go to artboard</strong> and a destination, or <strong>Go back</strong>. Save the link. Open <strong>Preview artboard</strong> to test navigation without changing the editor’s artboard or selection. Hotspots can also receive keyboard focus. Restart after another client edits the project.</p>
+<p>Create two screens with a button in the same place on each. Their artboards use different document origins.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas new tour.json --width 240 --height 160
+liris canvas set-board tour.json main --name Home
+liris canvas add-board tour.json detail --name Detail --x 300 --y 0 --width 240 --height 160
+liris draw create tour.json rectangle open --x 12 --y 20 --width 80 --height 46 --fill '#3060ab'
+liris draw create tour.json rectangle home --x 312 --y 20 --width 80 --height 46 --fill '#ea6a37'
+liris canvas set-interaction tour.json open --board main --trigger click --target detail
+liris canvas set-interaction tour.json home --board detail --back
+liris canvas preview tour.json --start main
+liris canvas preview tour.json --start main --click open
+liris canvas preview tour.json --start main --click open --click home
+</code></pre></figure>
+<p>Each preview starts fresh on the specified artboard or the first artboard. It returns the revision, current board, history and active hotspots in paint order, back to front. Replay up to 128 events by layer ID, in command order. Back with empty history stays on the same artboard. An event without an active binding fails. Preview leaves the project unchanged.</p>
+<p>Use <code>liris canvas clear-interaction tour.json open --board main</code> to remove the click link. Specify <code>--trigger hover</code> or <code>--trigger press</code> to clear a different binding. Each layer can have one action per trigger on each artboard, up to 4,096 links in a project. Removing a layer or artboard removes its links. Undo restores them.</p>
+<p>Hotspots use rectangular geometry bounds clipped to the artboard and enclosing mask bounds. Coordinates in preview are local to the displayed artboard. Hidden layers and clip masks are inactive. Transparent artwork can still act as a button. A shape’s unpainted corners inside its bounding box can respond to clicks. SVG and PNG exports show the artwork alone. The native project preserves the links.</p></section><section class="guide-topic" id="preview-hover-and-press-interactions"><header class="guide-topic-header"><h2><a href="#preview-hover-and-press-interactions">Preview hover and press interactions</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2476">README source</a></span></header><p><strong>Hover</strong> runs when the pointer moves onto a hotspot. <strong>Press</strong> runs on the primary pointer or touch down. If that changes screens, releasing does not click the next screen. Use separate hotspots when the same pointer gesture could trigger competing destinations. In the Studio preview and downloaded HTML player, focus a hotspot and press H for hover or P for press. Enter activates the first available action.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas set-interaction tour.json open --board main --trigger hover --target detail
+liris canvas set-interaction tour.json home --board detail --trigger press --back
+liris canvas preview tour.json --hover open --press home --click open
+liris canvas export-prototype tour.json pointer.html
+liris canvas clear-interaction tour.json open --board main --trigger hover
+liris canvas clear-interaction tour.json home --board detail --trigger press
+</code></pre></figure>
+<p>The three events open the detail board, go back and open it again. Omitting <code>--trigger</code> when creating a link selects click.</p></section><section class="guide-topic" id="advance-a-prototype-on-a-timer"><header class="guide-topic-header"><h2><a href="#advance-a-prototype-on-a-timer">Advance a prototype on a timer</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2491">README source</a></span></header><p>Select <strong>Artboard → Prototype → Trigger → After delay</strong>, enter the delay in milliseconds, select a destination and save the link. Both Studio preview and the downloaded player start the timer when the artboard appears. Leaving the board cancels its pending actions.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas set-interaction tour.json open --board main --trigger delay --delay-ms 1800 --target detail
+liris canvas preview tour.json --start main --wait 1799
+liris canvas preview tour.json --start main --wait 1800
+liris canvas preview tour.json --start main --wait 1800 --click home --wait 700
+liris canvas export-prototype tour.json timed-tour.html --start main
+liris canvas clear-interaction tour.json open --board main --trigger delay
+</code></pre></figure>
+<p><code>--wait</code> advances the preview clock immediately. The first preview reports one millisecond remaining. The second reaches the detail screen. The third returns home and leaves 1,100 milliseconds on the new timer. Use delays from 1 to 600,000 milliseconds. <strong>Hover</strong> and <strong>Press</strong> also accept a delay after the gesture. The preview limits automatic loops to 128 events.</p></section><section class="guide-topic" id="open-a-card-over-an-artboard"><header class="guide-topic-header"><h2><a href="#open-a-card-over-an-artboard">Open a card over an artboard</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2506">README source</a></span></header><p>Use <strong>Artboard → Prototype</strong> to open another artboard as an overlay. Choose an anchor and position, then decide whether an outside click closes it. In a preview, only the top card responds to input. Escape dismisses that card. <strong>Swap overlay</strong> replaces it in place.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas new counter.json --width 280 --height 180
+liris canvas add-board counter.json slip --name Receipt --x 320 --y 0 --width 108 --height 80
+liris draw create counter.json rectangle total --x 50 --y 35 --width 58 --height 22 --fill '#176458'
+liris draw create counter.json rectangle paper --x 320 --y 0 --width 108 --height 80 --fill '#f5e8bd'
+liris draw create counter.json rectangle done --x 338 --y 47 --width 70 --height 18 --fill '#d65a37'
+liris canvas set-interaction counter.json total --board main --open-overlay slip --anchor trigger-outside --position bottom-left --dismiss-outside true
+liris canvas set-interaction counter.json done --board slip --close-overlay
+liris canvas preview counter.json --click total
+liris canvas preview counter.json --click total --dismiss-overlay outside
+liris canvas preview counter.json --click total --click done
+liris canvas export-prototype counter.json counter.html
+</code></pre></figure>
+<p>The first result keeps <code>main</code> as the base board. The foreground is <code>slip</code>. Its top left is at (50, 57), just below the button. Both other previews end with no overlay open. You can open up to eight layers of cards. The downloaded player includes overlays and their contents.</p></section><section class="guide-topic" id="branch-on-a-prototype-boolean"><header class="guide-topic-header"><h2><a href="#branch-on-a-prototype-boolean">Branch on a prototype Boolean</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2526">README source</a></span></header><p>In Canvas, open the prototype editor. Define a Boolean and its initial value, add a Set Boolean interaction, then add a branch with matching and else artboards.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris canvas set-prototype-boolean flow.json submitted --name Submitted --initial false --if-revision 1
+liris canvas set-interaction flow.json submit --board main --set-boolean submitted --value true --if-revision 2
+liris canvas set-interaction flow.json continue --board main --branch submitted --value true --then ready --else retry --if-revision 3
+</code></pre></figure>
+<p>The authoring project stores the initial value. Playing a preview changes only that session, and restarting restores the initial values. Offline HTML uses the same rules.</p></section><section class="guide-topic" id="apply-a-color-mode-to-an-artboard"><header class="guide-topic-header"><h2><a href="#apply-a-color-mode-to-an-artboard">Apply a color mode to an artboard</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2538">README source</a></span></header><p>Select an artboard in Canvas and choose <strong>Artboard color mode</strong> in its inspector. Inherit the project mode, choose Base, or assign a named mode. Token-bound layers that cross artboards can render in a different mode on each board. The assignment applies to SVG, PNG, vector PDF pages and offline prototype images. Layered interchange can lose artboard mode assignments.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris canvas set-board-color-mode design.json secondary dusk --if-revision 3
+liris canvas render design.json secondary.png --board secondary --if-revision 4
+liris canvas set-board-color-mode design.json secondary - --if-revision 4
+</code></pre></figure></section><section class="guide-topic" id="download-an-offline-prototype"><header class="guide-topic-header"><h2><a href="#download-an-offline-prototype">Download an offline prototype</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2548">README source</a></span></header><p>In <strong>Artboard → Prototype</strong>, choose <strong>Download player</strong> to start on the active artboard. Open the HTML file in a browser. Use Tab and Enter or click a hotspot to navigate. <strong>Back</strong> returns to the previous screen, <strong>Restart</strong> clears history, and <strong>Hotspots</strong> toggles the hints.</p>
+<p><strong>The file includes every artboard, even unlinked ones.</strong> Review the full artboard list before sharing. The file contains PNGs, artboard names and IDs, and active interaction targets with their triggers and layer IDs. Keep the project for editing.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas boards tour.json
+liris canvas export-prototype tour.json tour.html --start main
+</code></pre></figure>
+<p>The CLI starts on the first board by default. Use <code>-</code> as the output for HTML on stdout. To export a specific revision, add <code>--if-revision N</code>. Each board renders at 1× with the ordinary PNG limits. The player supports up to 64 artboards, 64 million total output pixels and 32 MiB of HTML. Rendering also limits cumulative source image pixels to 240 million and generated SVG work to 256 MiB.</p></section><nav class="guide-pagination" aria-label="Related guides"><div><span>Previous guide</span><a href="../components-and-palettes/">Components, libraries and palettes</a></div><div><span>Next guide</span><a href="../publication-layout/">Publication layout and print</a></div></nav></article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

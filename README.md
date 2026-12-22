@@ -1,10 +1,12 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 4ab60417291beef5d110c656340cc37fe3b05bc5f70a2a78e26b25bb854fd507 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: d137e882e732ca0e0a31c7b71e4c0023ea67d8ebce9b43f4ae08b0c4407637a0 -->
 
 # Liris
 
 Edit artwork, animate layers, mix audio, inspect 3D geometry and write documents in a local project from the shell or Studio.
 
 Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for recording, music patterns and WAV, BWF, AIFF and FLAC clips, `liris sculpt` for sketches and meshes and `liris docs` for text, spreadsheets and slides. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+
+[Quickstart](https://nicodes.github.io/liris/start/) · [Example projects](https://nicodes.github.io/liris/workspaces/) · [Task guides](https://nicodes.github.io/liris/guides/) · [Command reference](https://nicodes.github.io/liris/commands/)
 
 ## Find a command
 
@@ -44,6 +46,8 @@ To work alongside another editor, use the `revision` returned by `inspect` or th
 Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris draw help` for commands and options.
 
 Paths accept absolute M, L, Q, C and Z commands with local coordinates. Segment indices count every command from zero, including M and Z. Point indices count coordinate pairs within a segment from zero. The last pair is the anchor. Earlier pairs are control points. Set the fill and stroke separately using hex colors or `none`. Use `liris draw describe VERB` for structured command details.
+
+The [Liris documentation site](https://nicodes.github.io/liris/) includes editable projects and examples for all seven workspaces. To update the site, edit the generator and example sources in `docs-src/`. On Linux with Python 3.10 or later, run `python3 docs-src/build.py` after `mise run build`. Review the generated `docs/` directory and run `python3 docs-src/build.py --check` to verify it against a fresh build.
 
 ## Open Studio
 

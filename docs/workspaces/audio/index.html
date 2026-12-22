@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audio · Glass current · Liris</title>
+<meta name="description" content="Build a swung pattern with synthesized drums, bass, and keys, repeat it twice on the playlist, and bounce a stereo mix.">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/workspaces/audio/">
+<meta property="og:title" content="Audio · Glass current · Liris">
+<meta property="og:description" content="Build a swung pattern with synthesized drums, bass, and keys, repeat it twice on the playlist, and bounce a stereo mix.">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/audio.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/workspaces/audio/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+<script src="../../assets/preview.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/" aria-current="page">Workspaces</a><a href="../../guides/">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<section class="workspace-hero">
+<div class="workspace-intro">
+<p class="eyebrow">Audio workspace</p>
+<h1>Glass current</h1><p class="lede">Build a swung pattern with synthesized drums, bass, and keys, repeat it twice on the playlist, and bounce a stereo mix.</p>
+<div class="actions">
+<a class="button primary" href="../../examples/audio.json" download>Download audio.json</a>
+<a class="button secondary" href="#build">View commands</a>
+</div></div>
+<figure class="workspace-art"><img id="preview" src="../../examples/audio.png" alt="The left and right waveforms of the two-bar stereo mix, drawn in mint and lavender."><audio controls preload="none" aria-label="Glass current" src="../../examples/audio.wav"></audio><figcaption><a href="../../examples/audio.wav" download>Download audio.wav</a></figcaption></figure>
+</section>
+<div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#open">Open the project</a>
+<a href="#build">Run the example</a>
+<a href="#commands">Commands used</a>
+<a href="#guides">Audio guides</a></nav></aside><article class="article rich">
+<section id="open"><h2>Open the project</h2>
+<p>Follow the <a href="../../start/#build">build instructions</a> if you need the CLI.
+Save <code>audio.json</code> to a new folder and run this command there.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris studio audio.json</code></pre></figure>
+<p>Open the URL printed by Liris. Choose <strong>Audio</strong> in the workspace menu.
+Use <kbd>Ctrl</kbd> + <kbd>C</kbd> in the terminal to stop Studio.</p></section>
+<section id="build"><h2>Run the example</h2>
+<p>To build the same project from scratch, run this in an empty folder with a POSIX shell.
+You can also <a href="../../examples/audio.sh" download>download the script</a>.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris audio new audio.json
+liris audio set-tempo audio.json --bpm 108 --swing 0.35
+liris audio set-beat-synth audio.json keys --waveform sine --attack-ms 5 --release-ms 110 --gain 0.58
+liris audio add-pattern audio.json glass --name 'Glass current'
+liris audio add-note audio.json glass drum --voice kick --start 0 --velocity 0.66
+liris audio add-note audio.json glass tick --voice hat --start 120 --velocity 0.34 --pan -0.35
+liris audio add-note audio.json glass drum-2 --voice kick --start 192 --velocity 0.52
+liris audio add-note audio.json glass low --voice bass --start 0 --length 292 --key 45 --velocity 0.34
+liris audio add-note audio.json glass a --voice keys --start 24 --length 90 --key 69 --pan -0.22
+liris audio add-note audio.json glass c --voice keys --start 96 --length 80 --key 72 --pan 0.28
+liris audio add-note audio.json glass e --voice keys --start 168 --length 116 --key 76 --pan -0.28
+liris audio add-note audio.json glass b --voice keys --start 288 --length 66 --key 71 --pan 0.20
+liris audio place-pattern audio.json first --pattern glass --start 0
+liris audio place-pattern audio.json second --pattern glass --start 384
+liris audio bounce audio.json audio.wav</code></pre></figure>
+<p>The last command returns the export details.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Output</strong><button type="button" class="copy" aria-label="Copy Output code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-json">{
+  "bytes": 853376,
+  "output": "audio.wav",
+  "revision": 13
+}</code></pre></figure>
+</section>
+<section id="commands"><h2>Commands used</h2>
+<ul class="used-commands"><li><a href="../../commands/audio/#new"><code>audio new</code></a></li><li><a href="../../commands/audio/#set-tempo"><code>audio set-tempo</code></a></li><li><a href="../../commands/audio/#set-beat-synth"><code>audio set-beat-synth</code></a></li><li><a href="../../commands/audio/#add-pattern"><code>audio add-pattern</code></a></li><li><a href="../../commands/audio/#add-note"><code>audio add-note</code></a></li><li><a href="../../commands/audio/#place-pattern"><code>audio place-pattern</code></a></li><li><a href="../../commands/audio/#bounce"><code>audio bounce</code></a></li></ul>
+<p><a href="../../commands/?workspace=audio">Search all Audio commands</a></p></section>
+<section id="guides"><h2>Audio guides</h2><ul class="chapter-links"><li><a href="../../guides/record-and-monitor/">Record and monitor a take</a></li><li><a href="../../guides/edit-audio-clips/">Edit audio clips</a></li><li><a href="../../guides/mix-audio/">Tracks, mixer and automation</a></li><li><a href="../../guides/audio-plugins/">Audio effects and plug-in workflows</a></li><li><a href="../../guides/patterns-and-midi/">Patterns, notes and MIDI</a></li></ul></section>
+<nav class="step-links" aria-label="More projects"><a href="../">All workspaces</a>
+<a href="../../guides/?workspace=audio">Search Audio topics</a></nav>
+</article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

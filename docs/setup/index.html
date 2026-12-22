@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tools and troubleshooting · Liris</title>
+<meta name="description" content="Shared commands, application settings, contributor tasks and troubleshooting.">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/setup/">
+<meta property="og:title" content="Tools and troubleshooting · Liris">
+<meta property="og:description" content="Shared commands, application settings, contributor tasks and troubleshooting.">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/setup/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../"><img src="../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../start/">Quickstart</a><a href="../workspaces/">Workspaces</a><a href="../guides/">Guides</a><a href="../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Documentation</p><h1>Setup and shared commands</h1></header><div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#command-line">Discover commands</a>
+<a href="#studio">Open and find projects in Studio</a>
+<a href="#preferences-and-storage">Choose preferences and data locations</a>
+<a href="#optional-tools">Enable optional local tools</a>
+<a href="#contributor-tasks">Build and test a checkout</a>
+<a href="#troubleshooting">Troubleshoot setup and edits</a></nav></aside><article class="article rich"><section id="command-line"><h2>Discover commands</h2><p>Use <code>liris help</code> or <code>liris --help</code> for structured help and workspace status.
+            Use <code>liris WORKSPACE help</code> to list its commands and
+            <code>liris WORKSPACE describe VERB</code> or <code>liris WORKSPACE VERB --help</code>
+            to check a command’s arguments, options, and examples. The <code>vector</code> alias still opens Draw.</p><figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris --version
+liris commands --help
+liris commands --workspace draw --query export --limit 5 --details
+liris draw describe render</code></pre></figure><p><code>liris commands</code> searches by workspace and verb without opening a project.
+            Its default page size is 20. Pass <code>next_offset</code> as <code>--offset</code> to continue
+            until the returned value is <code>null</code>. Add <code>--details</code> for the full command descriptions.
+            Browse the <a href="../commands/">command reference</a>.</p>
+            <p>Most commands report JSON on standard output. Errors use JSON on standard error and a nonzero exit status.
+            Where shown in help, use <code>-</code> to read standard input or write an export to standard output.
+            Supported <code>--progress</code> options send events to standard error.</p>
+            <ul>
+            <li>Use <code>liris preferences --help</code> for host settings, project settings, and keyboard shortcuts.</li>
+            <li>Use <code>liris org status</code> to check whether the Linux local organization service is supported.
+            See <a href="../guides/collaboration-and-history/#share-with-another-organization-on-linux">local organization sharing</a>.</li>
+            <li>Use <code>liris inspect-app --help</code> for authorized local app observations and comparison.
+            See <a href="../guides/local-app-inspection/">local app inspection</a>.</li>
+            </ul></section><section id="studio"><h2>Open and find projects in Studio</h2><p>Start with the example project from <a href="../start/">Quickstart</a>.
+            The browser editor prints its loopback URL as JSON. Open that URL and keep the process running.
+            Press Ctrl+C in the launching terminal to close it.</p><figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris studio list-projects alpine.json --library ./projects
+liris studio alpine.json --library ./projects --title 'Alpine study'</code></pre></figure><p>Use <code>--port N</code> if you need a fixed port, or let Studio choose a free one.
+            Use <code>--library DIR</code> to reuse an existing library and <code>--title NAME</code>
+            to change the starting project’s display title. Studio defaults to a sibling directory named
+            <code>PROJECT.studio-projects</code> and uses the project filename stem as the title.
+            Use <code>liris studio create-project --help</code> to see the arguments for creating a project in a library.
+            The listing and creation commands also work with Studio closed.</p>
+            <p>Browser Studio listens on IPv4 loopback. Open it from a trusted local machine.
+            The desktop package opens its own engine over a private pipe. See
+            <a href="../guides/studio-and-desktop/">Studio and the desktop editor</a>.</p>
+            <ul>
+            <li><code>--sync-root DIR</code> enables explicit publish and pull in an existing trusted folder.
+            See <a href="../guides/collaboration-and-history/#exchange-snapshots-in-a-shared-folder">shared-folder sync</a>.</li>
+            <li><code>--approved-plugin FILE.json</code> enables one explicitly approved local effect.
+            See <a href="../guides/audio-plugins/">audio effects and plug-in workflows</a>.</li>
+            </ul></section><section id="preferences-and-storage"><h2>Choose preferences and data locations</h2><p>Use <code>liris preferences describe host</code>, <code>describe project</code> or
+            <code>describe shortcuts</code> to check fields and revision guards before editing. Startup workspace,
+            reduced motion, and keyboard shortcuts are host settings. The project grid default travels with
+            the project and participates in Undo. See <a href="../guides/studio-and-desktop/#set-local-and-project-preferences">preferences and shortcuts</a>.</p>
+            <p>Set <code>LIRIS_PREFERENCES_FILE</code> to an absolute filename before starting Studio or the CLI
+            to use a separate profile. The default filename is <code>preferences.json</code>.</p>
+            <ul>
+            <li>Linux uses <code>$XDG_CONFIG_HOME/liris/</code> when configured with an absolute directory,
+            or <code>~/.config/liris/</code>.</li>
+            <li>macOS uses <code>~/Library/Application Support/Liris/</code>.</li>
+            <li>Windows uses <code>%LOCALAPPDATA%&#92;Liris&#92;</code>.</li>
+            </ul>
+            <p>Set <code>LIRIS_MEDIA_ROOT</code> to the local folder for linked recordings. Supported CLI commands
+            also accept <code>--media-root DIR</code>. Restoring or moving the media folder only requires pointing
+            Liris at the new root when the relative paths and files still match. Set <code>LIRIS_PROXY_CACHE</code>
+            to an existing separate directory for proxy copies. See
+            <a href="../guides/picture-media/#link-a-recording-in-place">linked media and proxies</a>.</p></section><section id="optional-tools"><h2>Enable optional local tools</h2>
+            <p>Set executable overrides with absolute paths before starting the CLI or Studio. The status
+            commands work without a project.</p><figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris video codec-status
+liris docs pdf-ocr-status
+liris docs pdf-security-status</code></pre></figure><ul>
+            <li>For H.264 or AAC, install FFmpeg and FFprobe on <code>PATH</code> or set
+            <code>LIRIS_FFMPEG</code> and <code>LIRIS_FFPROBE</code>. H.264 export requires libx264.
+            Status checks discovery. See <a href="../guides/picture-media/#exchange-h-264-video-and-aac-audio">compressed video and audio</a>.</li>
+            <li>For PDF OCR, install Tesseract with the required language data. Use <code>PATH</code> or
+            <code>LIRIS_TESSERACT</code>. Check that the requested language appears in the status result.
+            See <a href="../guides/review-and-edit-pdfs/#recognize-text-on-a-scanned-pdf-page">PDF text recognition</a>.</li>
+            <li>For protected PDFs, install qpdf on <code>PATH</code> or set <code>LIRIS_QPDF</code>.
+            For PDF signatures, set <code>LIRIS_PYHANKO_PYTHON</code> to a Python executable with pyHanko installed.
+            See <a href="../guides/review-and-edit-pdfs/#open-a-protected-pdf-and-check-signatures">protected PDFs and signatures</a>.</li>
+            </ul></section><section id="contributor-tasks"><h2>Build and test a checkout</h2><p>Use Mise 2026.9.12 and a native linker. Run setup once from the checkout to install the pinned
+            toolchain and fetch dependencies. The build writes a local executable. On Windows, use <code>liris.exe</code>.</p><figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">mise run help
+mise run setup
+mise run build
+./.artifacts/build/liris --version</code></pre></figure><p>For a development executable without Mise, use Rust 1.94.0 and run
+            <code>cargo build --locked --target-dir target</code>. Run <code>target/debug/liris</code> from the checkout.</p><div class="table-wrap"><table><thead><tr><th scope="col">Task</th><th scope="col">What it does</th></tr></thead><tbody><tr><td><code>mise run help</code></td><td>List the contributor tasks.</td></tr><tr><td><code>mise run setup</code></td><td>Install the locked tools and fetch Cargo dependencies.</td></tr><tr><td><code>mise run build</code></td><td>Build and verify the native CLI in .artifacts/build/.</td></tr><tr><td><code>mise run test</code></td><td>Run the repository checks.</td></tr><tr><td><code>mise run test:lint</code></td><td>Check configuration, workflows, shell scripts, formatting, and Rust diagnostics.</td></tr><tr><td><code>mise run test:unit</code></td><td>Run Rust library, CLI, and Studio tests.</td></tr><tr><td><code>mise run test:security</code></td><td>Scan the source and audit the Cargo lockfile.</td></tr><tr><td><code>mise run test:docs</code></td><td>Check example script syntax and download bytes. On Linux with Python 3.10 or later, also verify the guides, CLI descriptions, example replays, and generated site using the existing build.</td></tr><tr><td><code>mise run fmt</code></td><td>Format Rust source.</td></tr><tr><td><code>mise run clean</code></td><td>Remove local Cargo and native build outputs.</td></tr><tr><td><code>mise run setup:desktop</code></td><td>Fetch and verify the pinned Electron runtime.</td></tr><tr><td><code>mise run build:desktop</code></td><td>Package Studio with the existing native build.</td></tr><tr><td><code>mise run e2e:desktop</code></td><td>Exercise the packaged Studio in a graphical session.</td></tr><tr><td><code>mise run e2e:keyboard</code></td><td>Check keyboard editing with local Playwright CLI and Chromium.</td></tr></tbody></table></div><p>Desktop packaging uses Bash on x86-64 Linux, Apple silicon, or x86-64 Windows.
+            Run <code>mise run build</code> and <code>mise run setup:desktop</code> before packaging.
+            The packaged editor is under <code>.artifacts/desktop/</code>. For the keyboard check,
+            <code>LIRIS_PLAYWRIGHT_CONFIG</code> selects a custom browser configuration and
+            <code>LIRIS_KEYBOARD_PORT</code> sets the test server port. See
+            <a href="../guides/studio-and-desktop/#open-the-desktop-editor">desktop builds and checks</a>.</p></section><section id="troubleshooting"><h2>Troubleshoot setup and edits</h2><ul>
+            <li><strong>Command unavailable.</strong> Check <code>liris --version</code>. From a newly built
+            checkout, use <code>./.artifacts/build/liris</code> or add the executable’s directory to <code>PATH</code>.
+            If Mise reports an untrusted configuration, review <code>mise.toml</code>, run <code>mise trust</code>
+            in the checkout, and retry setup.</li>
+            <li><strong>Revision conflict.</strong> Use <code>liris draw inspect PROJECT</code> or the
+            equivalent workspace command to read the current revision, review the latest state, then pass
+            that revision with <code>--if-revision</code>. See <a href="../start/">Quickstart</a> for a complete edit and Undo.</li>
+            <li><strong>Studio cannot bind the port.</strong> Omit <code>--port</code> or choose a free local
+            port. Open the URL printed by the running process and use the same <code>--library</code> as the project list.</li>
+            <li><strong>Optional export or recognition unavailable.</strong> Run its status command and
+            check the executable, encoder, or language data before retrying. Restart Studio after changing its environment.</li>
+            <li><strong>Export destination already exists.</strong> Choose a new filename. Check the format-specific
+            options with <code>liris WORKSPACE describe VERB</code>.</li>
+            </ul></section></article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../assets/font-notices.txt">Fonts</a><a href="../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

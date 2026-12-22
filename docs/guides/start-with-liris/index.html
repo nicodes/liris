@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Start with Liris · Liris</title>
+<meta name="description" content="From a checkout with Mise 2026.9.12 and a native linker installed, use mise run help for the task list, mise run setup to prepare dependencies, mise run build to build and…">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/guides/start-with-liris/">
+<meta property="og:title" content="Start with Liris · Liris">
+<meta property="og:description" content="From a checkout with Mise 2026.9.12 and a native linker installed, use mise run help for the task list, mise run setup to prepare dependencies, mise run build to build and…">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/guides/start-with-liris/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/">Workspaces</a><a href="../../guides/" aria-current="page">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Shared guides</p><h1>Start with Liris</h1></header><nav class="guide-context" aria-label="Guide navigation"><a href="../#shared">All guides</a><a href="../../start/">Quickstart</a><a href="../../commands/">Commands</a></nav><div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#getting-started">Getting started</a>
+<a href="#find-a-command">Find a command</a></nav></aside><article class="article rich"><section class="guide-topic" id="getting-started"><header class="guide-topic-header"><h2><a href="#getting-started">Getting started</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L26">README source</a></span></header><p>From a checkout with Mise 2026.9.12 and a native linker installed, use <code>mise run help</code> for the task list, <code>mise run setup</code> to prepare dependencies, <code>mise run build</code> to build and verify the executable and <code>mise run test</code> for checks. For a development executable outside Mise, use Rust 1.94.0 with <code>cargo build --locked --target-dir target</code> and run <code>target/debug/liris</code> in place of <code>liris</code> below.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris draw describe create
+liris draw new lake.json --width 960 --height 720
+liris draw create lake.json ellipse sun --x 484 --y 70 --width 292 --height 292 --fill '#fa5737'
+liris draw create lake.json path ridge --x 0 --y 200 --width 960 --height 300 --d 'M 0 300 L 510 0 L 960 300 Z' --fill '#567c66' --stroke '#284333' --stroke-width 2
+liris draw points lake.json ridge
+liris draw move-point lake.json ridge --segment 1 --point 0 --x 480 --y 20
+liris draw select lake.json sun
+liris draw selection lake.json
+liris draw set lake.json @selection --fill '#f6b942'
+liris draw inspect lake.json
+liris draw export lake.json lake.svg --if-revision 5
+</code></pre></figure>
+<p>To work alongside another editor, use the <code>revision</code> returned by <code>inspect</code> or the last successful edit. Append <code>--if-revision N</code> to a project read, export or edit to require that snapshot. The example creates five revisions before exporting. If the saved revision has changed, the CLI reports a conflict before writing output. Inspect the latest state before retrying. A long export uses the snapshot it read at the start.</p>
+<p>Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use <code>liris draw help</code> for commands and options.</p>
+<p>Paths accept absolute M, L, Q, C and Z commands with local coordinates. Segment indices count every command from zero, including M and Z. Point indices count coordinate pairs within a segment from zero. The last pair is the anchor. Earlier pairs are control points. Set the fill and stroke separately using hex colors or <code>none</code>. Use <code>liris draw describe VERB</code> for structured command details.</p>
+<p>The <a href="https://nicodes.github.io/liris/">Liris documentation site</a> includes editable projects and examples for all seven workspaces. To update the site, edit the generator and example sources in <code>docs-src/</code>. On Linux with Python 3.10 or later, run <code>python3 docs-src/build.py</code> after <code>mise run build</code>. Review the generated <code>docs/</code> directory and run <code>python3 docs-src/build.py --check</code> to verify it against a fresh build.</p></section><section class="guide-topic" id="find-a-command"><header class="guide-topic-header"><h2><a href="#find-a-command">Find a command</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L11">README source</a></span></header><p>Use <code>liris commands</code> for the first 20 entries across the seven workspaces. Filter by workspace, search for words in workspace and verb names, or request the complete <code>describe</code> record for each result. Discovery reads no project.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris commands
+liris commands --query 'slide media' --workspace docs
+liris commands --workspace photo --query print --limit 3 --details
+liris commands --limit 10 --offset 10
+</code></pre></figure>
+<p>Each command includes its workspace, verb, syntax and an example. The results are ordered by workspace and verb. All query terms must match. Whitespace, hyphens, underscores and dots separate terms. <code>total</code> counts all matches before paging and <code>count</code> tells you how many are on this page. Pass <code>next_offset</code> as <code>--offset</code> until it is null. Page size can range from 1 to 100.</p>
+<p>In Studio, choose <strong>Find command</strong> or press <strong>Ctrl+Shift+K</strong> (<strong>Command+Shift+K</strong> on Mac). Type a few words such as <code>stack mode</code>, then use the arrow keys to inspect a match. Choose <strong>Copy usage command</strong> to get its <code>describe</code> command, or <strong>Copy example</strong> when available. Replace the sample paths and revision before running it. Linked results can open a control in the active workspace. For example, in Draw, search for <code>set pattern</code> and choose <strong>Open Patterns and live effects</strong>. Use <strong>More results</strong> for the next page. If a result needs a different workspace or an unavailable control, you can still copy its command. Searching and opening a control leave the project unchanged.</p></section><nav class="guide-pagination" aria-label="Related guides"><div><span>Next guide</span><a href="../studio-and-desktop/">Studio and the desktop editor</a></div></nav></article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

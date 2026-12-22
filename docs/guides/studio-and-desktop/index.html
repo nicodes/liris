@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Studio and the desktop editor · Liris</title>
+<meta name="description" content="Run liris studio lake.json after creating the example project. Open the URL in the first JSON line on standard output. Keep the process running while working in the browser.…">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/guides/studio-and-desktop/">
+<meta property="og:title" content="Studio and the desktop editor · Liris">
+<meta property="og:description" content="Run liris studio lake.json after creating the example project. Open the URL in the first JSON line on standard output. Keep the process running while working in the browser.…">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/guides/studio-and-desktop/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/">Workspaces</a><a href="../../guides/" aria-current="page">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Shared guides</p><h1>Studio and the desktop editor</h1></header><nav class="guide-context" aria-label="Guide navigation"><a href="../#shared">All guides</a><a href="../../start/">Quickstart</a><a href="../../commands/">Commands</a></nav><div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#open-studio">Open Studio</a>
+<a href="#open-the-desktop-editor">Open the desktop editor</a>
+<a href="#list-and-create-local-studio-projects-from-the-cli">List and create local Studio projects from the CLI</a>
+<a href="#set-local-and-project-preferences">Set local and project preferences</a>
+<a href="#customize-studio-keyboard-shortcuts">Customize Studio keyboard shortcuts</a></nav></aside><article class="article rich"><section class="guide-topic" id="open-studio"><header class="guide-topic-header"><h2><a href="#open-studio">Open Studio</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L52">README source</a></span></header><p>Run <code>liris studio lake.json</code> after <a href="../start-with-liris/#getting-started">creating the example project</a>. Open the URL in the first JSON line on standard output. Keep the process running while working in the browser. Use Ctrl+C in that terminal to stop it. The editor and its assets are built into Liris.</p>
+<p>Use <strong>CLI setup</strong> in Studio to copy shell commands for the active file. An external agent can use the same file while Studio is open. Studio polls for saved revisions and checks the revision before writing an edit. If another editor saved first, review the updated file and retry the change.</p>
+<p>Use Tab to reach the project menu or the workspace switcher. From Draw, press R for a rectangle or E for an ellipse, then Enter to place it in the center. Use the skip links to reach the layers or the inspector. In <strong>Geometry</strong>, enter dimensions or a position and choose <strong>Apply</strong>. An edit to several fields saves in one step. If another process changes the project, compare the saved values and choose <strong>Review latest</strong> before applying your draft. Press Escape to close the narrow inspector. Use Ctrl+Z to undo and Ctrl+Shift+Z to redo, or Command on macOS. Text fields keep their ordinary editing shortcuts.</p>
+<p>Open the workspace menu in the top left and choose <strong>Canvas</strong> to add or reframe an artboard. Choose <strong>Draw</strong> to edit shapes or <strong>Photo</strong> to work with images. Switching workspaces keeps the same project and artboard. The address bar records the active view. The exported SVG uses that artboard.</p>
+<p>Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.</p>
+<p>The project menu can create drawings, import SVG, JPEG, PNG, ORA, PSD, PSB, WAV, BWF, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named <code>lake.json.studio-projects</code>. Use <code>--library DIR</code> to share an existing Studio library across sessions. Use <code>--title NAME</code> to change the starting project&#x27;s display name and <code>--port 4391</code> to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See <code>liris studio --help</code> for all options.</p></section><section class="guide-topic" id="open-the-desktop-editor"><header class="guide-topic-header"><h2><a href="#open-the-desktop-editor">Open the desktop editor</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L66">README source</a></span></header><p>The desktop window and the browser use the same Studio controls. The desktop app starts its own Rust engine on a private pipe. It opens no listening port. Device access is disabled in this build. Use browser Studio to record from a microphone or MIDI input. Your agent can edit the same file with the CLI. A stale edit prompts you to reload the current project.</p>
+<p>To package a local build, run <code>mise run setup</code> and <code>mise run build</code> first. Then run these commands from the repository root on x86-64 Linux, Apple silicon or x86-64 Windows with Bash. The setup step downloads and verifies the pinned Electron runtime. The packaging step uses the CLI you already built.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">mise run setup:desktop
+mise run build:desktop
+</code></pre></figure>
+<p>The build prints the executable path. Open it to choose a project, or pass the path to an existing JSON project. For example, on Linux you can open the drawing from <a href="../start-with-liris/#getting-started">Getting started</a> with a separate project library.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">editor=".artifacts/desktop/$(cat .artifacts/desktop/linux-x64.current)/editor"
+mkdir -p studio-library
+"$editor/liris-studio" lake.json --library studio-library --title "Lake study"
+</code></pre></figure>
+<p>For macOS the bundle is <code>Liris Studio.app</code>. For Windows, launch <code>Liris Studio.exe</code>. These are development builds. The macOS build uses an ad hoc signature.</p>
+<p>To check a package with a graphical session, use <code>mise run e2e:desktop</code>. It edits a disposable drawing, makes a concurrent CLI edit, checks the export and reopens the file. On Linux you can use <code>xvfb-run -a mise run e2e:desktop</code> with a working Chromium sandbox. For the separate browser keyboard check, install Playwright CLI and Chromium and run <code>mise run e2e:keyboard</code>. Set <code>LIRIS_PLAYWRIGHT_CONFIG</code> for a custom browser configuration and <code>LIRIS_KEYBOARD_PORT</code> to change the default port of 4508.</p></section><section class="guide-topic" id="list-and-create-local-studio-projects-from-the-cli"><header class="guide-topic-header"><h2><a href="#list-and-create-local-studio-projects-from-the-cli">List and create local Studio projects from the CLI</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L144">README source</a></span></header><p>Use the same primary project and optional library directory as the Studio session. The local commands work with Studio open or closed.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris studio list-projects drawing.json --library ./projects
+liris studio create-project drawing.json --library ./projects --name "Cover study" --width 960 --height 540
+liris studio list-projects drawing.json --library ./projects --filter "cover"
+</code></pre></figure>
+<p>The CLI returns each project’s ID, picker URL and absolute native project path. Use the returned path with the workspace CLI and pass the expected revision when editing a project open in Studio. The HTTP picker still returns only existing browser metadata. Listing a missing library returns the primary project without creating storage. Duplicate names remain separate UUIDs. In Studio, <strong>Filter projects by name</strong> narrows the picker and lists a distinguishing ID for duplicates.</p></section><section class="guide-topic" id="set-local-and-project-preferences"><header class="guide-topic-header"><h2><a href="#set-local-and-project-preferences">Set local and project preferences</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L156">README source</a></span></header><p>Choose <strong>Preferences</strong> from the project menu. Startup workspace and reduced motion belong to the local profile. A workspace link opens that workspace even when the profile has another preference. The grid default travels with the project and participates in Undo. Toggle the grid for a temporary change, then select <strong>Use project grid</strong> to restore the saved choice.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris preferences describe host
+liris preferences describe session
+liris draw new grid-study.json --width 500 --height 300
+liris preferences set project grid-study.json --show-grid false --if-revision 0
+liris preferences show project grid-study.json
+liris preferences reset project grid-study.json --if-revision 1
+</code></pre></figure>
+<p>For an isolated session, set <code>LIRIS_PREFERENCES_FILE</code> to an absolute path for both Studio and the CLI. Use <code>liris preferences show host</code> to read its revision before saving. For example, <code>liris preferences set host --if-revision 0 --startup-workspace photo --motion reduce</code> initializes a fresh profile. The project revision stays unchanged.</p></section><section class="guide-topic" id="customize-studio-keyboard-shortcuts"><header class="guide-topic-header"><h2><a href="#customize-studio-keyboard-shortcuts">Customize Studio keyboard shortcuts</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L171">README source</a></span></header><p>Open <strong>Preferences → Keyboard shortcuts</strong>. Choose one of the listed Draw tools, Onion skin, or Video timeline navigation actions. Enter a letter or Shift+letter and select <strong>Save shortcut</strong>. Video seeks also accept arrows, Home, and End with optional Shift. The editor refuses conflicts in overlapping workspaces and keeps browser-modifier combinations outside the configurable set. <strong>Reset selected shortcut</strong> restores one default. <strong>Reset all shortcuts</strong> preserves other host preferences.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris preferences show shortcuts
+liris preferences set shortcuts --id draw.pen --key q --if-revision 4
+liris preferences reset shortcuts --id draw.pen --if-revision 5
+</code></pre></figure>
+<p>The CLI and Studio use the same host profile and revision. Open Preferences or open a new Studio view to see changes made externally. Shortcuts do not run while composing text, typing in an editable control, or using an open modal dialog.</p></section><nav class="guide-pagination" aria-label="Related guides"><div><span>Previous guide</span><a href="../start-with-liris/">Start with Liris</a></div><div><span>Next guide</span><a href="../collaboration-and-history/">Collaboration and project history</a></div></nav></article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

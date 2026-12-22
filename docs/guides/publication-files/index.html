@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Publication exchange and recovery · Liris</title>
+<meta name="description" content="In Canvas, open Projects → Package publication and review the contents. The ZIP contains a fresh editable publication.json, deduplicated artwork PNGs and a manifest with hashes…">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/guides/publication-files/">
+<meta property="og:title" content="Publication exchange and recovery · Liris">
+<meta property="og:description" content="In Canvas, open Projects → Package publication and review the contents. The ZIP contains a fresh editable publication.json, deduplicated artwork PNGs and a manifest with hashes…">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/guides/publication-files/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/">Workspaces</a><a href="../../guides/" aria-current="page">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Canvas guides</p><h1>Publication exchange and recovery</h1></header><nav class="guide-context" aria-label="Guide navigation"><a href="../#canvas">All guides</a><a href="../../workspaces/canvas/">Workspace</a><a href="../../commands/?workspace=canvas">Commands</a></nav><div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#package-an-editable-publication">Package an editable publication</a>
+<a href="#hand-off-an-editable-publication-table">Hand off an editable publication table</a>
+<a href="#exchange-an-editable-publication">Exchange an editable publication</a>
+<a href="#publish-a-book-or-a-slide-deck">Publish a book or a slide deck</a>
+<a href="#prepare-a-cmyk-print-file">Prepare a CMYK print file</a></nav></aside><article class="article rich"><section class="guide-topic" id="package-an-editable-publication"><header class="guide-topic-header"><h2><a href="#package-an-editable-publication">Package an editable publication</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2086">README source</a></span></header><p>In Canvas, open <strong>Projects → Package publication</strong> and review the contents. The ZIP contains a fresh editable <code>publication.json</code>, deduplicated artwork PNGs and a manifest with hashes and uses. Hidden layers, off-page artwork, parent pages and unplaced editable text remain in the editable copy. Undo history, named versions and sync or review state are omitted. The usual printable RGB proof is included unless you turn it off. Confirm that you may share any embedded custom fonts, then download the reviewed ZIP.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris canvas preview-publication-package book.json --if-revision 4 &gt; review.json
+plan=$(python3 -c 'import json; print(json.load(open("review.json"))["plan"])')
+liris canvas export-publication-package book.json handoff.zip --if-revision 4 --plan "$plan"
+</code></pre></figure>
+<p>Supply the same options to both commands. Use <code>--proof false</code> for an editable-only ZIP or <code>--acknowledge-fonts true</code> when the review lists shareable custom fonts. Resolve missing imported artwork first. Package export uses only saved, embedded artwork and writes to a new ZIP path.</p></section><section class="guide-topic" id="hand-off-an-editable-publication-table"><header class="guide-topic-header"><h2><a href="#hand-off-an-editable-publication-table">Hand off an editable publication table</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2098">README source</a></span></header><p>An IDML table belongs at a paragraph boundary in a text thread. In Canvas, review the number of editable tables and any font substitutions when you open an IDML file. Use <strong>Tables</strong> to edit cells. Review <strong>Export IDML</strong> before handing the document back.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas new timings.json --width 360 --height 480
+liris canvas start-publication timings.json --width-mm 105 --height-mm 148 --start-side left
+liris canvas set-parent timings.json parent-a --folios false
+liris canvas add-story-style timings.json ink --name Ink --size 12 --leading 1.3 --fill '#203949'
+liris canvas add-story timings.json hours --name Hours --style ink --text 'Doors open ten minutes before the talk.'
+liris canvas add-story-frame timings.json panel --name Panel --page page-1 --story hours --rect-mm 8,12,89,100,1
+liris canvas add-story-table timings.json hours hall --name Hall --anchor 0 --rows 2 --columns 2 --width-mm 84 --header-rows 1
+liris canvas set-table-cell timings.json hall A1 --text Room
+liris canvas set-table-cell timings.json hall B1 --text Doors
+liris canvas set-table-cell timings.json hall A2 --text Auditorium
+liris canvas set-table-cell timings.json hall B2 --text 17:50
+liris canvas inspect-idml-export timings.json --if-revision 10
+liris canvas export-idml timings.json hall.idml --if-revision 10
+liris canvas inspect-idml hall.idml
+liris canvas import-idml handoff.json hall.idml
+liris canvas read-stories handoff.json
+</code></pre></figure>
+<p>Check the returned table ID before calling <code>set-table-cell</code> on the new project. Column widths, row heights, repeating headers, ordinary merges, plain cell text, alignment, solid colors and uniform padding and borders are supported. A merge with hidden values or hidden formatting must be split before export. Imports reject overlapping cells, footer rows and unsupported styles such as diagonal strokes. Acknowledging other losses does not override those checks.</p></section><section class="guide-topic" id="exchange-an-editable-publication"><header class="guide-topic-header"><h2><a href="#exchange-an-editable-publication">Exchange an editable publication</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2129">README source</a></span></header><p>In Canvas, open the project menu and choose <strong>Open InDesign file</strong> or <strong>Add IDML publication</strong>. Adding a publication requires a project without one and can be undone. Choose <strong>Export IDML</strong> on the publication to inspect the editable contents and any conversion warnings.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas new almanac.json --width 480 --height 640
+liris canvas start-publication almanac.json --width-mm 105 --height-mm 148 --start-number 4 --start-side left
+liris canvas set-parent almanac.json parent-a --folios false
+liris canvas add-page almanac.json evening --name 'Evening' --parent parent-a
+liris canvas add-story-style almanac.json ink --name 'Marine' --size 19 --leading 1.3 --fill '#145a74'
+liris canvas add-story almanac.json entry --name 'The tidal pool' --style ink --text 'A crab hides beneath a silver fan of kelp. Below it, one long strand of sea lettuce traces the current. A small wave covers the pool and the crab is gone.'
+liris canvas add-story-frame almanac.json head --name 'First lines' --page page-1 --story entry --rect-mm 14,22,76,18,1
+liris canvas add-story-frame almanac.json rest --name 'Last lines' --page evening --rect-mm 14,22,76,98,1
+liris canvas link-story-frame almanac.json head rest
+liris canvas inspect-idml-export almanac.json
+liris canvas export-idml almanac.json almanac.idml --if-revision 8
+liris canvas inspect-idml almanac.idml
+liris canvas import-idml reflow.json almanac.idml
+liris canvas read-stories reflow.json
+liris canvas export-proof reflow.json spread.pdf --layout spreads
+</code></pre></figure>
+<p>The imported manuscript stays editable across two linked frames. The PDF shows the full spread. Review the warnings before using <code>--allow-loss true</code> for a conversion. For an existing project use <code>place-idml</code> with its current revision.</p>
+<p>The IDML subset covers uniform page sizes, facing pages, simple parent artwork, named paragraph styles, text threads, rectangles and ellipses. A manuscript can have a default style with overrides on individual paragraphs. Font substitution and omitted artwork appear in the report. Other editors can rename stories or supply default styles. Linked media and broken frame threads are unsupported.</p>
+<p>To style one paragraph in the story editor, choose its number in <strong>Paragraph style</strong>, select the style and choose <strong>Save paragraph style</strong>. Count from one, including empty paragraphs. This example gives the heading a larger type size and a different ink.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas new herb-book.json --width 420 --height 520
+liris canvas start-publication herb-book.json --width-mm 105 --height-mm 148 --layout single
+liris canvas set-parent herb-book.json parent-a --folios false
+liris canvas add-story-style herb-book.json title --name 'Heading' --size 27 --leading 1.2 --fill '#a6503c'
+liris canvas add-story herb-book.json flora --name 'Field notes' --text "$(printf 'Rosemary\nThe long green leaves have a pale underside.')"
+liris canvas set-story-paragraph-style herb-book.json flora 1 --style title
+liris canvas add-story-frame herb-book.json opening --name 'Opening' --page page-1 --rect-mm 12,16,81,82 --story flora
+liris canvas export-idml herb-book.json plants.idml
+liris canvas import-idml planted.json plants.idml
+liris canvas read-stories planted.json
+</code></pre></figure>
+<p>Omit <code>--style</code> from <code>set-story-paragraph-style</code> to return to the manuscript default.</p>
+<p>For a paragraph with one consistent size and color override, importing IDML creates a style for its effective appearance. Read <code>liris canvas read-stories reflow.json</code> to find the style attached to a paragraph. Use <code>set-story-style</code> with the returned ID to edit it. Different overrides on the same named source style can produce different editable styles.</p></section><section class="guide-topic" id="publish-a-book-or-a-slide-deck"><header class="guide-topic-header"><h2><a href="#publish-a-book-or-a-slide-deck">Publish a book or a slide deck</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2333">README source</a></span></header><p>Choose <strong>Projects → Export publication</strong> in Canvas. A reflowable EPUB follows the stories, including text without a frame. Fixed-layout EPUB keeps each page at its original size. The PowerPoint export turns supported shapes and composed text boxes into editable slide elements. Check the conversion report for omissions before you export.</p>
+<p>Use <a href="../publication-files/#exchange-an-editable-publication">the almanac from the previous example</a>. Select a page by its one-based position in the publication, even if the printed folio starts on a different number.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas inspect-publication-export almanac.json --format epub
+liris canvas export-publication almanac.json tides.epub --title 'A walk at low tide' --language en
+liris canvas export-publication almanac.json plates.epub --format fixed-epub --title 'A walk at low tide'
+liris canvas inspect-publication-export almanac.json --format pptx --pages 1-2
+liris canvas export-publication almanac.json tides.pptx --pages 1-2 --if-revision 8
+</code></pre></figure>
+<p>If the report lists losses you can accept, repeat the export with <code>--allow-loss true</code>. The source stays editable.</p></section><section class="guide-topic" id="prepare-a-cmyk-print-file"><header class="guide-topic-header"><h2><a href="#prepare-a-cmyk-print-file">Prepare a CMYK print file</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2349">README source</a></span></header><p>Get a CMYK output profile from your print provider and save it as <code>printer.icc</code>. Use <strong>Projects → CMYK press PDF</strong> to choose the profile, check trim and bleed, and add marks. Extend the artwork beyond the trim if it should reach the edge.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas inspect-press-pdf almanac.json --profile printer.icc --bleed-mm 3 --crop-marks true
+liris canvas export-press-pdf almanac.json press.pdf --profile printer.icc --bleed-mm 3 --crop-marks true --scale 3 --if-revision 8
+</code></pre></figure>
+<p>Press export converts flattened pages to CMYK and embeds the output profile with PDF/X-4 intent metadata. Scale 3 renders at 288 pixels per inch. Review the result with your printer’s preflight tool for full conformance. Use <code>export-proof</code> for an RGB proof without a printer profile.</p></section><nav class="guide-pagination" aria-label="Related guides"><div><span>Previous guide</span><a href="../publication-layout/">Publication layout and print</a></div><div><span>Next guide</span><a href="../recover-publications/">Recover publications and linked artwork</a></div></nav></article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

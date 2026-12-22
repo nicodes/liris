@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tables, sorting and worksheet analysis · Liris</title>
+<meta name="description" content="Open Docs → Sheets, select a header row and at least one data row, then open Tables. Choose a name, style and banding options and select Create table. To resize, select the new…">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/guides/worksheet-analysis/">
+<meta property="og:title" content="Tables, sorting and worksheet analysis · Liris">
+<meta property="og:description" content="Open Docs → Sheets, select a header row and at least one data row, then open Tables. Choose a name, style and banding options and select Create table. To resize, select the new…">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/guides/worksheet-analysis/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/">Workspaces</a><a href="../../guides/" aria-current="page">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Docs guides</p><h1>Tables, sorting and worksheet analysis</h1></header><nav class="guide-context" aria-label="Guide navigation"><a href="../#docs">All guides</a><a href="../../workspaces/docs/">Workspace</a><a href="../../commands/?workspace=docs">Commands</a></nav><div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#turn-a-range-into-a-named-table">Turn a range into a named table</a>
+<a href="#sort-a-worksheet-range">Sort a worksheet range</a>
+<a href="#filter-a-worksheet-range">Filter a worksheet range</a>
+<a href="#freeze-worksheet-panes">Freeze worksheet panes</a>
+<a href="#save-and-restore-named-worksheet-views">Save and restore named worksheet views</a>
+<a href="#remove-duplicate-worksheet-rows">Remove duplicate worksheet rows</a>
+<a href="#create-a-linked-subtotal-worksheet">Create a linked subtotal worksheet</a>
+<a href="#summarize-a-range-with-a-pivot-report">Summarize a range with a pivot report</a>
+<a href="#inspect-records-behind-a-pivot-value">Inspect records behind a pivot value</a>
+<a href="#chart-a-range">Chart a range</a>
+<a href="#show-a-live-trend-inside-a-worksheet-cell">Show a live trend inside a worksheet cell</a></nav></aside><article class="article rich"><section class="guide-topic" id="turn-a-range-into-a-named-table"><header class="guide-topic-header"><h2><a href="#turn-a-range-into-a-named-table">Turn a range into a named table</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L6745">README source</a></span></header><p>Open <strong>Docs → Sheets</strong>, select a header row and at least one data row, then open <strong>Tables</strong>. Choose a name, style and banding options and select <strong>Create table</strong>. To resize, select the new range, choose the existing table in <strong>Tables</strong> and apply <strong>Use selection</strong>. The new range must overlap the old one and keep the same header row. <strong>Convert to range</strong> keeps cell contents, formulas and direct formatting.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris docs new shop.json
+liris docs add-sheet shop.json catalog --name Products
+liris docs set-range shop.json catalog A1 --values '[["Item","Units","Price","Value"],["Tea",4,3,"=B2*C2"],["Cocoa",2,5,"=B3*C3"]]'
+liris docs add-table shop.json catalog stock --range A1:D3 --name Inventory
+liris docs read-table shop.json catalog stock
+liris docs set-table shop.json catalog stock --range A1:D4 --style TableStyleMedium9 --first-column true
+liris docs set-range shop.json catalog A4 --values '[["Coffee",3,7,"=B4*C4"]]'
+liris docs read-table shop.json catalog stock
+liris docs remove-table shop.json catalog stock
+liris docs undo shop.json
+</code></pre></figure>
+<p>Use the table ID (<code>stock</code>) for edits even after a rename. <code>read-table</code> returns the revision, sheet ID, table settings, resolved column names and calculated rows without the header. Inspect <code>docs.sheets[].tables</code> to list definitions. Valid styles are <code>TableStyleMedium2</code> (default), <code>TableStyleMedium4</code>, <code>TableStyleMedium9</code> and <code>TableStyleLight9</code>. Set <code>--banded-rows</code>, <code>--banded-columns</code>, <code>--first-column</code> and <code>--last-column</code> to <code>true</code> or <code>false</code>.</p>
+<p>Headers become literal text. Blank headings get a name such as <code>Column3</code>. Duplicates gain a numeric suffix, ignoring case. Prefix a numeric heading with an apostrophe to keep leading zeros. Formula and spill headers are rejected. Table names must be unique across the workbook, ignoring case. Start with an ASCII letter or underscore, then use ASCII letters, digits, underscores and periods. Cell references, <code>R</code> and <code>C</code> are reserved. Table names and headings each allow up to 255 UTF-8 bytes.</p>
+<p>Tables cannot overlap. A workbook accepts up to 32 tables, each covering at most 16,384 positions. Table formulas use ordinary cell addresses. Structured references, total rows, filters and sorting are outside this workflow. XLSX preserves supported tables by name, including their ranges, headers, style, banding and column emphasis. CSV and TSV only contain cell values.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris docs export shop.json catalog.xlsx
+liris docs import catalog-copy.json catalog.xlsx
+liris docs read-table catalog-copy.json sheet-1 table-1
+liris docs import catalog-cells.json catalog.xlsx --without-tables
+</code></pre></figure>
+<p>On import, each sheet gets new table IDs starting at <code>table-1</code>. Find them with <code>liris docs inspect catalog-copy.json</code>. The table above keeps its name <code>Inventory</code>.</p></section><section class="guide-topic" id="sort-a-worksheet-range"><header class="guide-topic-header"><h2><a href="#sort-a-worksheet-range">Sort a worksheet range</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L585">README source</a></span></header><p>Select a rectangle in Docs Sheets and open <strong>Sort range</strong>. Choose whether the first row is a header, then add up to four column keys in priority order. Preview shows which original rows will move and their new locations. Ties stay in the same order.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris docs preview-sort-range stock.json sheet-1 A1:E6 --header --key B:asc --key C:desc --if-revision 7
+liris docs sort-range stock.json sheet-1 A1:E6 --header --key B:asc --key C:desc --if-revision 7
+</code></pre></figure>
+<p>Ascending groups numbers, case-insensitive text, and booleans. Descending reverses the comparison. Blanks stay last in either direction. Row inputs and direct styles move only within the selected rectangle. Relative formula rows shift and anchored rows keep their addresses. Outside formulas can recalculate. Hidden rows, table intersections, merged-sheet imports, pivot output, array spills and calculated keys that change when moved block the sort. Undo restores the earlier order.</p></section><section class="guide-topic" id="filter-a-worksheet-range"><header class="guide-topic-header"><h2><a href="#filter-a-worksheet-range">Filter a worksheet range</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L608">README source</a></span></header><p>In Docs Sheets, open <strong>Filter rows</strong> and enter a range that includes the header. Match whole text values or blanks, or choose a comparison for numeric cells. Each displayed data row must match every configured column. Row numbers and addresses stay tied to the original worksheet. <strong>Clear filter</strong> reveals filtered rows and keeps independently hidden rows. Undo restores the prior filter.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris docs set-range-filter inventory.json sheet-1 '{"range":"A1:C6","criteria":[{"column":"B","condition":{"kind":"text","values":["North"]}},{"column":"C","condition":{"kind":"number","operator":"greater_than","value":3}}]}' --if-revision 0
+liris docs read-range-filter inventory.json sheet-1 --if-revision 1
+liris docs export inventory.json filtered.xlsx --format xlsx
+liris docs clear-range-filter inventory.json sheet-1 --if-revision 1
+</code></pre></figure>
+<p>XLSX keeps the active worksheet filter and the underlying rows. Numeric comparisons use actual numeric cells and calculated results. CSV and TSV still include all rows. Sort state, active table filters, date groups and color criteria are outside this exchange. XLSX can distinguish independent hiding only where a row passes the filter or falls outside its range.</p></section><section class="guide-topic" id="freeze-worksheet-panes"><header class="guide-topic-header"><h2><a href="#freeze-worksheet-panes">Freeze worksheet panes</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L621">README source</a></span></header><p>In <strong>Docs → Sheets → Freeze panes</strong>, use the active cell, freeze the top row or first column, or enter the first scrolling cell. Rows above and columns left of that cell stay visible when there is room. The app keeps the saved boundary even if the window is too small to show a frozen region alongside scrolling cells.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris docs read-freeze-panes budget.json sheet-1 --if-revision 8
+liris docs set-freeze-panes budget.json sheet-1 B2 --if-revision 8
+liris docs clear-freeze-panes budget.json sheet-1 --if-revision 9
+</code></pre></figure>
+<p>Workbook notes and cell inputs stay unchanged. Each sheet saves its own boundary, and A1 clears both axes. XLSX exchanges ordinary frozen panes. If an imported worksheet has a split, combined split and frozen, or ambiguous pane layout, the cells open with a diagnostic and the unsupported view is omitted.</p></section><section class="guide-topic" id="save-and-restore-named-worksheet-views"><header class="guide-topic-header"><h2><a href="#save-and-restore-named-worksheet-views">Save and restore named worksheet views</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L7943">README source</a></span></header><p>Choose <strong>Saved views</strong> in a worksheet to save its current frozen panes and range filter under a name. Review a saved view before restoring it. The filter uses current cell values, including calculated formulas, and the review reports which data rows will be visible. Rename or replace a view to keep its stable ID. Undo restores the previous settings in one step.</p>
+<p>This example starts from a sheet with panes frozen at B2. It changes the panes to C2 before restoring the saved view.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris docs save-sheet-view inventory.json sheet-1 north 'North inventory' --if-revision 4
+liris docs read-sheet-views inventory.json sheet-1 --if-revision 5
+liris docs set-freeze-panes inventory.json sheet-1 C2 --if-revision 5
+liris docs preview-sheet-view inventory.json sheet-1 north --if-revision 6
+liris docs restore-sheet-view inventory.json sheet-1 north --if-revision 6
+</code></pre></figure>
+<p>Saved views belong to a single worksheet in the native project. XLSX carries the active supported freeze boundary and filter. Saved names, zoom and cell selection are outside XLSX exchange. Restoring a view leaves cell inputs, formatting, charts and manually hidden rows in place.</p></section><section class="guide-topic" id="remove-duplicate-worksheet-rows"><header class="guide-topic-header"><h2><a href="#remove-duplicate-worksheet-rows">Remove duplicate worksheet rows</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L574">README source</a></span></header><p>Select the rectangle to compact and open <strong>Remove duplicates</strong> in Docs Sheets. Mark the first row as a header if needed, then add the key columns. Preview shows which original rows match, which first occurrences stay, and where the kept rows will go. The selected columns compact in place and the vacated cells at the end clear.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris docs preview-distinct-rows stock.json sheet-1 A1:C7 --header --key A --key B --if-revision 7
+liris docs distinct-rows stock.json sheet-1 A1:C7 --header --key A --key B --if-revision 7
+</code></pre></figure>
+<p>Keys compare calculated values as case-insensitive text without trimming. The number 2 matches text “2.” A blank cell matches empty text. Kept formulas retain their original references, so review changed results before applying. A calculation error in a key or a surviving key that changes during compaction blocks the edit. Hidden rows, imported merges, table intersections, pivot output and array spills also block it. One Undo restores the earlier cells and styles.</p></section><section class="guide-topic" id="create-a-linked-subtotal-worksheet"><header class="guide-topic-header"><h2><a href="#create-a-linked-subtotal-worksheet">Create a linked subtotal worksheet</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L563">README source</a></span></header><p>In Docs Sheets, open <strong>Subtotals</strong>. Choose the source range, grouping column, value columns and function. The preview shows each consecutive group and its source rows. Apply creates a new worksheet with real detail links, group subtotals and a grand total. Edits to source values recalculate the report. Group boundaries are set when you create it. Undo removes the report in one step.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris docs preview-group-subtotals stock.json sheet-1 A1:B5 --id totals --name 'Zone totals' --group A --column B --header --if-revision 4
+liris docs group-subtotals stock.json sheet-1 A1:B5 --id totals --name 'Zone totals' --group A --column B --header --if-revision 4
+</code></pre></figure>
+<p>XLSX preserves the worksheet outline and the supported SUM, AVERAGE, COUNT, MIN and MAX variants of SUBTOTAL. Both forms exclude rows filtered out on the worksheet where the subtotal reads its detail. Modes 101, 102, 104, 105 and 109 also exclude independently hidden detail. The linked worksheet uses its own row visibility. Hiding rows in the source worksheet does not exclude them from the report.</p></section><section class="guide-topic" id="summarize-a-range-with-a-pivot-report"><header class="guide-topic-header"><h2><a href="#summarize-a-range-with-a-pivot-report">Summarize a range with a pivot report</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L6818">README source</a></span></header><p>In <strong>Docs → Sheets</strong>, select the source including its header row, then open <strong>Pivot</strong>. Choose a row field, an optional column field, a value field and a calculation. Enter a starting cell for the report or select <strong>Find open space</strong>. Select <strong>Create report</strong>. To recalculate after editing the source, select a cell in the report, open <strong>Pivot</strong> and choose <strong>Refresh</strong>.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris docs new regions.json
+liris docs add-sheet regions.json sales
+liris docs set-range regions.json sales A1 --values '[["Region","Product","Sales"],["East","Fig",10],["West","Rose",12],["West","Fig",24],["East","Rose",11]]'
+liris docs add-pivot regions.json sales revenue --range A1:C5 --at E2 --rows Region --columns Product --values Sales --function sum
+liris docs read-pivot regions.json sales revenue
+liris docs set-cell regions.json sales C2 --input 40
+liris docs refresh-pivot regions.json sales revenue
+liris docs read-range regions.json sales H6
+liris docs set-pivot regions.json sales revenue --columns '' --function average
+liris docs read-pivot regions.json sales revenue
+liris docs remove-pivot regions.json sales revenue
+liris docs undo regions.json
+</code></pre></figure>
+<p>The first report totals 57. After refresh it totals 87. The last report averages sales by region. <code>read-pivot</code> returns the revision, sheet ID, settings, output range and saved rows including headings and totals. Inspect <code>docs.sheets[].pivots</code> to find report IDs. Supported calculations are <code>sum</code>, <code>count</code>, <code>count-numbers</code>, <code>distinct-count</code>, <code>average</code>, <code>min</code>, <code>max</code> and <code>product</code>. Each grand total uses the underlying records.</p>
+<p>Source and report must share a sheet. Use unique text headings. To capture a named table’s current range, replace <code>--range A1:C5</code> with <code>--table TABLE_ID</code>. If the table grows, repeat <code>--table TABLE_ID</code> with <code>set-pivot</code> to include its new rows. Changing report settings also recalculates the report.</p>
+<p>Report cells support formatting and can feed formulas and charts. The entire rectangle, including blank intersections, is reserved until you remove or move the report. A refresh that would overwrite other data fails without changing the saved report. A workbook supports up to 16 reports within its existing cell limits. Keep the Liris project for refresh and editing. XLSX, CSV and TSV exports carry the displayed report cells without the pivot definition.</p></section><section class="guide-topic" id="inspect-records-behind-a-pivot-value"><header class="guide-topic-header"><h2><a href="#inspect-records-behind-a-pivot-value">Inspect records behind a pivot value</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L6799">README source</a></span></header><p>Use the pivot report controls in <strong>Docs → Sheets</strong> to include selected labels, sort by aggregate or label and choose which grand totals to keep. Select a value or a total and choose <strong>Show details</strong> to copy its contributing records into a sheet. For agents, <code>read-pivot-details</code> returns current row numbers and calculated values without changing the project.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris docs new markets.json
+liris docs add-sheet markets.json orders
+liris docs set-range markets.json orders A1 --values '[["District","Month","Crates"],["Cove","May",6],["Cove","May",4],["Bay","June",12],["Bay","May",18],["Hill","June",20]]'
+liris docs add-pivot markets.json orders crates --range A1:C6 --at F2 --rows District --columns Month --values Crates --function sum --if-revision 2
+liris docs set-pivot markets.json orders crates --row-sort total-desc --column-sort label-desc --row-items '["Cove","Bay"]' --grand-totals columns --if-revision 3
+liris docs read-pivot markets.json orders crates
+liris docs read-pivot-details markets.json orders crates G4 --if-revision 4
+liris docs show-pivot-details markets.json orders crates G4 --into receipts --name 'Source rows' --if-revision 4
+liris docs read-range markets.json receipts A1:C2
+liris docs undo markets.json --if-revision 5
+</code></pre></figure>
+<p>Use <code>--row-items all</code> or <code>--column-items all</code> to remove an inclusion filter. Filter matching ignores letter case. Grouping preserves typed values. Aggregate errors sort last. Refresh stale reports before drilling down. The new sheet contains calculated values in source order and sits immediately before the source sheet.</p></section><section class="guide-topic" id="chart-a-range"><header class="guide-topic-header"><h2><a href="#chart-a-range">Chart a range</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L6843">README source</a></span></header><p>In <strong>Docs → Sheets</strong>, select the cells, including any labels. Open <strong>Charts</strong> and choose <strong>Create chart</strong>. Use <strong>New chart</strong> to add another. Change the data range, chart type, series direction, title, headers or legend and choose <strong>Save chart</strong>. <strong>Actual size</strong> lets you scroll the full chart on smaller screens. <strong>Fit</strong> restores the scaled preview. Choose <strong>Download SVG</strong> for the saved chart.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris docs new sales.json
+liris docs add-sheet sales.json shop --name Orders
+liris docs set-range sales.json shop A1 --values '[["Month","Online","Store"],["Jan",21,14],["Feb",32,20],["Mar","=B3+4",27]]'
+liris docs add-chart sales.json shop trend --range A1:C4 --kind column --title 'Monthly orders'
+liris docs read-chart sales.json shop trend
+liris docs set-cell sales.json shop B3 --input 41
+liris docs set-chart sales.json shop trend --kind line --by columns --legend bottom
+liris docs export-chart sales.json shop trend orders.svg
+liris docs export-chart sales.json shop trend - &gt; copy.svg
+liris docs remove-chart sales.json shop trend
+liris docs undo sales.json
+</code></pre></figure>
+<p>The March online total changes from 36 to 45 when you edit B3. Charts use saved, calculated cell values. Blanks, errors and nonnumeric values leave gaps. Chart settings appear in <code>docs.sheets[].charts</code> in the inspection result. Use <code>read-chart</code> for the revision, categories and series with <code>null</code> at gaps.</p>
+<p>Choose <code>column</code>, <code>bar</code>, <code>line</code> or <code>area</code>. Use <code>--by rows</code> to plot each row as a series. The default is columns except for a one-row source. Header detection runs when creating a chart or changing the source range. Set <code>--header-row</code> and <code>--header-column</code> to <code>true</code> or <code>false</code> to override it. Changing values or switching direction preserves the header choices. Hide the legend with <code>--legend none</code>.</p>
+<p>An atomic batch can trigger up to 16 intermediate recalculations for chart header detection and table spill checks after cell edits. Put all cell updates first or set both header flags to avoid repeated recalculation.</p>
+<p>A workbook supports 16 charts. Each uses a rectangular range on the same sheet with up to 8 series, 128 categories and a single-line title up to 256 UTF-8 bytes. Labels use up to 128 characters and can appear shorter in the image. Export writes an 800 × 480 SVG. Keep the project to edit the chart again. XLSX includes supported charts as editable workbook objects. CSV and TSV contain only cell values.</p></section><section class="guide-topic" id="show-a-live-trend-inside-a-worksheet-cell"><header class="guide-topic-header"><h2><a href="#show-a-live-trend-inside-a-worksheet-cell">Show a live trend inside a worksheet cell</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L8034">README source</a></span></header><p>In <strong>Sheets → Sparklines</strong>, choose a blank destination and a local row or column with two to 128 cells. Choose a line, column or win/loss chart and review the current values before applying. Line markers are optional. Blank, text and error values appear as gaps. Hidden rows are omitted. Sparklines follow recalculated formulas. Removing a sparkline keeps its source data, and Undo restores the chart.</p>
+<p>This example uses an existing workbook with worksheet <code>sheet-1</code>, revision 1, values across A1:D1 and a blank E1.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">charts='[{"cell":"E1","range":"A1:D1","kind":"line","markers":true}]'
+liris docs preview-sparklines trends.json sheet-1 '{"action":"set","charts":[{"cell":"E1","range":"A1:D1","kind":"line","markers":true}]}' --if-revision 1
+liris docs set-sparklines trends.json sheet-1 "$charts" --if-revision 1
+liris docs read-sparklines trends.json sheet-1 --if-revision 2
+liris docs export trends.json trends.xlsx --format xlsx
+</code></pre></figure>
+<p>XLSX carries supported same-sheet definitions with individual chart axes. The Accent 1 color uses the receiving app’s default workbook theme. Sort and remove-duplicates leave sparklines at their cell addresses and refuse ranges that would move those destinations. Custom axes, cross-sheet sources and hidden columns are outside the supported exchange subset. Use the native project for Undo. CSV and TSV cannot contain sparklines and refuse to export a worksheet with them.</p></section><nav class="guide-pagination" aria-label="Related guides"><div><span>Previous guide</span><a href="../worksheet-ranges/">Worksheets, formulas and cell formatting</a></div><div><span>Next guide</span><a href="../workbook-files/">Workbook import and export</a></div></nav></article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

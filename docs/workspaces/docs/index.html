@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docs · After the rain · Liris</title>
+<meta name="description" content="Build a two-slide field guide with a title page, speaker notes, and a two-column observation checklist.">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/workspaces/docs/">
+<meta property="og:title" content="Docs · After the rain · Liris">
+<meta property="og:description" content="Build a two-slide field guide with a title page, speaker notes, and a two-column observation checklist.">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/docs.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/workspaces/docs/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+<script src="../../assets/preview.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/" aria-current="page">Workspaces</a><a href="../../guides/">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<section class="workspace-hero">
+<div class="workspace-intro">
+<p class="eyebrow">Docs workspace</p>
+<h1>After the rain</h1><p class="lede">Build a two-slide field guide with a title page, speaker notes, and a two-column observation checklist.</p>
+<div class="actions">
+<a class="button primary" href="../../examples/docs.json" download>Download docs.json</a>
+<a class="button secondary" href="#build">View commands</a>
+</div></div>
+<figure class="workspace-art"><img id="preview" src="../../examples/docs.png" alt="A midnight-blue title slide reads After the rain in large white serif type."><figcaption><a href="../../examples/docs.png" download>Download docs.png</a></figcaption></figure>
+</section>
+<div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#open">Open the project</a>
+<a href="#build">Run the example</a>
+<a href="#commands">Commands used</a>
+<a href="#guides">Docs guides</a></nav></aside><article class="article rich">
+<section id="open"><h2>Open the project</h2>
+<p>Follow the <a href="../../start/#build">build instructions</a> if you need the CLI.
+Save <code>docs.json</code> to a new folder and run this command there.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris studio docs.json</code></pre></figure>
+<p>Open the URL printed by Liris. Choose <strong>Docs</strong> in the workspace menu.
+Use <kbd>Ctrl</kbd> + <kbd>C</kbd> in the terminal to stop Studio.</p></section>
+<section id="build"><h2>Run the example</h2>
+<p>To build the same project from scratch, run this in an empty folder with a POSIX shell.
+You can also <a href="../../examples/docs.sh" download>download the script</a>.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris docs new docs.json
+liris docs set-slide-theme docs.json midnight
+liris docs add-slide docs.json opening --layout title --title 'After the rain' \
+  --body 'A garden field guide' --notes 'Start with the puddles and leaves nearest the path.'
+liris docs add-slide docs.json walk --layout two-column --title 'Look closely' \
+  --body "$(printf 'Near the ground\nRipple rings\nTracks in mud\nDarkened bark')" \
+  --secondary "$(printf 'At eye level\nBeads on leaves\nDrooping flowers\nMist on glass')"
+liris docs add-slide-rectangle docs.json opening swatch --bounds 92,75,130,8 \
+  --fill '#9de3c6' --name 'Mint accent' --if-revision 3
+liris docs render-slide docs.json opening docs.png</code></pre></figure>
+<p>The last command returns the export details.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Output</strong><button type="button" class="copy" aria-label="Copy Output code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-json">{
+  "bytes": 11965,
+  "format": "png",
+  "id": "opening",
+  "output": "docs.png",
+  "revision": 4,
+  "scale": 1,
+  "transparent": false
+}</code></pre></figure>
+</section>
+<section id="commands"><h2>Commands used</h2>
+<ul class="used-commands"><li><a href="../../commands/docs/#new"><code>docs new</code></a></li><li><a href="../../commands/docs/#set-slide-theme"><code>docs set-slide-theme</code></a></li><li><a href="../../commands/docs/#add-slide"><code>docs add-slide</code></a></li><li><a href="../../commands/docs/#add-slide-rectangle"><code>docs add-slide-rectangle</code></a></li><li><a href="../../commands/docs/#render-slide"><code>docs render-slide</code></a></li></ul>
+<p><a href="../../commands/?workspace=docs">Search all Docs commands</a></p></section>
+<section id="guides"><h2>Docs guides</h2><ul class="chapter-links"><li><a href="../../guides/write-documents/">Write and revise documents</a></li><li><a href="../../guides/reports-and-letters/">Reports, references and personalized letters</a></li><li><a href="../../guides/worksheet-ranges/">Worksheets, formulas and cell formatting</a></li><li><a href="../../guides/worksheet-analysis/">Tables, sorting and worksheet analysis</a></li><li><a href="../../guides/workbook-files/">Workbook import and export</a></li><li><a href="../../guides/build-slide-decks/">Build and present slide decks</a></li><li><a href="../../guides/share-slide-decks/">Export, print and exchange slides</a></li><li><a href="../../guides/review-and-edit-pdfs/">PDF pages, forms and review</a></li></ul></section>
+<nav class="step-links" aria-label="More projects"><a href="../">All workspaces</a>
+<a href="../../guides/?workspace=docs">Search Docs topics</a></nav>
+</article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

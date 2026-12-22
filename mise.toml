@@ -17,7 +17,7 @@ CARGO_TARGET_DIR = ".artifacts/rust-target"
 
 [tasks.help]
 description = "List local developer tasks"
-run = "echo 'mise run setup | build | test | test:lint | test:unit | test:security | setup:desktop | build:desktop | e2e:desktop | e2e:keyboard | fmt | clean'"
+run = "echo 'mise run setup | build | test | test:lint | test:unit | test:docs | test:security | setup:desktop | build:desktop | e2e:desktop | e2e:keyboard | fmt | clean'"
 
 [tasks.setup]
 description = "Install locked tools and fetch Cargo dependencies"
@@ -65,6 +65,19 @@ run = ["akros check", "actionlint", "shellcheck -x studio/desktop/package.sh stu
 [tasks."test:unit"]
 description = "Run Rust library, CLI and Studio tests"
 run = "cargo test --locked --workspace"
+
+[tasks."test:docs"]
+description = "Check example downloads and verify the generated documentation on Linux"
+shell = "bash -euc"
+run = '''
+for recipe in docs-src/examples/*.sh; do
+  bash -n "$recipe"
+  git diff --no-index --exit-code --quiet "$recipe" "docs/examples/${recipe##*/}"
+done
+if [[ "$OSTYPE" == linux* ]]; then
+  LIRIS_DOCS_BINARY=.artifacts/build/liris python3 -B -m unittest discover -s tests/docs
+fi
+'''
 
 [tasks."test:security"]
 description = "Scan source and audit Cargo.lock"

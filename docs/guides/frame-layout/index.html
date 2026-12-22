@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frame layout · Liris</title>
+<meta name="description" content="In Layers, choose Select multiple, pick at least two unlocked siblings and choose Create frame. To use an existing group, select it and open Frame. Change the direction,…">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/guides/frame-layout/">
+<meta property="og:title" content="Frame layout · Liris">
+<meta property="og:description" content="In Layers, choose Select multiple, pick at least two unlocked siblings and choose Create frame. To use an existing group, select it and open Frame. Change the direction,…">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/guides/frame-layout/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/">Workspaces</a><a href="../../guides/" aria-current="page">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Canvas guides</p><h1>Frame layout</h1></header><nav class="guide-context" aria-label="Guide navigation"><a href="../#canvas">All guides</a><a href="../../workspaces/canvas/">Workspace</a><a href="../../commands/?workspace=canvas">Commands</a></nav><div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#lay-out-a-frame-in-canvas">Lay out a frame in Canvas</a>
+<a href="#stretch-individual-items">Stretch individual items</a>
+<a href="#wrap-a-frame-into-rows-or-columns">Wrap a frame into rows or columns</a>
+<a href="#arrange-items-in-a-grid">Arrange items in a grid</a>
+<a href="#position-an-item-in-a-grid">Position an item in a grid</a>
+<a href="#resize-absolute-items-with-their-frame">Resize absolute items with their frame</a>
+<a href="#suggest-a-layout-from-artwork">Suggest a layout from artwork</a></nav></aside><article class="article rich"><section class="guide-topic" id="lay-out-a-frame-in-canvas"><header class="guide-topic-header"><h2><a href="#lay-out-a-frame-in-canvas">Lay out a frame in Canvas</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L1648">README source</a></span></header><p>In <strong>Layers</strong>, choose <strong>Select multiple</strong>, pick at least two unlocked siblings and choose <strong>Create frame</strong>. To use an existing group, select it and open <strong>Frame</strong>. Change the direction, alignment, gap or padding and choose <strong>Apply layout</strong>. Drag the lower right corner to resize fixed dimensions or choose <strong>Hug</strong> to size an axis automatically. Children keep their own sizes by default.</p>
+<p>Use the three layers from <a href="../import-and-move-artwork/#align-and-distribute-artwork">the previous example</a>. The first command groups the layers and lays them out in one edit. The next two commands change the frame and widen a child. Its neighbors move automatically.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas add-frame row.json tiles start middle end --x 10 --y 10 --width 340 --height 100 --padding 12 --gap 10 --justify center --align center
+liris canvas set-frame row.json tiles --padding 8,12,8,12 --hug-height true
+liris draw set row.json middle --width 96
+liris draw bounds row.json tiles
+liris canvas inspect row.json
+liris canvas render row.json tiles.png
+liris canvas clear-frame row.json tiles
+</code></pre></figure>
+<p>Choose <code>--direction row|column</code>. Use <code>--justify start|center|end</code> for a fixed gap, including negative values to overlap items. Use <code>between</code>, <code>around</code> or <code>evenly</code> to distribute spare space automatically. With a hugged main axis the gap contributes to the frame size before distribution. Use <code>--align start|center|end</code> across the flow. Padding takes one nonnegative value or four in top, right, bottom, left order.</p>
+<p>Frames follow the group&#x27;s back-to-front member order. Hidden members and dedicated clip masks take no space. Layout uses geometric bounds in group-local coordinates. Nested frames reflow from the inside out, so changing a child can resize its ancestors. A frame adds no background or clip to the artwork. An artboard still controls the export viewport. Animation runs on top of the saved layout.</p>
+<p><code>set-frame</code> patches a saved layout. For a group without a frame supply x, y, width and height. <code>clear-frame</code> leaves the group and its arranged children in place. A surrounding layout can then reposition that group by its artwork bounds. Both commands accept <code>@selection</code> for the selected layer&#x27;s immediate parent. In a batch, <code>set_frame</code> replaces the entire layout. Use <code>liris canvas describe set-frame</code> for the fields and defaults.</p></section><section class="guide-topic" id="stretch-individual-items"><header class="guide-topic-header"><h2><a href="#stretch-individual-items">Stretch individual items</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L1670">README source</a></span></header><p>In <strong>Frame → Item sizing</strong>, choose a direct child. Set its width or height to <strong>Fill</strong>, add optional limits, then choose <strong>Apply item</strong>. <strong>Reset item</strong> restores ordinary flow at the current size. Choose <strong>Absolute</strong> to keep the current position and size while other items reflow around the available space. An absolute item reserves no space.</p>
+<p><a href="../frame-layout/#lay-out-a-frame-in-canvas">The previous example</a> left the group intact. Give it a frame again and stretch the middle and last blocks. The middle block stops growing at 112 pixels. Any remaining width goes to the last block.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas set-frame row.json tiles --x 10 --y 10 --width 340 --height 100 --padding 12 --gap 10
+liris canvas set-frame-item row.json middle --fill-width true --max-width 112
+liris canvas set-frame-item row.json end --fill-width true --min-width 80
+liris draw bounds row.json end
+liris canvas set-frame row.json tiles --width 320
+liris canvas set-frame-item row.json middle --max-width none
+liris canvas clear-frame-item row.json end
+liris canvas set-frame-item row.json end --absolute true
+liris canvas inspect row.json
+</code></pre></figure>
+<p>Fill works on rectangles, ellipses and nested frames with translation only. A nested frame must have Hug turned off on the axis it fills. Enabling Fill along the flow freezes the parent&#x27;s hugged dimension at its current size. Across the flow, hugged frames measure the children with fixed sizes first. A filled child must have positive space or a positive minimum. In a tight frame minimums can push content outside the frame.</p>
+<p>Fixed gaps reserve space before distribution. Automatic spacing divides the space left after sizing. Each filled axis accepts a nonnegative minimum and a positive maximum. Use <code>none</code> to remove a limit. Turning off Fill clears limits on that axis. When switching a stretching item to absolute positioning, also turn off its filled axes.</p>
+<p><code>set-frame-item</code> edits individual settings. Batch changes use <code>set_frame_item</code> to replace settings and <code>clear_frame_item</code> to remove them. Both accept <code>@selection</code> for the selected child. Use <code>liris canvas describe set-frame-item</code> for an example.</p></section><section class="guide-topic" id="wrap-a-frame-into-rows-or-columns"><header class="guide-topic-header"><h2><a href="#wrap-a-frame-into-rows-or-columns">Wrap a frame into rows or columns</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L1711">README source</a></span></header><p>Choose <strong>Wrap items</strong> in the Frame inspector. A row needs a fixed width to break into multiple rows. A column needs a fixed height to break into multiple columns. Set the other dimension to <strong>Hug</strong> to fit the resulting lines.</p>
+<p>This example returns the last block to the flow and wraps the three blocks from <a href="../frame-layout/#stretch-individual-items">the previous example</a>. Widen the frame to bring them back to one row.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas clear-frame-item row.json end
+liris canvas clear-frame-item row.json middle
+liris canvas set-frame row.json tiles --width 204 --wrap true --line-gap 8 --lines packed --hug-height true
+liris canvas render row.json wrapped.png
+liris canvas set-frame row.json tiles --width 340
+liris draw bounds row.json tiles
+</code></pre></figure>
+<p>Each line takes as many items as will fit, in layer order. Filled items count at their minimum size when choosing line breaks. A negative item gap overlaps neighbors after the breaks are chosen. A single oversized item can overflow. Each line distributes its own spare space.</p>
+<p>With <code>--lines packed</code>, <code>--line-gap</code> sets the distance between rows or columns. Negative values overlap them. With <code>--lines between</code>, available space spreads the lines apart. Alignment positions the block of lines and the items within each line. Use <code>--wrap false</code> to return to a single line without clearing the saved line settings.</p></section><section class="guide-topic" id="arrange-items-in-a-grid"><header class="guide-topic-header"><h2><a href="#arrange-items-in-a-grid">Arrange items in a grid</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L1730">README source</a></span></header><p>Select the frame in <strong>Layers</strong>, set <strong>Direction</strong> to <strong>Grid</strong> and choose the number of columns and rows. With automatic placement, the first visible item in paint order starts at the top left. Each row fills from left to right. If necessary, the frame adds rows below the configured rows. Hidden items, clip masks and absolute items leave their cells available to other children.</p>
+<p>Use the existing <code>tiles</code> group. Give the first column its content width, keep the second at 100 pixels and let the third take the remaining space. Then switch to proportional widths and stretch the last block inside its cell.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas set-frame row.json tiles --direction grid --rows 1 --columns 3 --width 340 --height 100 --hug-height false --gap 8 --line-gap 6 --justify center --align center
+liris canvas set-frame row.json tiles --column-tracks auto,100,1fr
+liris canvas render row.json columns.png
+liris canvas set-frame row.json tiles --column-tracks 1fr,2fr,1fr
+liris canvas set-frame-item row.json end --fill-width true
+liris draw bounds row.json end
+liris canvas render row.json weighted.png
+</code></pre></figure>
+<p>In <strong>Custom track sizes</strong>, enter one value per column or row, separated by spaces or commas. Leave the field empty for equal sizes. A positive number sets a pixel size. An <code>auto</code> track fits the largest item on that axis. Items set to Fill contribute their minimum. After fixed sizes, automatic sizes and gaps, the remaining space is shared by weight. A <code>2fr</code> track receives twice the space of a <code>1fr</code> track. On a hugged axis weighted tracks fit their contents. A cell can be smaller than its artwork.</p>
+<p>Use <code>--columns</code> and <code>--rows</code> for 1 to 128 configured tracks per axis. Each defaults to two. Supplying a count alone restores equal sizing on that axis. A comma-separated list for <code>--column-tracks</code> or <code>--row-tracks</code> sets the count automatically. Use <code>none</code> for equal sizing without changing the count. The grid uses <code>--gap</code> between columns and <code>--line-gap</code> between rows. Choose <code>start</code>, <code>center</code> or <code>end</code> with <code>--justify</code> for horizontal and <code>--align</code> for vertical alignment within each cell.</p></section><section class="guide-topic" id="position-an-item-in-a-grid"><header class="guide-topic-header"><h2><a href="#position-an-item-in-a-grid">Position an item in a grid</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L1750">README source</a></span></header><p>In a grid frame’s item controls, choose a child and use <strong>Grid placement</strong>. Studio counts from 1. The CLI and JSON count from 0 through 127. Leave a position blank in Studio or use <code>auto</code> in the CLI to let the grid choose it. Each span counts tracks, from 1 through 128.</p>
+<p>Pin the last block across the first two columns. Its saved Fill setting stretches it across both cells and the gap. Then return it to automatic placement.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas set-frame row.json tiles --hug-height true
+liris canvas set-frame-item row.json end --column 0 --row 0 --column-span 2 --vertical end
+liris canvas render row.json pinned.png
+liris canvas set-frame-item row.json end --column auto --row auto --column-span 1 --vertical auto
+</code></pre></figure>
+<p>Items with both coordinates set reserve space first and may overlap. With only a column set, the grid searches down that column for room. With only a row set, it tries each column in order and falls back to the first column if the row is full. Column positions and spans clamp to fit. Rows can extend the grid.</p>
+<p>Use <code>--row-span</code> to cover multiple rows. Set <code>--horizontal</code> or <code>--vertical</code> to <code>start</code>, <code>center</code> or <code>end</code> to align within the whole span. Use <code>auto</code> to inherit the frame’s alignment again. Grid settings stay saved when an item becomes absolute or the frame switches to rows or columns.</p></section><section class="guide-topic" id="resize-absolute-items-with-their-frame"><header class="guide-topic-header"><h2><a href="#resize-absolute-items-with-their-frame">Resize absolute items with their frame</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L911">README source</a></span></header><p>Select a frame in <strong>Canvas → Frame → Item sizing</strong>. Choose a direct child and enable <strong>Absolute</strong>. Set its horizontal and vertical resize rules independently. Fixed keeps existing placement. Choose an edge or the center to move with that reference. Stretch keeps both margins, and Scale keeps the relative position and size. Rules use the frame&#x27;s local origin and final size, including a nested frame resized by its surrounding layout.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris canvas set-frame-item layout.json badge --absolute true --resize-x high --resize-y center --if-revision 6
+liris canvas set-frame layout.json card --width 180 --height 120 --if-revision 7
+liris canvas inspect layout.json badge --if-revision 8
+</code></pre></figure>
+<p>Move-only rules apply to ordinary translation-only static layers. Stretch and Scale apply to rectangles and ellipses. An edit that would move a locked child, create nonpositive dimensions or change unsupported geometry is refused as a whole. Set an axis to <code>fixed</code> to remove its resize rule, or turn off Absolute to return the item to flow. Native projects retain the rules. Penpot&#x27;s export review reports that the current geometry is retained while the resize rules are omitted.</p></section><section class="guide-topic" id="suggest-a-layout-from-artwork"><header class="guide-topic-header"><h2><a href="#suggest-a-layout-from-artwork">Suggest a layout from artwork</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L1694">README source</a></span></header><p>In <strong>Canvas</strong>, select sibling layers or an ordinary group and choose <strong>Suggest layout</strong>. Preview the positions and review which elements would stay fixed. <strong>Apply suggestion</strong> turns the arrangement into editable frames. Change the gap to see the contents move together.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas new trio.json --width 480 --height 180
+liris draw create trio.json rectangle berry --x 30 --y 30 --width 96 --height 96 --fill '#a6364c'
+liris draw create trio.json ellipse honey --x 140 --y 30 --width 96 --height 96 --fill '#dba24e'
+liris draw create trio.json rectangle pine --x 264 --y 30 --width 96 --height 96 --fill '#205349'
+liris canvas suggest-layout trio.json trio berry honey pine --direction row --if-revision 3
+liris canvas apply-layout-suggestion trio.json trio berry honey pine --direction row --if-revision 3
+liris canvas set-frame trio.json trio --gap 35 --if-revision 4
+liris canvas render trio.json spacing.png
+</code></pre></figure>
+<p>Omit the direction to infer a layout. The preview reports the original and proposed bounds for each item. A row or column starts with the shortest gap. Grids use explicit tracks. Locked items, mixed parents, framed targets and inseparable overlaps may prevent a suggestion. A stale revision needs a new preview.</p></section><nav class="guide-pagination" aria-label="Related guides"><div><span>Previous guide</span><a href="../artboards/">Artboards and guides</a></div><div><span>Next guide</span><a href="../components-and-palettes/">Components, libraries and palettes</a></div></nav></article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

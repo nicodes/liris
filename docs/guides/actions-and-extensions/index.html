@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Actions, recipes and extensions · Liris</title>
+<meta name="description" content="Open Editing actions in Draw or Canvas. Choose Capture next edit, perform a supported vector edit, then reopen the dialog to download the recipe. Open a second project, choose…">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/guides/actions-and-extensions/">
+<meta property="og:title" content="Actions, recipes and extensions · Liris">
+<meta property="og:description" content="Open Editing actions in Draw or Canvas. Choose Capture next edit, perform a supported vector edit, then reopen the dialog to download the recipe. Open a second project, choose…">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/guides/actions-and-extensions/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/">Workspaces</a><a href="../../guides/" aria-current="page">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Shared guides</p><h1>Actions, recipes and extensions</h1></header><nav class="guide-context" aria-label="Guide navigation"><a href="../#shared">All guides</a><a href="../../start/">Quickstart</a><a href="../../commands/">Commands</a></nav><div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#reuse-an-editing-action">Reuse an editing action</a>
+<a href="#author-a-reusable-artwork-recipe">Author a reusable artwork recipe</a>
+<a href="#run-a-local-extension">Run a local extension</a></nav></aside><article class="article rich"><section class="guide-topic" id="reuse-an-editing-action"><header class="guide-topic-header"><h2><a href="#reuse-an-editing-action">Reuse an editing action</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L1200">README source</a></span></header><p>Open <strong>Editing actions</strong> in Draw or Canvas. Choose <strong>Capture next edit</strong>, perform a supported vector edit, then reopen the dialog to download the recipe. Open a second project, choose that file, assign each input layer to its destination, and preview before replaying. If another editor changes the project, preview again.</p>
+<p>This example records a recolor, duplication and move as one action. The input selection resolves to <code>sun</code>. Replay maps that input to <code>porthole</code> and allocates an unused ID for the duplicate. Preview shows the IDs without changing the project. A single undo reverts the replay.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris draw new warmup.json --width 160 --height 80
+liris draw create warmup.json ellipse sun --x 12 --y 16 --width 48 --height 48 --fill '#c83f42'
+liris draw select warmup.json sun
+printf '%s\n' '[{"op":"set","id":"@selection","fill":"#276e9c"},{"op":"duplicate","id":"@selection","new_id":"echo"},{"op":"move","id":"echo","x":96,"y":16}]' &gt; repeat.json
+liris draw capture-action warmup.json repeat.json --name 'Pair' --if-revision 2 &gt; pair.json
+liris canvas inspect-action pair.json
+liris canvas new windows.json --width 160 --height 80
+liris draw create windows.json ellipse porthole --x 16 --y 16 --width 48 --height 48 --fill '#cb7635'
+liris canvas preview-action windows.json pair.json --map '{"sun":"porthole"}' --if-revision 1
+liris canvas replay-action windows.json pair.json --map '{"sun":"porthole"}' --if-revision 1
+liris canvas render windows.json pair.png
+liris canvas undo windows.json --if-revision 2
+</code></pre></figure></section><section class="guide-topic" id="author-a-reusable-artwork-recipe"><header class="guide-topic-header"><h2><a href="#author-a-reusable-artwork-recipe">Author a reusable artwork recipe</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L8007">README source</a></span></header><p>In <strong>Draw or Canvas → Projects → Editing actions</strong>, choose <strong>New artwork recipe</strong>. Add, reorder or disable steps and give each a target role. <strong>Review step targets</strong> checks the definition. Map each enabled role to a distinct layer, choose a proof artboard and compare <strong>Before</strong> and <strong>After</strong>. Download the recipe to use in another project, or choose <strong>Replay action</strong> to save the reviewed edits together. Undo restores the prior artwork.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris draw author-action --spec '{"version":2,"name":"Proof accent","steps":[{"target":"subject","enabled":true,"edit":{"kind":"move","dx":12,"dy":4}},{"target":"subject","enabled":true,"edit":{"kind":"fill","color":"#a9532b"}},{"target":"subject","enabled":false,"edit":{"kind":"opacity","value":0.65}}]}' &gt; action.json
+liris draw inspect-action action.json
+liris draw preview-action artwork.json action.json --map '{"subject":"mark"}' --proof-output review.png --if-revision 0
+liris draw replay-action artwork.json action.json --map '{"subject":"mark"}' --if-revision 0
+</code></pre></figure>
+<p>Version two supports relative motion on untransformed layers and literal fill, stroke and opacity on ordinary visible, unlocked top-level vectors. Paint steps refuse linked paints, gradients or patterns in the field being changed. Artboard proofs are limited to two million pixels. Recipe files carry no source paths and run only on explicit replay. Captured version-one actions still use the existing capture and replay workflow.</p></section><section class="guide-topic" id="run-a-local-extension"><header class="guide-topic-header"><h2><a href="#run-a-local-extension">Run a local extension</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L1221">README source</a></span></header><p>Use <strong>Local extensions</strong> in Draw or Canvas to review a command, approve its artwork permission and install it in the current library. Map the input to a layer and preview the result. The registry revision and the project revision must still match when you run the command. <strong>Use last command</strong> keeps non-text choices and asks for text again.</p>
+<p>A manifest contains data. Its steps use the supported artwork operations. It cannot execute a program, load a script or request network access. Inspect the manifest before granting permission. Supply the reviewed digest, even if the file changes between inspection and installation.</p>
+<p>These commands use a new local library in a clean directory. Python 3 reads the digest from the saved review. The example changes the fill and display name of an explicitly mapped shape.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">printf '%s\n' '{"version":1,"id":"brush","name":"Brush marks","release":"1.0","permissions":["edit-artwork"],"commands":{"tint":{"label":"Tint a shape","parameters":{"paint":{"type":"color","default":"#193f56"},"caption":{"type":"text","default":"First wash"}},"steps":[{"op":"set","id":"mark","fill":{"$input":"paint"},"name":{"$input":"caption"}}]}}}' &gt; brush.json
+liris draw inspect-extension brush.json &gt; brush-review.json
+mkdir local-tools
+liris draw install-extension brush.json --library local-tools --registry-revision 0 --digest "$(python3 -c 'import json; print(json.load(open("brush-review.json"))["digest"])')" --allow-edit true
+liris draw list-extensions --library local-tools
+liris draw new wash.json --width 160 --height 120
+liris draw create wash.json rectangle canvas --x 20 --y 16 --width 120 --height 88 --fill '#1e475b'
+liris draw preview-extension wash.json brush tint --library local-tools --registry-revision 1 --digest "$(python3 -c 'import json; print(json.load(open("brush-review.json"))["digest"])')" --if-revision 1 --map '{"mark":"canvas"}' --params '{"paint":"#de7238","caption":"Ochre"}'
+liris draw run-extension wash.json brush tint --library local-tools --registry-revision 1 --digest "$(python3 -c 'import json; print(json.load(open("brush-review.json"))["digest"])')" --if-revision 1 --map '{"mark":"canvas"}' --params '{"paint":"#de7238","caption":"Ochre"}'
+liris draw inspect wash.json
+</code></pre></figure></section><nav class="guide-pagination" aria-label="Related guides"><div><span>Previous guide</span><a href="../collaboration-and-history/">Collaboration and project history</a></div><div><span>Next guide</span><a href="../local-app-inspection/">Local app inspection</a></div></nav></article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

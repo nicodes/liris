@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quickstart · Liris</title>
+<meta name="description" content="Build Liris, run Studio and recolor an editable illustration from the CLI.">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/start/">
+<meta property="og:title" content="Quickstart · Liris">
+<meta property="og:description" content="Build Liris, run Studio and recolor an editable illustration from the CLI.">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/start/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/site.js" defer></script>
+<script src="../assets/preview.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../"><img src="../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../start/" aria-current="page">Quickstart</a><a href="../workspaces/">Workspaces</a><a href="../guides/">Guides</a><a href="../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Quickstart</p><h1>Your first shared edit</h1><p class="lede">Open a mountain illustration in Studio, change its palette with one command, then undo the edit.</p></header>
+<div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#build">Build the CLI</a>
+<a href="#project">Create the project</a>
+<a href="#open">Open Studio</a>
+<a href="#edit">Apply an edit</a>
+<a href="#undo">Check and undo</a>
+<a href="#discover">Find a command</a></nav></aside><article class="article rich">
+<section id="build"><h2>Build the CLI</h2>
+<p>Start with Git, Mise 2026.9.12, a native linker and a Bash shell. The browser editor ships inside the CLI.
+If you already have <code>liris</code> on your path, <a href="#project">skip to the project</a>.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">git clone https://github.com/nicodes/liris.git
+cd liris</code></pre></figure>
+<p>Review <a href="https://github.com/nicodes/liris/blob/main/mise.toml">mise.toml</a> before trusting the checkout.
+Setup installs the pinned tools. The build checks the version of the new executable.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">mise trust
+mise run setup
+mise run build
+export PATH="$PWD/.artifacts/build:$PATH"
+liris --version</code></pre></figure>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Version</strong><button type="button" class="copy" aria-label="Copy Version code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris 0.1.0</code></pre></figure>
+<p>The <code>export</code> line adds Liris to this terminal session. Repeat it from the repository root in any other terminal you use.</p>
+</section>
+<section id="project"><h2>Create the project</h2>
+<p>The illustration has 46 editable layers. Download the SVG and a list of color edits with <code>curl</code>, then import the SVG into a new project.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">mkdir alpine-demo
+cd alpine-demo
+curl -fLO https://nicodes.github.io/liris/examples/alpine.svg
+curl -fLO https://nicodes.github.io/liris/examples/twilight.json
+liris draw import alpine.json alpine.svg</code></pre></figure>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Import result</strong><button type="button" class="copy" aria-label="Copy Import result code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-json">{"action":"import","revision":0}</code></pre></figure>
+<p>Prefer to skip the import? Save the prepared project and the palette in the same new folder and open a terminal there.</p>
+<div class="download-links"><a download href="../examples/alpine.json">Project JSON</a>
+<a download href="../examples/twilight.json">Twilight palette</a><a download href="../examples/alpine.svg">Source SVG</a></div>
+</section>
+<section id="open"><h2>Open Studio</h2>
+<p>In a second terminal with Liris on your path, change to the folder containing <code>alpine.json</code>. Start the editor and open the local URL in its first line of output.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris studio alpine.json</code></pre></figure>
+<p>Keep this process running. Look at the sunset in Draw and leave the layers unchanged for the next step.
+Choose <strong>CLI setup</strong> at the bottom right to copy commands for the open file.</p>
+<figure class="studio-shot"><a href="../assets/studio-sunset.png">
+<img loading="lazy" src="../assets/studio-sunset.png" width="1480" height="935" alt="The sunset illustration in Liris Draw with the layer list at left."></a>
+<figcaption>The lower left shows revision r000 and 46 layers. <a href="../assets/studio-sunset.png">View full size</a></figcaption></figure>
+</section>
+<section id="edit"><h2>Apply an edit</h2>
+<p>Back in the first terminal, run the commands below or let your agent run them from the project folder.
+The first command reads the palette from standard input and applies all 46 changes as one edit.
+The second saves a PNG of the new revision.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris draw apply alpine.json - --if-revision 0 &lt; twilight.json
+liris draw render alpine.json twilight.png --if-revision 1</code></pre></figure>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Output</strong><button type="button" class="copy" aria-label="Copy Output code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-json">{"action":"apply","revision":1}
+{"bytes":86837,"output":"twilight.png","revision":1,"scale":1}</code></pre></figure>
+<p>Studio picks up the saved revision. The mountains turn purple, and the reflection changes color.
+Compare the <a href="../examples/alpine.png">sunset</a> and <a href="../examples/twilight.png">twilight</a> PNGs.</p>
+<figure class="studio-shot"><a href="../assets/studio-twilight.png">
+<img loading="lazy" src="../assets/studio-twilight.png" width="1480" height="935" alt="The violet illustration in the same Draw window after the CLI edit."></a>
+<figcaption>The status bar now shows revision r001. <a href="../assets/studio-twilight.png">View full size</a></figcaption></figure>
+</section>
+<section id="undo"><h2>Check and undo</h2>
+<p><code>--if-revision 0</code> tells Liris to proceed only while the file is still at revision zero. If you repeat the palette edit now, it fails without overwriting your changes.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Expected conflict</strong><button type="button" class="copy" aria-label="Copy Expected conflict code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-json">{"error":"Revision conflict. Current revision is 1"}</code></pre></figure>
+<p>If another editor has saved, run <code>liris draw inspect alpine.json</code> and review the changes before deciding whether to retry.
+This command reverses the palette edit if the project is still at revision one.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris draw undo alpine.json --if-revision 1</code></pre></figure>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Undo result</strong><button type="button" class="copy" aria-label="Copy Undo result code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-json">{"action":"undo","revision":2}</code></pre></figure>
+<p>The sunset is back. Undo records a new revision so other editors can see the change.</p></section>
+<section id="discover"><h2>Find a command</h2>
+<p>Use <code>commands</code> to discover verbs and <code>describe</code> to check a verb’s arguments and examples.
+Both work without a project. Use <code>inspect</code> to read the specific file you are editing.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris commands --workspace draw --query import
+liris draw describe apply
+liris draw inspect alpine.json</code></pre></figure>
+<p>Stop Studio with <kbd>Ctrl</kbd> + <kbd>C</kbd> in its terminal. For project libraries, desktop builds and shortcuts, read the
+<a href="../guides/studio-and-desktop/">Studio guide</a>. For build or import issues, see
+<a href="../setup/#troubleshooting">troubleshooting</a>.</p></section>
+<nav class="step-links" aria-label="Next steps"><a href="../workspaces/">Try another project</a>
+<a href="../commands/?workspace=draw">Explore Draw commands →</a></nav>
+</article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../assets/font-notices.txt">Fonts</a><a href="../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

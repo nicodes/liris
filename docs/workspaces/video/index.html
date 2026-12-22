@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video · Orbital relay · Liris</title>
+<meta name="description" content="Guide a moving light around a planet on a Bézier motion path and export it as a looping GIF.">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/workspaces/video/">
+<meta property="og:title" content="Video · Orbital relay · Liris">
+<meta property="og:description" content="Guide a moving light around a planet on a Bézier motion path and export it as a looping GIF.">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/video-poster.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/workspaces/video/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+<script src="../../assets/preview.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/" aria-current="page">Workspaces</a><a href="../../guides/">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<section class="workspace-hero">
+<div class="workspace-intro">
+<p class="eyebrow">Video workspace</p>
+<h1>Orbital relay</h1><p class="lede">Guide a moving light around a planet on a Bézier motion path and export it as a looping GIF.</p>
+<div class="actions">
+<a class="button primary" href="../../examples/video.json" download>Download video.json</a>
+<a class="button secondary" href="#build">View commands</a>
+</div></div>
+<figure class="workspace-art"><img id="preview" src="../../examples/video-poster.png" alt="An animation of an amber relay orbiting a violet planet against a dark star field."><figcaption><button class="play-motion" type="button" aria-controls="preview" data-motion="../../examples/video.gif" hidden>Play animation</button><a href="../../examples/video.gif" download>Download video.gif</a></figcaption></figure>
+</section>
+<div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#open">Open the project</a>
+<a href="#build">Run the example</a>
+<a href="#commands">Commands used</a>
+<a href="#guides">Video guides</a></nav></aside><article class="article rich">
+<section id="open"><h2>Open the project</h2>
+<p>Follow the <a href="../../start/#build">build instructions</a> if you need the CLI.
+Save <code>video.json</code> to a new folder and run this command there.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris studio video.json</code></pre></figure>
+<p>Open the URL printed by Liris. Choose <strong>Video</strong> in the workspace menu.
+Use <kbd>Ctrl</kbd> + <kbd>C</kbd> in the terminal to stop Studio.</p></section>
+<section id="build"><h2>Run the example</h2>
+<p>To build the same project from scratch, run this in an empty folder with a POSIX shell.
+You can also <a href="../../examples/video.sh" download>download the script</a>.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris video new video.json --width 360 --height 202
+liris video set-timeline video.json --fps 12 --frames 24
+liris draw apply video.json - &lt;&lt;'JSON'
+[
+  {"op":"create","kind":"rectangle","id":"space","x":0,"y":0,"width":360,"height":202,"fill":"#111a34"},
+  {"op":"create","kind":"path","id":"stars","x":0,"y":0,"width":360,"height":202,"d":"M28 27 L30 27 M82 165 L84 165 M91 60 L93 60 M130 26 L132 26 M212 173 L214 173 M247 36 L249 36 M279 161 L281 161 M323 45 L325 45 M332 144 L334 144 M42 137 L44 137 M307 94 L309 94 M242 74 L244 74","fill":"none","stroke":"#8297bb","stroke_width":2},
+  {"op":"create","kind":"ellipse","id":"orbit","x":45,"y":39,"width":270,"height":124,"fill":"none","stroke":"#778eb3","stroke_width":1},
+  {"op":"create","kind":"ellipse","id":"planet","x":139,"y":60,"width":82,"height":82,"gradient":{"kind":"radial","cx":0.34,"cy":0.27,"fx":0.27,"fy":0.21,"r":0.76,"stops":[{"offset":0,"color":"#e3bfeb"},{"offset":0.48,"color":"#9465ba"},{"offset":1,"color":"#432b69"}]}},
+  {"op":"create","kind":"path","id":"meridian","x":0,"y":0,"width":360,"height":202,"d":"M141 113 Q181 85 216 84 M148 125 Q189 100 221 99","fill":"none","stroke":"#ae95d0","stroke_width":1},
+  {"op":"create","kind":"ellipse","id":"relay","x":0,"y":0,"width":12,"height":12,"fill":"#ffcb71"}
+]
+JSON
+liris video set-key video.json relay --frame 0 --anchor-x 6 --anchor-y 6
+liris video set-motion-path video.json relay --from 0 --to 23 \
+  --d 'M45 101 C45 67 105 39 180 39 C255 39 315 67 315 101 C315 135 255 163 180 163 C105 163 45 135 45 101'
+liris video render video.json video.gif --to 22</code></pre></figure>
+<p>The last command returns the export details.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Output</strong><button type="button" class="copy" aria-label="Copy Output code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-json">{
+  "bytes": 129708,
+  "format": "gif",
+  "fps": 12.0,
+  "frames": 23,
+  "from": 0,
+  "height": 202,
+  "loop": 0,
+  "output": "video.gif",
+  "revision": 4,
+  "scale": 1,
+  "to": 22,
+  "width": 360
+}</code></pre></figure>
+</section>
+<section id="commands"><h2>Commands used</h2>
+<ul class="used-commands"><li><a href="../../commands/video/#new"><code>video new</code></a></li><li><a href="../../commands/video/#set-timeline"><code>video set-timeline</code></a></li><li><a href="../../commands/draw/#apply"><code>draw apply</code></a></li><li><a href="../../commands/video/#set-key"><code>video set-key</code></a></li><li><a href="../../commands/video/#set-motion-path"><code>video set-motion-path</code></a></li><li><a href="../../commands/video/#render"><code>video render</code></a></li></ul>
+<p><a href="../../commands/?workspace=video">Search all Video commands</a></p></section>
+<section id="guides"><h2>Video guides</h2><ul class="chapter-links"><li><a href="../../guides/animate-layers/">Animate layers and paths</a></li><li><a href="../../guides/composite-video/">Compositing, color and grading</a></li><li><a href="../../guides/animation-files/">Animation import and export</a></li><li><a href="../../guides/picture-media/">Picture media and proxy playback</a></li><li><a href="../../guides/edit-timeline/">Edit shots on the timeline</a></li><li><a href="../../guides/sync-and-multicam/">Sync picture and switch cameras</a></li><li><a href="../../guides/titles-and-captions/">Titles and captions</a></li><li><a href="../../guides/recordings-and-transcripts/">Recording sources and transcripts</a></li><li><a href="../../guides/edit-an-episode/">Review and edit an episode</a></li><li><a href="../../guides/episode-graphics/">Episode graphics and channel style</a></li><li><a href="../../guides/deliver-an-episode/">Finish and deliver an episode</a></li><li><a href="../../guides/movie-and-timeline-export/">Movie export and editor interchange</a></li></ul></section>
+<nav class="step-links" aria-label="More projects"><a href="../">All workspaces</a>
+<a href="../../guides/?workspace=video">Search Video topics</a></nav>
+</article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>
