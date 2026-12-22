@@ -20,8 +20,10 @@ mod evaluate;
 pub(crate) mod layout;
 mod preview;
 pub(crate) mod sbs;
+pub(crate) mod transfer;
 
 pub use preview::{MaterialApply, MaterialPreview, PreviewMesh};
+pub use transfer::MATERIAL_BRANCH_MAX_BYTES;
 
 #[cfg(test)]
 mod tests;
@@ -698,6 +700,9 @@ pub(crate) enum MaterialEdit {
     Duplicate {
         edit: duplicate::Duplicate,
     },
+    PasteBranch {
+        edit: transfer::Paste,
+    },
     Controls {
         edit: controls::Edit,
     },
@@ -775,6 +780,7 @@ impl Document {
             Arrange {} => graph.arrange()?,
             Layout { layout } => graph.edit_layout(&layout)?,
             Duplicate { edit } => graph.duplicate_nodes(&edit)?,
+            PasteBranch { edit } => graph.paste_branch(&edit)?,
             Controls { edit } => graph.edit_controls(edit)?,
             Comments { edit } => graph.edit_comments(edit)?,
             AddNode {

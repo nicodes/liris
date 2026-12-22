@@ -35,6 +35,7 @@ mod master_cli;
 mod material_cli;
 mod material_comments_cli;
 mod material_sbs_cli;
+mod material_transfer_cli;
 mod object_blend_cli;
 mod org_cli;
 mod paste_boards_cli;
@@ -641,6 +642,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| material_comments_cli::describe(verb))
             .or_else(|| material_cli::describe(verb))
             .or_else(|| material_sbs_cli::describe(verb))
+            .or_else(|| material_transfer_cli::describe(verb))
     {
         return Ok(description);
     }
@@ -4839,6 +4841,12 @@ fn help(workspace: Workspace) -> Value {
         help["dxf"] = sketch_dxf_cli::help();
         help["dwg"] = sketch_dxf_cli::dwg_help();
         help["material"] = material_cli::help();
+        help["material_transfer"] = json!(
+            material_transfer_cli::VERBS
+                .iter()
+                .filter_map(|verb| material_transfer_cli::describe(verb))
+                .collect::<Vec<_>>()
+        );
         help["sbs"] = material_sbs_cli::help();
         help["stencil"] = stencil_cli::help();
         help["bake"] = sculpt_cli::bake_help();
@@ -6555,6 +6563,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Sculpt && material_sbs_cli::VERBS.contains(&input[0].as_str()) {
         return material_sbs_cli::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Sculpt && material_transfer_cli::VERBS.contains(&input[0].as_str()) {
+        return material_transfer_cli::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Photo && photo::develop_variants::VERBS.contains(&input[0].as_str())
     {

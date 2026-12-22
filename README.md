@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 1ccbacfdc0d55e41ffac15da00acb91f016310d6df7068e822564875e4cf3f67 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 2dfa1971dbe6c2d0af883d7dce9b5df3a45919432537bebbe9d7b969790468ca -->
 
 # Liris
 
@@ -7791,6 +7791,24 @@ liris sculpt duplicate-material-nodes material.json '{"nodes":["roughness","norm
 ```
 
 Internal wires always connect the copies. With `"incoming":"omit"`, reconnect any required input before previewing that copy. A bypassed node requires a connected source. Copies use current effective parameter values. Existing controls, presets and comments stay with the original graph. Undo removes the new nodes and their wires together.
+
+### Transfer material nodes between projects
+
+Open **Sculpt → Material graph → Transfer nodes…**. Select the nodes to export and download the branch JSON. In the destination graph, choose **Paste a branch file**, adjust the offset and review the result. **Keep internal links** reconnects selected nodes to each other. Foreign inputs remain disconnected unless you choose a compatible destination node. **Detach all links** pastes the nodes without wires.
+
+Run this example in an empty directory.
+
+```sh
+liris sculpt new-material donor.json --preset sbs --name 'Pebble glaze' --seed 13
+liris sculpt connect-material donor.json normal source roughness --if-revision 0
+liris sculpt new-material target.json --preset sbs --name 'Bottle glaze' --seed 99
+liris sculpt export-material-branch donor.json --node roughness --node normal --if-revision 1 > branch.json
+liris sculpt preview-paste-material-branch target.json branch.json --bind gradient=gradient --id normal=pebble-normal --if-revision 0 > reviewed.json
+liris sculpt paste-material-branch target.json branch.json --bind gradient=gradient --id normal=pebble-normal --if-revision 0
+liris sculpt material-node-png target.json pebble-normal pebble.png --width 32 --height 24 --if-revision 1
+```
+
+Review the new IDs, positions and connections before applying. Output assignments and the destination seed stay in place. Noise and random nodes can look different when the seeds differ. Branches carry procedural nodes and effective control values. Project assets, assignments, exposed-control definitions, presets and comments stay with their projects. Missing inputs are listed. Reconnect them before rendering the pasted branch. One Undo removes all pasted nodes and their wires.
 
 ### Save and restore named worksheet views
 

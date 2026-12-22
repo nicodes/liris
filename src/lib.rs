@@ -222,6 +222,7 @@ mod sculpt;
 mod sketch;
 mod stencil;
 pub use sculpt::SculptTextureRay;
+pub use sculpt::procedural::MATERIAL_BRANCH_MAX_BYTES;
 pub use sculpt::procedural::sbs::{MAX_SBS_BYTES, MaterialSbsImport};
 pub use sculpt::procedural::{MaterialApply, MaterialOutput, MaterialPreview, PreviewMesh};
 use sculpt::procedural::{MaterialEdit, MaterialGraph};

@@ -625,6 +625,13 @@ pub(super) fn help() -> Value {
     });
     help["sculpt_routes"]["mesh_maps"] = crate::sculpt_cli::mesh_map_help();
     help["sculpt_routes"]["material_graph"] = material::help();
+    help["sculpt_routes"]["material_transfer"] = json!({
+        "export":"GET [PROJECT_PREFIX]/material-branch?revision=N&nodes=ID[,ID...]",
+        "preview":"POST [PROJECT_PREFIX]/preview-edit with revision and edit_material / paste_branch",
+        "apply":"POST [PROJECT_PREFIX]/apply with revision and one reviewed paste_branch change",
+        "example":{"revision":1,"change":{"op":"edit_material","edit":{"action":"paste_branch","edit":{"branch_json":"<version 1 branch JSON text>","mode":"internal","offset":[40,40],"bindings":{},"ids":{}}}}},
+        "limits":{"branch_bytes":liris::MATERIAL_BRANCH_MAX_BYTES,"nodes":64,"wires":128}
+    });
     help["sculpt_routes"]["material_sbs"] = sbs::help();
     help["sculpt_routes"]["sketch"] = json!({
         "edit":"POST [PROJECT_PREFIX]/apply",
@@ -9483,6 +9490,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
             include_bytes!("../studio/material-duplicate.js"),
             "text/javascript; charset=utf-8",
         ),
+        "/material-transfer.js" => (
+            include_bytes!("../studio/material-transfer.js"),
+            "text/javascript; charset=utf-8",
+        ),
         "/material-comments.js" => (
             include_bytes!("../studio/material-comments.js"),
             "text/javascript; charset=utf-8",
@@ -10419,6 +10430,37 @@ where
                     Ok(json_reply(
                         StatusCode::OK,
                         json!({"jobs":queue.list().map_err(render_error)?}),
+                    ))
+                })
+                .await;
+            }
+
+            if endpoint == "material-branch" {
+                let (revision, mut fields) =
+                    revision_query_fields(parts.uri.query(), "Material branch")?;
+                let ids = fields
+                    .remove("nodes")
+                    .ok_or_else(|| ApiError::invalid("Supply selected material node IDs"))?;
+                if !fields.is_empty() || ids.len() > 64 * 49 {
+                    return Err(ApiError::invalid("Invalid material branch query"));
+                }
+                let ids = ids.split(',').map(str::to_owned).collect::<Vec<_>>();
+                let project = project.map(str::to_owned);
+                return blocking(move || {
+                    let (_, path) = studio.map_project(project.as_deref())?;
+                    let snapshot = ProjectFile::new(&path).read().map_err(ApiError::edit)?;
+                    if snapshot.revision != revision {
+                        return Err(ApiError::edit(ProjectError::Conflict {
+                            current_revision: snapshot.revision,
+                        }));
+                    }
+                    let branch = snapshot
+                        .document
+                        .export_material_branch(&ids)
+                        .map_err(ApiError::invalid)?;
+                    Ok(json_reply(
+                        StatusCode::OK,
+                        json!({"revision":revision,"branch":branch}),
                     ))
                 })
                 .await;

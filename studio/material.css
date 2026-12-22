@@ -335,3 +335,20 @@
   gap: .4rem;
   align-items: start;
 }
+
+#material-transfer-dialog {
+  box-sizing: border-box;
+  width: min(38rem, calc(100vw - 1rem));
+  max-height: calc(100dvh - 1rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#material-transfer-fields { min-width: 0; }
+#material-transfer-dialog label { display: block; }
+#material-transfer-dialog select,
+#material-transfer-dialog input:not([type=checkbox]) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+#material-transfer-nodes, #material-transfer-report { max-height: 12rem; overflow: auto; }

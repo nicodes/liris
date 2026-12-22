@@ -172,6 +172,11 @@ impl Document {
             Change::EditMaterial {
                 edit: crate::sculpt::procedural::MaterialEdit::Duplicate { edit },
             } => return self.preview_material_duplicate(edit),
+            Change::EditMaterial {
+                edit: crate::sculpt::procedural::MaterialEdit::PasteBranch { edit },
+            } => {
+                return self.preview_material_paste(edit);
+            }
             Change::EditCaptionGesture(input) => {
                 return serde_json::to_value(self.preview_caption_gesture(input)?)
                     .map_err(|error| error.to_string());

@@ -67,6 +67,7 @@ const SculptMaterials = (() => {
               <button type="button" data-material-action="arrange">Arrange nodes</button>
               <button type="button" data-material-action="layout" aria-haspopup="dialog">Lay out selected…</button>
               <button type="button" data-material-action="duplicate" aria-haspopup="dialog">Duplicate nodes…</button>
+              <button type="button" data-material-action="transfer" aria-haspopup="dialog">Transfer nodes…</button>
               <span id="material-wire-status" role="status"></span>
             </div>
             <div class="material-canvas" id="material-canvas" aria-label="Graph board">
@@ -93,7 +94,7 @@ const SculptMaterials = (() => {
         </div>
         <p id="material-status" class="material-status" role="status"></p>
       </div>
-    </dialog>${MaterialSbs.markup()}${MaterialLayout.markup()}${MaterialDuplicate.markup()}`
+    </dialog>${MaterialSbs.markup()}${MaterialLayout.markup()}${MaterialDuplicate.markup()}${MaterialTransfer.markup()}`
   }
 
   function mount(context) {
@@ -102,6 +103,7 @@ const SculptMaterials = (() => {
     MaterialSbs.mount(context)
     MaterialLayout.mount(context)
     MaterialDuplicate.mount(context)
+    MaterialTransfer.mount(context)
     MaterialComments.mount({...context,busy:()=>saving})
     for (const button of document.querySelectorAll('[data-open-material-graph]')) button.addEventListener('click',open)
     dialog.addEventListener('click',click)
@@ -156,6 +158,7 @@ const SculptMaterials = (() => {
     shownPrefix = host.prefix()
     MaterialLayout.sync()
     MaterialDuplicate.sync()
+    MaterialTransfer.sync()
     render()
     schedulePreview()
   }
@@ -583,6 +586,8 @@ const SculptMaterials = (() => {
       MaterialLayout.open(selection)
     } else if (materialAction === 'duplicate') {
       MaterialDuplicate.open(selection)
+    } else if (materialAction === 'transfer') {
+      MaterialTransfer.open(selection)
     } else if (materialAction === 'arrange') {
       if (await commit({action:'arrange'})) {
         $('#material-canvas').scrollTo(0,0)

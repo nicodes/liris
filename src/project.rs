@@ -3750,12 +3750,13 @@ impl ProjectFile {
                         change,
                         Change::EditMaterial {
                             edit: crate::sculpt::procedural::MaterialEdit::Duplicate { .. }
+                                | crate::sculpt::procedural::MaterialEdit::PasteBranch { .. }
                         }
                     )
                 }) && (expected_revision.is_none() || changes.len() != 1)
                 {
                     return Err(ProjectError::InvalidEdit(
-                        "Material node duplication requires an expected revision and its own edit"
+                        "Material node duplication or transfer requires an expected revision and its own edit"
                             .into(),
                     ));
                 }

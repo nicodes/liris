@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{Document, Link, MAX_LINKS, MAX_NODES, MaterialGraph, MaterialOutput, Node};
 use crate::valid_layer_id;
 
-const MAX_ID: usize = 48;
+pub(super) const MAX_ID: usize = 48;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,7 +55,7 @@ struct Review {
     unchanged_outputs: BTreeMap<MaterialOutput, String>,
 }
 
-fn fresh_id(source: &str, used: &mut BTreeSet<String>) -> String {
+pub(super) fn fresh_id(source: &str, used: &mut BTreeSet<String>) -> String {
     for attempt in 1..=MAX_NODES + 1 {
         let suffix = if attempt == 1 {
             "-copy".into()
