@@ -3248,7 +3248,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     protected_apply
                 }));
             description["protected_repair"] = json!({
-                "behavior":"Keep selected source pixels in the layer while retaining the ordinary candidate on the rest of the sampled brush.",
+                "behavior":"Protected source pixels retain their original RGBA. Guided corner and Edge repair also exclude them from the surrounding evidence. Protecting pixels can change or prevent either proposal.",
                 "rectangles":"Use [x,y,width,height] integer rectangles. Right and bottom are exclusive. Overlaps count once. The whole rectangle must lie inside the target raster.",
                 "preview":protected_preview, "apply":protected_apply,
                 "area_report":"Cyan shows the effective write footprint. Magenta shows protected pixels. File output lists requested, protected, and effective pixel counts.",

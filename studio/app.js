@@ -21246,6 +21246,7 @@ function photoStrokeReviewDialog() {
       <details id="photo-repair-protection" hidden>
         <summary>Protect pixels</summary>
         <p>Keep selected details exactly as they are. Enter rectangles in source pixels, measured from the layer’s top left.</p>
+        <p id="photo-repair-protection-evidence" hidden>Protected pixels are skipped when checking the surrounding edge. Adjusting protection can change or prevent the proposed repair.</p>
         <div id="photo-protection-rows"></div>
         <div class="photo-protection-actions">
           <button type="button" id="photo-protection-add">Add protected area</button>
@@ -21409,6 +21410,7 @@ function syncPhotoStrokeReview() {
   const problem = fresh ? photoStrokeRetryProblem(candidate) : ''
   const protectionEditor = $('#photo-repair-protection')
   protectionEditor.hidden = !candidate.preview
+  $('#photo-repair-protection-evidence').hidden = !edge && payload.method !== 'guided-corner'
   const protectionRows = $('#photo-protection-rows')
   const protectionDisabled = Boolean(working) || !fresh || Boolean(problem)
   for (const field of protectionRows.querySelectorAll('input,button')) field.disabled = protectionDisabled

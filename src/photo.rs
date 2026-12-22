@@ -708,7 +708,7 @@ pub(super) fn stamp_options(verb: &str) -> Vec<Value> {
             "description":"Guided arc uses three clean points on one circular edge. Guided corner uses [vertex, first edge point, second edge point]. Clean guides stay outside the single small dab. Both methods require the reviewed revision."}));
         options.push(json!({"name":"--protect-rects","required":false,"type":"JSON array of [x,y,width,height] integer rectangles",
             "maximum_rectangles":liris::MAX_PHOTO_REPAIR_PROTECTED_AREAS,"batch_field":"protected_rects",
-            "description":"Keep the original RGBA within source-pixel rectangles. Review the effective brush with --view areas. Edge repair also excludes protected source pixels from inference. Applying protected repair requires the reviewed revision."}));
+            "description":"Keep the original RGBA within source-pixel rectangles. Review the effective brush with --view areas. Guided corner and Edge repair exclude protected pixels from their evidence, so protection can change or prevent the proposal. Applying protected repair requires the reviewed revision."}));
         options.push(json!({"name":"--context-padding","required":false,"type":"integer",
             "minimum":PHOTO_REPAIR_CONTEXT_MIN,"maximum":PHOTO_REPAIR_CONTEXT_MAX,
             "unit":"source pixels","batch_field":"context_padding","methods":["texture","guided-arc","guided-corner","edge-repair"],
