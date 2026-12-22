@@ -16,6 +16,7 @@ pub(crate) mod episode_render;
 pub(crate) mod expression;
 pub(crate) mod frame_hold;
 pub(crate) mod gaps;
+pub(crate) mod guides;
 pub(crate) mod label_presets;
 pub(crate) mod lottie;
 pub(crate) mod mask_stack;
@@ -75,6 +76,12 @@ pub(super) const VERBS: &[&str] = &[
     "preview-import-label-preset",
     "import-label-preset",
     "find-video-gaps",
+    "read-composition-guides",
+    "preview-composition-guides",
+    "edit-composition-guides",
+    "export-composition-guides",
+    "preview-import-composition-guides",
+    "import-composition-guides",
     "preview-close-gap",
     "close-gap",
     "preview-range-edit",

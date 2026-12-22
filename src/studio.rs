@@ -997,6 +997,12 @@ pub(super) fn help() -> Value {
         "read":"GET [PROJECT_PREFIX]/video-frame-monitor?revision=N&frame=N[&board=ID&view=rgb-straight&exposure=0&colorized=false&point=X,Y]",
         "cli_describe":"liris video describe render-frame-monitor"
     });
+    help["video_guides"] = json!({
+        "read":"GET [PROJECT_PREFIX]/video-guides?revision=N[&board=ID]",
+        "preview":"POST [PROJECT_PREFIX]/preview-edit",
+        "apply":"POST [PROJECT_PREFIX]/apply",
+        "example":{"op":"edit_video_guides","edit":{"action":"lock","locked":true}}
+    });
     help["video_scopes"] = json!({
         "read":"GET [PROJECT_PREFIX]/video-scopes?revision=N&frame=N[&board=ID&columns=64&alpha=visible]",
         "cli_describe":"liris video describe read-scopes"
@@ -1963,6 +1969,7 @@ impl Studio {
                 | "mix-strip-preset"
                 | "monitor-filter-plan"
                 | "video-lanes"
+                | "video-guides"
                 | "video-source-frame"
                 | "video-source-frame.png"
                 | "video-source-uses"
@@ -3282,6 +3289,30 @@ impl Studio {
                     }
                 };
                 Ok(json_reply(StatusCode::OK, data))
+            }
+            "video-guides" => {
+                let (revision, mut fields) =
+                    revision_query_fields(query, "Video composition guides")?;
+                let board = fields.remove("board");
+                if !fields.is_empty() {
+                    return Err(ApiError::invalid("Unexpected Video guide query option"));
+                }
+                let snapshot = ProjectFile::new(path)
+                    .read()
+                    .map_err(ApiError::unavailable)?;
+                if snapshot.revision != revision {
+                    return Err(ApiError::edit(ProjectError::Conflict {
+                        current_revision: snapshot.revision,
+                    }));
+                }
+                let view = snapshot
+                    .document
+                    .read_video_guides(board.as_deref())
+                    .map_err(render_error)?;
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"revision":revision,"view":view}),
+                ))
             }
             "video-lanes" => {
                 let revision = query
@@ -9326,6 +9357,10 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         ),
         "/video-frame-monitor.js" => (
             include_bytes!("../studio/video-frame-monitor.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "/video-guides.js" => (
+            include_bytes!("../studio/video-guides.js"),
             "text/javascript; charset=utf-8",
         ),
         "/video-scopes.js" => (

@@ -1544,6 +1544,7 @@ function mount() {
   VideoPasteAttributes.mount()
   VideoClipGrade.mount()
   VideoScopesStudio.mount()
+  VideoGuidesStudio.mount()
   VideoMonitorStudio.mount()
   VideoReplacePictureStudio.mount({
     scope:()=> mode==='video' && doc.timeline ? {prefix:projectPrefix,revision:doc.revision} : null,
@@ -5646,6 +5647,7 @@ const finderButtons = {
   'named-versions': ['#project-versions-open','#project-version-dialog'],
   'audio-samples': ['[data-action="audio-sample-browser"]','#sample-browser'],
   'audio-consolidate': ['[data-action="audio-consolidate"]','#audio-consolidate-dialog'],
+  'video-guides': ['#video-guides-open','#video-guides-dialog'],
   'video-range-edit': ['#video-range-open','#video-range-dialog'],
   'audio-editor-report': ['[data-action="audio-editor-report"]','#audio-editor-report'],
   'audio-roundtrip': ['[data-action="audio-roundtrip"]','#audio-roundtrip-dialog'],
@@ -11448,7 +11450,7 @@ function videoTransport() {
     ${VideoThroughEdits.markup()}
     ${videoSpeedDialog()}
     ${VideoFrameHoldStudio.markup()}
-    ${VideoReplacePictureStudio.markup()}${VideoPasteAttributes.markup()}${VideoClipGrade.markup()}${VideoScopesStudio.markup()}${VideoMonitorStudio.markup()}
+    ${VideoReplacePictureStudio.markup()}${VideoPasteAttributes.markup()}${VideoClipGrade.markup()}${VideoScopesStudio.markup()}${VideoGuidesStudio.markup()}${VideoMonitorStudio.markup()}
     <div id="video-span-row" hidden>
       <button type="button" id="video-span-shortcut" data-action="video-span-controls" aria-label="Edit selected layer timing">
         ${icon('clock-3')}Layer timing <strong id="video-span-details"></strong>
@@ -11460,6 +11462,7 @@ function videoTransport() {
       <button type="button" id="composition-open" aria-haspopup="dialog" hidden>Compositions</button>
       <button type="button" id="multicam-open" aria-haspopup="dialog" hidden>Multicam</button>
       <button type="button" id="video-scopes-open" aria-haspopup="dialog" hidden>Video scopes…</button>
+      <button type="button" id="video-guides-open" aria-haspopup="dialog" hidden>Composition guides…</button>
       <button type="button" id="video-clip-grade-open" aria-haspopup="dialog" hidden>Clip grade…</button>
       <button type="button" id="motion-scene-open" aria-haspopup="dialog" hidden>Motion effects</button>
       <button type="button" id="expression-open" aria-haspopup="dialog" hidden>Expressions and renders</button>
@@ -36029,6 +36032,7 @@ function panels() {
   MotionStudio.sync()
   VideoClipGrade.sync()
   VideoScopesStudio.sync()
+  VideoGuidesStudio.sync()
   VideoMonitorStudio.sync()
   DrawSceneCamera.sync()
   MotionMaskStack.sync()

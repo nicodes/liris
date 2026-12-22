@@ -110,6 +110,12 @@ const STUDIO_LINKS: &[StudioLink] = &[
     ),
     StudioLink::new(
         &[Video],
+        crate::video::guides::VERBS,
+        "video-guides",
+        "Composition guides",
+    ),
+    StudioLink::new(
+        &[Video],
         crate::video::range_edit::VERBS,
         "video-range-edit",
         "Lift / extract",

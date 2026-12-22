@@ -141,6 +141,9 @@ impl Document {
                     .map_err(|error| error.to_string());
             }
             Change::EditLabelPreset { edit } => return self.preview_label_preset(edit.clone()),
+            Change::EditVideoGuides { board, edit } => {
+                return self.preview_video_guides(board.as_deref(), edit.clone());
+            }
             Change::SetTrack(edit) if edit.changes_output() => {
                 return self.preview_track_output(edit);
             }

@@ -14552,6 +14552,90 @@ fn video_export_otio_packages_full_sources_without_overwriting_or_editing() {
 }
 
 #[test]
+fn video_guide_import_checks_revision_before_opening_only_regular_files_or_stdin() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.workspace_ok(
+        "video",
+        &[
+            "set-timeline",
+            PROJECT,
+            "--fps",
+            "12",
+            "--frames",
+            "4",
+            "--if-revision",
+            "0",
+        ],
+    );
+    let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fs::create_dir(workspace.0.join("directory.json")).unwrap();
+    let invalid = |verb, revision, expected| {
+        let result = workspace
+            .workspace_command(
+                "video",
+                &[verb, PROJECT, "directory.json", "--if-revision", revision],
+            )
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let error: Value = serde_json::from_slice(&result.stderr).unwrap();
+        assert!(
+            error["error"].as_str().unwrap().contains(expected),
+            "{error}"
+        );
+        assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved);
+    };
+    for verb in [
+        "preview-import-composition-guides",
+        "import-composition-guides",
+    ] {
+        invalid(verb, "0", "Revision conflict");
+        invalid(verb, "1", "regular Video guide settings file");
+    }
+
+    let settings = br#"{"version":1,"guides":[{"id":"edge","axis":"vertical","unit":"pixels","position":16}]}"#;
+    fs::write(workspace.0.join("guide.json"), settings).unwrap();
+    let from_file = workspace.workspace_ok(
+        "video",
+        &[
+            "preview-import-composition-guides",
+            PROJECT,
+            "guide.json",
+            "--if-revision",
+            "1",
+        ],
+    );
+    assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), saved);
+    let mut child = workspace
+        .workspace_command(
+            "video",
+            &[
+                "import-composition-guides",
+                PROJECT,
+                "-",
+                "--if-revision",
+                "1",
+            ],
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(settings).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let imported: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(imported["revision"], 2);
+    assert_eq!(imported["plan"], from_file["plan"]);
+}
+
+#[test]
 fn video_imports_otio_from_zip_file_or_stdin_without_clobber() {
     let workspace = Workspace::new();
     let video = |args: &[&str]| workspace.workspace_ok("video", args);

@@ -31,10 +31,16 @@ mod artwork_views;
 pub use artboard_navigation::{ArtboardDestination, Proof as ArtboardProof};
 pub use artwork_views::{ArtworkView, ArtworkViewArea, ArtworkViewEdit};
 mod artwork_guides;
+mod video_guides;
 use artwork_guides::ArtworkGuides;
 pub use artwork_guides::{
     ArtworkGuide, ArtworkGuideEdit, GuideAnchor, GuideOrientation, GuidePosition, GuideSnap,
     GuideSnapRequest, ResolvedArtworkGuide,
+};
+use video_guides::VideoGuides;
+pub use video_guides::{
+    VIDEO_GUIDE_MAX_COUNT, VIDEO_GUIDE_MAX_INPUT, VIDEO_GUIDE_MAX_POSITION, VideoGuide,
+    VideoGuideAxis, VideoGuideEdit, VideoGuideSettings, VideoGuideUnit,
 };
 mod audio;
 pub use audio::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
@@ -485,6 +491,7 @@ pub struct Document {
     draw_perspective: Option<DrawPerspective>,
     artwork_views: Vec<ArtworkView>,
     artwork_guides: Arc<ArtworkGuides>,
+    video_guides: VideoGuides,
     layer_comps: Arc<LayerComps>,
     expression_blur: std::collections::BTreeMap<String, f64>,
     selection: Option<String>,
@@ -590,6 +597,8 @@ struct DocumentData {
     artwork_views: Vec<ArtworkView>,
     #[serde(default)]
     artwork_guides: ArtworkGuides,
+    #[serde(default)]
+    video_guides: VideoGuides,
     #[serde(default)]
     layer_comps: LayerComps,
     selection: Option<String>,
@@ -835,6 +844,7 @@ impl DocumentData {
             draw_perspective: data.draw_perspective,
             artwork_views: data.artwork_views,
             artwork_guides: Arc::new(data.artwork_guides),
+            video_guides: data.video_guides,
             layer_comps: Arc::new(data.layer_comps),
             expression_blur: Default::default(),
             selection: data.selection,
@@ -953,6 +963,8 @@ struct DocumentView<'a> {
     artwork_views: &'a [ArtworkView],
     #[serde(skip_serializing_if = "ArtworkGuides::is_empty")]
     artwork_guides: &'a ArtworkGuides,
+    #[serde(skip_serializing_if = "VideoGuides::is_empty")]
+    video_guides: &'a VideoGuides,
     #[serde(skip_serializing_if = "LayerComps::is_empty")]
     layer_comps: &'a LayerComps,
     selection: Option<&'a str>,
@@ -1929,6 +1941,11 @@ enum Change {
         track: String,
     },
     SetClipLabel(timeline::clip_labels::SetClipLabel),
+    EditVideoGuides {
+        #[serde(default)]
+        board: Option<String>,
+        edit: VideoGuideEdit,
+    },
     EditLabelPreset {
         edit: timeline::clip_labels::presets::Edit,
     },
@@ -2436,6 +2453,7 @@ impl Change {
             | Self::SetRangeFilter(_)
             | Self::SetClipLabel(_)
             | Self::EditLabelPreset { .. }
+            | Self::EditVideoGuides { .. }
             | Self::ClearListValidation { .. }
             | Self::AddParagraph { .. }
             | Self::SetParagraph { .. }
@@ -2638,6 +2656,7 @@ impl Document {
             draw_perspective: None,
             artwork_views: Vec::new(),
             artwork_guides: Default::default(),
+            video_guides: Default::default(),
             layer_comps: Default::default(),
             selection: None,
             assets: Vec::new(),
@@ -3075,6 +3094,7 @@ impl Document {
             draw_perspective: self.draw_perspective.as_ref(),
             artwork_views: &self.artwork_views,
             artwork_guides: &self.artwork_guides,
+            video_guides: &self.video_guides,
             layer_comps: &self.layer_comps,
             selection: self.selection.as_deref(),
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
@@ -4141,6 +4161,9 @@ impl Document {
             Change::SetClipGrade(edit) => self.set_clip_grade(edit)?,
             Change::SetClipLabel(edit) => self.set_clip_label(edit)?,
             Change::EditLabelPreset { edit } => self.edit_label_preset(edit)?,
+            Change::EditVideoGuides { board, edit } => {
+                self.edit_video_guides(board.as_deref(), edit)?
+            }
             Change::SetSpan { id, start, end } => {
                 self.set_span(&id, timeline::LayerSpan { start, end })?
             }
@@ -4354,6 +4377,7 @@ impl Document {
         self.validate_level_controls()?;
         self.validate_draw_perspective()?;
         self.validate_artwork_guides()?;
+        self.video_guides.validate()?;
         self.validate_artwork_views()?;
         self.layer_comps.validate()?;
         self.validate_timeline()?;

@@ -594,6 +594,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| video::clip_labels::describe(verb))
             .or_else(|| video::label_presets::describe(verb))
             .or_else(|| video::gaps::describe(verb))
+            .or_else(|| video::guides::describe(verb))
             .or_else(|| video::range_edit::describe(verb))
             .or_else(|| video::frame_hold::describe(verb))
             .or_else(|| video::replace_picture::describe(verb))
@@ -6372,6 +6373,9 @@ fn run() -> Result<Option<Value>> {
             return Err("Expected a Video project path".into());
         };
         return video::range_edit::run(&ProjectFile::new(path), verb, args);
+    }
+    if workspace == Workspace::Video && video::guides::VERBS.contains(&input[0].as_str()) {
+        return video::guides::run(&input[0], &input[1..]);
     }
     if workspace == Workspace::Video && video::gaps::VERBS.contains(&input[0].as_str()) {
         let [verb, path, args @ ..] = input.as_slice() else {

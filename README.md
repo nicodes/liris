@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: db38dea46b18a20b36b5a9f08baed941b82d0ef037e1f258115143848e051d20 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: cff23c436df6a80c72c930711875094bf5ecaeb65b17a28a5ced5d5daf64ba37 -->
 
 # Liris
 
@@ -7346,6 +7346,29 @@ liris docs read-aloud-script notes.json --if-revision 4 --include-citations
 ```
 
 The CLI returns JSON without playing audio. Paragraph range endpoints are inclusive stable IDs. Generated citations and the bibliography are optional. Literal body text remains readable. The script omits review drafts, PDF text, report tables, notes and generated page features. Studio does not select remote voices or start speech automatically.
+
+### Set Video composition guides
+
+Open **Video → Composition guides…** to review a native timeline frame with its guides. Add a horizontal or vertical guide in local pixels or percentages. Moving a guide uses a local pixel coordinate and preserves its saved unit. Converting uses the active artboard dimensions to preserve the current line position. Off-image guides remain listed. Hide the overlay while reviewing the frame, or lock the guide set against edits.
+
+Run this example in an empty directory.
+
+```sh
+liris video new guide-demo.json --width 96 --height 54
+liris video set-timeline guide-demo.json --fps 12 --frames 16 --if-revision 0
+liris video create guide-demo.json rectangle title --x 16 --y 13 --width 46 --height 10 --fill '#54b187' --if-revision 1
+liris video render guide-demo.json before.png --format png --frame 4 --if-revision 2
+liris video preview-composition-guides guide-demo.json '{"action":"add","guide":{"id":"title-safe","axis":"horizontal","unit":"percent","position":75}}' --if-revision 2
+liris video edit-composition-guides guide-demo.json '{"action":"add","guide":{"id":"title-safe","axis":"horizontal","unit":"percent","position":75}}' --if-revision 2
+liris video read-composition-guides guide-demo.json --if-revision 3
+liris video export-composition-guides guide-demo.json --if-revision 3 > guide-settings.json
+liris video render guide-demo.json after.png --format png --frame 4 --if-revision 3
+cmp before.png after.png
+```
+
+The 75% horizontal guide resolves to 40.5 pixels from the top. Pixel and percentage inputs may go outside the image. Percentage guides resolve against the selected artboard's width or height. Standard renders and Canvas/Draw layout guides are independent.
+
+Export writes portable version 1 JSON. Import appends and refuses duplicate IDs. Confirm **Replace existing guides** in Studio or supply `--replace true` to replace the set. The project saves the guide lock. Overlay visibility is a viewer setting. Exported settings omit both. Preview and apply use the saved revision and each saved guide edit supports Undo.
 
 ### Inspect frame channels and monitor exposure
 
