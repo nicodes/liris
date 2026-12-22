@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Components, libraries and palettes · Liris</title>
+<meta name="description" content="Open Projects → Components in Canvas. Choose a top-level group or shape and name its first variant. To make a second variant, prepare artwork with matching layer types and…">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/guides/components-and-palettes/">
+<meta property="og:title" content="Components, libraries and palettes · Liris">
+<meta property="og:description" content="Open Projects → Components in Canvas. Choose a top-level group or shape and name its first variant. To make a second variant, prepare artwork with matching layer types and…">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/guides/components-and-palettes/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/">Workspaces</a><a href="../../guides/" aria-current="page">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Canvas guides</p><h1>Components, libraries and palettes</h1></header><nav class="guide-context" aria-label="Guide navigation"><a href="../#canvas">All guides</a><a href="../../workspaces/canvas/">Workspace</a><a href="../../commands/?workspace=canvas">Commands</a></nav><div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#reuse-artwork-with-canvas-components">Reuse artwork with Canvas components</a>
+<a href="#reset-and-promote-component-overrides">Reset and promote component overrides</a>
+<a href="#share-a-design-or-a-component-library">Share a design or a component library</a>
+<a href="#refresh-an-imported-library">Refresh an imported library</a>
+<a href="#exchange-a-sketch-design">Exchange a Sketch design</a>
+<a href="#reuse-project-colors">Reuse project colors</a>
+<a href="#switch-color-modes">Switch color modes</a>
+<a href="#export-a-palette">Export a palette</a>
+<a href="#import-a-palette">Import a palette</a></nav></aside><article class="article rich"><section class="guide-topic" id="reuse-artwork-with-canvas-components"><header class="guide-topic-header"><h2><a href="#reuse-artwork-with-canvas-components">Reuse artwork with Canvas components</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2360">README source</a></span></header><p>Open <strong>Projects → Components</strong> in Canvas. Choose a top-level group or shape and name its first variant. To make a second variant, prepare artwork with matching layer types and group structure. Place a linked instance on the artboard or in an existing layout frame.</p>
+<p>Here the two instances start with the same fill. The east pass switches to the night variant and keeps its gold stroke. Changing the day source updates only the west pass. Detach it to edit the current appearance independently.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas new tickets.json --width 580 --height 224
+liris draw create tickets.json rectangle sea --x 24 --y 20 --width 140 --height 48 --fill '#236671'
+liris draw create tickets.json rectangle dusk --x 24 --y 94 --width 140 --height 48 --fill '#65538e'
+liris canvas create-component tickets.json pass sea --name 'Ferry pass' --variant day --variant-name Day
+liris canvas add-component-variant tickets.json pass night dusk --name Night
+liris canvas place-component tickets.json pass east --x 206 --y 60 --variant day
+liris canvas place-component tickets.json pass west --x 372 --y 60 --variant day
+liris canvas set-component-override tickets.json east sea --stroke '#dda538'
+liris canvas set-component-instance tickets.json east --variant night
+liris canvas read-components tickets.json --instance east
+liris draw set tickets.json sea --fill '#347252'
+liris canvas detach-component-instance tickets.json west
+liris draw render tickets.json tickets.png
+</code></pre></figure>
+<p>Use <code>read-components</code> to see source values, local overrides and effective values. The role ID comes from the first source, so it stays the same across variants. Apply local text, fill, stroke, visibility or opacity with <code>set-component-override</code>. Clear one field with <code>clear-component-override</code> and <code>--field</code>, or omit the field to inherit everything for that role. In Studio, <strong>Review</strong> lets you inspect saved changes before restoring a local draft to the same target.</p>
+<p>Keep the project file for editable links. SVG and raster exports preserve the current appearance. Use static vector shapes, point text or embedded raster artwork. A project can hold 32 definitions, 12 variants per definition, 64 roles per definition and 96 instances, subject to the total layer limit.</p></section><section class="guide-topic" id="reset-and-promote-component-overrides"><header class="guide-topic-header"><h2><a href="#reset-and-promote-component-overrides">Reset and promote component overrides</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2386">README source</a></span></header><p>Open <strong>Components → Instances → Reset or promote overrides</strong>. Choose the selected role or all saved roles, then choose all fields or one field. Preview reset or promotion to review the source, effective instance values, and any changes to placement bounds. Apply the preview to save one undoable edit.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">liris canvas preview-component-overrides design.json reserve --mode promote --roles button-caption --fields text --if-revision 10
+liris canvas promote-component-overrides design.json reserve --roles button-caption --fields text --if-revision 10
+liris canvas reset-component-overrides design.json reserve --if-revision 11
+</code></pre></figure>
+<p>Reset restores source values for the requested fields on one instance. Promotion updates the active named variant and clears the promoted fields on the originating instance. Siblings keep their local overrides and inherit promoted values for fields they have left linked. Other variant sources remain unchanged. The CLI accepts comma-separated role IDs and fields. Omit both filters to transfer all saved overrides in scope. Use the revision from the corresponding preview.</p>
+<p>Promoting fill or stroke requires an editable, compatible source. Linked color bindings, gradient and pattern fills, and tracked Penpot library sources are protected from promotion. A reset can still restore inherited paint. Review up to 2,048 selected field-instance pairs at a time.</p></section><section class="guide-topic" id="share-a-design-or-a-component-library"><header class="guide-topic-header"><h2><a href="#share-a-design-or-a-component-library">Share a design or a component library</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2400">README source</a></span></header><p>Open <strong>Projects → Export Penpot</strong> in Canvas to inspect the archive before saving. A collaborator can choose <strong>Open Penpot as project</strong> to make a new project or <strong>Add Penpot design or library</strong> to place editable artwork in the current one. Import just the local components and color tokens to reuse those without adding the original screens. The imported copy is independent of the archive.</p>
+<p>The following commands reuse the previous ticket design. The new project has two variants and one linked instance. The library copy has both sources and no instances.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas inspect-penpot-export tickets.json
+liris canvas export-penpot tickets.json ferry.penpot --if-revision 10
+liris canvas inspect-penpot ferry.penpot
+liris canvas import-penpot kiosk.json ferry.penpot
+liris canvas read-components kiosk.json
+liris canvas new signs.json --width 640 --height 360
+liris canvas inspect-penpot-place signs.json ferry.penpot --library-only true --if-revision 0
+liris canvas place-penpot signs.json ferry.penpot --library-only true --if-revision 0
+liris canvas read-components signs.json
+</code></pre></figure>
+<p>Use Penpot 2.x archives up to 16 MiB. The exchange covers basic shapes, screens, flex frames, point text, local components, color modes, linked paints and simple click actions. Check the reported changes before choosing <code>--allow-loss true</code>. On overlapping screens, shared artwork appears once. If a paint and its token disagree, the visible color takes priority. Resolve component, layer and token conflicts before placing a library. Use a fresh project to inspect a conflicting package separately.</p></section><section class="guide-topic" id="refresh-an-imported-library"><header class="guide-topic-header"><h2><a href="#refresh-an-imported-library">Refresh an imported library</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2420">README source</a></span></header><p>Use <strong>Projects → Refresh Penpot library</strong> to preview a newer archive from the same file. Inspect the changed components, colors, conflicts and links before applying the update. This example repaints the day ticket in the source project and refreshes the separate library in <code>signs.json</code>.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris draw set tickets.json sea --fill '#dc6947'
+liris canvas export-penpot tickets.json updated.penpot --if-revision 11
+liris canvas inspect-penpot-refresh signs.json updated.penpot --if-revision 1
+liris canvas refresh-penpot-library signs.json updated.penpot --if-revision 1
+liris canvas read-components signs.json
+</code></pre></figure>
+<p>A refresh is one undoable edit. Compatible instances retain their IDs and local overrides. Locally changed color values stay in place. Resolve conflicting component changes before retrying. If the project predates library tracking, supply the original archive once to establish its source, then inspect the replacement.</p></section><section class="guide-topic" id="exchange-a-sketch-design"><header class="guide-topic-header"><h2><a href="#exchange-a-sketch-design">Exchange a Sketch design</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2434">README source</a></span></header><p>In Canvas, choose <strong>Projects → Open Sketch as project</strong> or <strong>Export Sketch</strong>. Review any warnings before saving. Modern Sketch ZIP files can carry artboards, groups, rectangles, ellipses, simple cubic paths, point text and embedded PNG or JPEG data. An import arranges multiple pages vertically. An export uses a single Sketch page.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas new badge-card.json --width 280 --height 180
+liris draw create badge-card.json rectangle paper --x 25 --y 18 --width 230 --height 144 --fill '#35565d'
+liris draw create badge-card.json ellipse seal --x 156 --y 40 --width 68 --height 68 --fill '#e9b17a'
+liris canvas inspect-sketch-export badge-card.json
+liris canvas export-sketch badge-card.json day-pass.sketch --if-revision 2
+liris canvas inspect-sketch day-pass.sketch
+liris canvas import-sketch delivered-pass.json day-pass.sketch
+liris canvas inspect delivered-pass.json
+</code></pre></figure>
+<p>The inspector reports conversion changes before editing. Only pass <code>--allow-loss true</code> if you accept the listed differences.</p></section><section class="guide-topic" id="reuse-project-colors"><header class="guide-topic-header"><h2><a href="#reuse-project-colors">Reuse project colors</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2561">README source</a></span></header><p>In Canvas, open <strong>Artboard → Project colors</strong>. Add a color with a stable ID, a display name and a hex value. Choose a layer, its fill or stroke, and the project color to link. Draw shows the linked color beside the paint. Editing the project color updates every linked paint, including those on hidden and locked layers.</p>
+<p>Reuse the two buttons from the prototype example. Link both fills, check where the color is used, and change them together. Then unlink one and remove the color.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas add-color tour.json accent --name 'Primary button' --value '#3167ab'
+liris canvas bind-color tour.json open --field fill --token accent
+liris canvas bind-color tour.json home --field fill --token accent
+liris canvas colors tour.json
+liris canvas set-color tour.json accent --value '#62b694'
+liris canvas unbind-color tour.json home --field fill
+liris canvas remove-color tour.json accent
+</code></pre></figure>
+<p>Use <code>--field stroke</code> for an outline. Colors accept <code>#RGB</code> or <code>#RRGGBB</code>. Name and value can change independently. To change a link, unlock the layer first. Replacing a linked paint with a different color detaches that paint. Unlinking or removing a color keeps the displayed value.</p>
+<p>A linked fill replaces a gradient. Applying a gradient detaches the fill. Duplicated layers inherit links. Shape keys still provide their own animated fills. SVG and PNG use the resolved paints. The native project retains the bindings.</p></section><section class="guide-topic" id="switch-color-modes"><header class="guide-topic-header"><h2><a href="#switch-color-modes">Switch color modes</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2581">README source</a></span></header><p>A mode gives every project color a value. Start with <strong>Base</strong>, copy a palette, then edit the copy. The active mode applies across all workspaces and artboards. You can also set values in another mode without changing the art you see.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas add-color tour.json button --value '#3167ab'
+liris canvas bind-color tour.json open --field fill --token button
+liris canvas bind-color tour.json home --field fill --token button
+liris canvas add-color-mode tour.json night --name Night
+liris canvas set-color tour.json button --mode night --value '#fbc71b'
+liris canvas use-color-mode tour.json night
+liris canvas colors tour.json
+liris canvas export-prototype tour.json night.html
+liris canvas add-color-mode tour.json muted --from night
+liris canvas rename-color-mode tour.json muted --name Dusk
+liris canvas use-color-mode tour.json base
+liris canvas remove-color-mode tour.json muted
+</code></pre></figure>
+<p>A new mode copies Base unless you choose a source with <code>--from</code>. The copy is independent. New colors start with the same value in every mode. In <code>canvas colors</code>, <code>color_tokens</code> lists Base values, <code>color_modes</code> holds the extra palettes, <code>active_color_mode</code> identifies the current one, and <code>resolved</code> shows the active values by color ID.</p>
+<p>Without <code>--mode</code>, <code>set-color</code> edits the current value. Renaming a color affects all modes. Removing the active mode selects Base. Base keeps its name and cannot be removed. A project supports 32 extra modes and up to 32,768 values across them.</p></section><section class="guide-topic" id="export-a-palette"><header class="guide-topic-header"><h2><a href="#export-a-palette">Export a palette</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2604">README source</a></span></header><p>In <strong>Project colors → Export colors</strong>, enter a collection name and download JSON or CSS. Both formats include all saved modes, with Base as the default. The collection name defaults to <code>Project</code>.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas export-colors tour.json palette.json --collection Brand
+liris canvas export-colors tour.json palette.css --collection Brand
+liris canvas export-colors tour.json - --format css
+</code></pre></figure>
+<p>The file extension selects DTCG JSON or CSS. Use <code>--format dtcg</code> or <code>--format css</code> to choose explicitly. Standard output defaults to JSON. Pass <code>--if-revision N</code> to export the version you inspected.</p>
+<p>DTCG JSON stores solid sRGB colors. Slashes in display names create groups, so <code>Buttons/Primary</code> puts Primary inside Buttons. Extra modes use an extension. Readers that ignore it see Base. Use distinct names and avoid a name that doubles as a group path.</p>
+<p>CSS declares custom properties on <code>:root</code>. With the collection Brand, add <code>data-brand=&quot;Night&quot;</code> to a container to apply the Night values. A color named <code>Buttons/Primary</code> becomes <code>--buttons-primary</code>. Duplicate CSS names get numeric suffixes. Each download is limited to 8 MiB.</p></section><section class="guide-topic" id="import-a-palette"><header class="guide-topic-header"><h2><a href="#import-a-palette">Import a palette</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2620">README source</a></span></header><p>Choose <strong>Canvas → Project colors → Import JSON</strong> to review the Base swatches, other mode names and any matches before saving. To try the same workflow from the CLI, use the JSON file from the previous example.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris canvas new brand-review.json --width 240 --height 160
+liris canvas preview-colors brand-review.json palette.json
+liris canvas import-colors brand-review.json palette.json --if-revision 0
+liris canvas colors brand-review.json
+liris canvas import-colors brand-review.json palette.json --update --if-revision 1
+</code></pre></figure>
+<p>Both commands accept a file or <code>-</code> for standard input. Preview returns the current revision, collection, colors, extra modes and counts. Use that revision when importing. If another editor makes a change, preview again.</p>
+<p>Exact color names require explicit confirmation or <code>--update</code>. Matching colors keep their IDs and layer bindings. Replacing a color changes every bound layer, including locked layers. Use undo to reverse the import in one step.</p>
+<p>Import accepts one DTCG JSON collection up to 8 MiB. Use opaque sRGB values, <code>#RGB</code> or <code>#RRGGBB</code>. Nested groups become slash-separated names. The first mode maps to Base. Other modes match by name or are added, and the active mode stays selected. Aliases, ambiguous matches and duplicate JSON keys are rejected.</p></section><nav class="guide-pagination" aria-label="Related guides"><div><span>Previous guide</span><a href="../frame-layout/">Frame layout</a></div><div><span>Next guide</span><a href="../prototypes/">Interactive prototypes</a></div></nav></article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

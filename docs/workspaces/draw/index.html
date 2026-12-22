@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Draw · Paper koi · Liris</title>
+<meta name="description" content="Build an illustration from editable Bézier paths, a gradient fill, and a handful of shapes.">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/workspaces/draw/">
+<meta property="og:title" content="Draw · Paper koi · Liris">
+<meta property="og:description" content="Build an illustration from editable Bézier paths, a gradient fill, and a handful of shapes.">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/draw.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/workspaces/draw/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+<script src="../../assets/preview.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/" aria-current="page">Workspaces</a><a href="../../guides/">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<section class="workspace-hero">
+<div class="workspace-intro">
+<p class="eyebrow">Draw workspace</p>
+<h1>Paper koi</h1><p class="lede">Build an illustration from editable Bézier paths, a gradient fill, and a handful of shapes.</p>
+<div class="actions">
+<a class="button primary" href="../../examples/draw.json" download>Download draw.json</a>
+<a class="button secondary" href="#build">View commands</a>
+</div></div>
+<figure class="workspace-art"><img id="preview" src="../../examples/draw.png" alt="An orange and cream koi swims through curved currents on a dark teal background."><figcaption><a href="../../examples/draw.png" download>Download draw.png</a></figcaption></figure>
+</section>
+<div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#open">Open the project</a>
+<a href="#build">Run the example</a>
+<a href="#commands">Commands used</a>
+<a href="#guides">Draw guides</a></nav></aside><article class="article rich">
+<section id="open"><h2>Open the project</h2>
+<p>Follow the <a href="../../start/#build">build instructions</a> if you need the CLI.
+Save <code>draw.json</code> to a new folder and run this command there.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris studio draw.json</code></pre></figure>
+<p>Open the URL printed by Liris. Choose <strong>Draw</strong> in the workspace menu at the top left.</p>
+<p>Choose <strong>Koi</strong> in the Layers panel to inspect the body of the fish. The fins, markings and currents each have their own layer.</p>
+<figure class="studio-shot">
+<a href="../../assets/studio-draw.png">
+<img src="../../assets/studio-draw.png" width="1320" height="860" loading="lazy"
+ alt="Paper koi open in the Draw workspace in Studio"></a>
+<figcaption><a href="../../assets/studio-draw.png">View the full Draw window</a></figcaption>
+</figure>
+<p>Use <kbd>Ctrl</kbd> + <kbd>C</kbd> in the terminal to stop Studio.</p></section>
+<section id="build"><h2>Run the example</h2>
+<p>To build the same project from scratch, run this in an empty folder with a POSIX shell.
+You can also <a href="../../examples/draw.sh" download>download the script</a>.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris draw new draw.json --width 600 --height 338
+liris draw apply draw.json - &lt;&lt;'JSON'
+[
+  {"op":"create","kind":"rectangle","id":"water","x":0,"y":0,"width":600,"height":338,"fill":"#0b3840"},
+  {"op":"create","kind":"path","id":"currents","x":0,"y":0,"width":600,"height":338,"d":"M-24 88 C137 -12 317 155 621 39 M-16 106 C156 19 301 189 616 59 M-9 126 C169 53 322 212 609 81 M-24 265 C162 174 318 355 610 234 M-11 286 C151 215 303 372 618 256 M-18 311 C147 247 313 395 618 280","fill":"none","stroke":"#40777c","stroke_width":2},
+  {"op":"create","kind":"path","id":"fins","x":0,"y":0,"width":600,"height":338,"d":"M273 183 Q298 122 353 113 Q335 153 343 181 Z M377 223 Q433 204 526 222 Q483 249 470 282 Q431 247 382 240 Z M215 188 Q211 230 250 254 Q258 221 294 204 Z","fill":"#f08047"},
+  {"op":"create","kind":"path","id":"koi","x":0,"y":0,"width":600,"height":338,"d":"M95 143 C128 86 196 96 246 131 C316 180 362 204 447 228 C376 254 309 237 243 196 C190 163 144 182 95 143 Z","gradient":{"kind":"linear","x1":0,"y1":0,"x2":1,"y2":1,"stops":[{"offset":0,"color":"#fff2c9"},{"offset":0.62,"color":"#f7b464"},{"offset":1,"color":"#ed713f"}]}},
+  {"op":"create","kind":"path","id":"markings","x":0,"y":0,"width":600,"height":338,"d":"M171 103 C223 108 244 131 265 146 Q253 173 226 180 Q196 164 176 165 C206 134 172 129 171 103 Z M291 164 Q324 184 351 195 Q336 211 343 232 Q315 227 285 215 Q317 193 291 164 Z","fill":"#d65338"},
+  {"op":"create","kind":"ellipse","id":"eye","x":125,"y":136,"width":10,"height":10,"fill":"#17333a"},
+  {"op":"create","kind":"path","id":"bubbles","x":0,"y":0,"width":600,"height":338,"d":"M86 148 C86 137 70 137 70 148 C70 159 86 159 86 148 Z M69 125 C69 118 59 118 59 125 C59 132 69 132 69 125 Z M51 145 C51 140 43 140 43 145 C43 150 51 150 51 145 Z","fill":"none","stroke":"#a7d4c6","stroke_width":2}
+]
+JSON
+liris draw render draw.json draw.png</code></pre></figure>
+<p>The last command returns the export details.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Output</strong><button type="button" class="copy" aria-label="Copy Output code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-json">{
+  "bytes": 23068,
+  "output": "draw.png",
+  "revision": 1,
+  "scale": 1
+}</code></pre></figure>
+</section>
+<section id="commands"><h2>Commands used</h2>
+<ul class="used-commands"><li><a href="../../commands/draw/#new"><code>draw new</code></a></li><li><a href="../../commands/draw/#apply"><code>draw apply</code></a></li><li><a href="../../commands/draw/#render"><code>draw render</code></a></li></ul>
+<p><a href="../../commands/?workspace=draw">Search all Draw commands</a></p></section>
+<section id="guides"><h2>Draw guides</h2><ul class="chapter-links"><li><a href="../../guides/import-and-move-artwork/">Import and move artwork</a></li><li><a href="../../guides/paths-and-shapes/">Paths and shapes</a></li><li><a href="../../guides/color-and-strokes/">Color, strokes and patterns</a></li><li><a href="../../guides/lettering-and-fonts/">Lettering and fonts</a></li><li><a href="../../guides/draw-scenes/">Draw scenes and symbols</a></li><li><a href="../../guides/export-artwork/">Export still artwork</a></li></ul></section>
+<nav class="step-links" aria-label="More projects"><a href="../">All workspaces</a>
+<a href="../../guides/?workspace=draw">Search Draw topics</a></nav>
+</article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

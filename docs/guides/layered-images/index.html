@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exchange layered images · Liris</title>
+<meta name="description" content="In Photo choose Open image and select a PSD or PSB. Open Export image and choose Download PSD or Download PSB to share the edited layers and a merged preview. Keep your Liris…">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/guides/layered-images/">
+<meta property="og:title" content="Exchange layered images · Liris">
+<meta property="og:description" content="In Photo choose Open image and select a PSD or PSB. Open Export image and choose Download PSD or Download PSB to share the edited layers and a merged preview. Keep your Liris…">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/guides/layered-images/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/">Workspaces</a><a href="../../guides/" aria-current="page">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Photo guides</p><h1>Exchange layered images</h1></header><nav class="guide-context" aria-label="Guide navigation"><a href="../#photo">All guides</a><a href="../../workspaces/photo/">Workspace</a><a href="../../commands/?workspace=photo">Commands</a></nav><div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#edit-psd-and-psb-layers">Edit PSD and PSB layers</a>
+<a href="#exchange-layered-images-with-openraster">Exchange layered images with OpenRaster</a></nav></aside><article class="article rich"><section class="guide-topic" id="edit-psd-and-psb-layers"><header class="guide-topic-header"><h2><a href="#edit-psd-and-psb-layers">Edit PSD and PSB layers</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2984">README source</a></span></header><p>In Photo choose <strong>Open image</strong> and select a PSD or PSB. Open <strong>Export image</strong> and choose <strong>Download PSD</strong> or <strong>Download PSB</strong> to share the edited layers and a merged preview. Keep your Liris project for undo history.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris photo new mist.json --width 240 --height 180 --background '#244155'
+liris photo add-layer mist.json fog
+liris photo paint mist.json fog --points '[[48,115],[120,95],[190,102]]' --size 36 --color '#bad3da'
+liris photo add-mask mist.json fog --from alpha
+liris photo export mist.json mist.psd --if-revision 3
+liris photo import mist-reopened.json mist.psd
+liris photo inspect mist-reopened.json
+liris photo export mist-reopened.json - --format psb | liris photo import mist-copy.json - --format psb
+</code></pre></figure>
+<p>Both formats support 8-bit RGB raster layers, alpha, Raw or PackBits compression, signed whole-pixel offsets, names, compatible blend modes, opacity, visibility, full edit locks and simple pixel masks. Use one whole-pixel artboard at the origin. Files are limited to 32 MiB, with up to 128 layers and 16 million layer and mask pixels in total. PSB uses the same Liris limits as PSD.</p>
+<p>Groups, effects, clipped layers, editable text, vector artwork, embedded color profiles, live adjustments, resized or rotated layers, and masks with density or feather cannot be represented by this workflow. For a flat copy, use <strong>Export PNG</strong>.</p></section><section class="guide-topic" id="exchange-layered-images-with-openraster"><header class="guide-topic-header"><h2><a href="#exchange-layered-images-with-openraster">Exchange layered images with OpenRaster</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L3003">README source</a></span></header><p>In Photo, choose <strong>Open image</strong> to open a layered <code>.ora</code> file in a new project. To save the latest project revision as ORA, choose <strong>Export image</strong> and then <strong>Download ORA</strong>. Use <strong>Export PNG</strong> in the same menu for a flattened image.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris photo export montage.json layered.ora
+liris photo import reopened.json layered.ora
+liris photo inspect reopened.json
+liris photo export reopened.json - --format ora | liris photo import streamed.json - --format ora
+</code></pre></figure>
+<p>A <code>.ora</code> suffix selects OpenRaster. On streams, use <code>--format ora</code> on both commands. The defaults for streams are PNG input and SVG output. Import creates a new project with new layer and group IDs. Use <code>inspect</code> to find the IDs. Pass <code>--id</code> only for PNG input.</p>
+<p>ORA preserves native-size PNG layers, nested groups, names, layer edit locks, signed whole-pixel offsets, visibility, opacity, blend modes and image resolution. Missing resolution defaults to 72 on each axis. Exports include a merged image and a thumbnail with a longest side of at most 256 pixels. The export uses the base artwork. Keep the Liris project for history, original adjustment sources, animation, other workspaces and revision tracking.</p>
+<p>Use one origin-zero artboard matching the document with whole-pixel dimensions. Liris folds whole-pixel layer translations into offsets. It rejects vector artwork, resized or rotated images, masks, group transforms, group locks and pass-through groups with reduced opacity. Choose <strong>Normal</strong> on a group to isolate its contents before fading it.</p>
+<p>An archive can contain up to 512 entries, 4,096 layers and groups together, and 64 nested group levels. The archive limit is 32 MiB with at most 64 MiB of expanded entries and a 2 MiB <code>stack.xml</code>. Each PNG must fit the PNG import limits. The native project must also fit its size limits.</p></section><nav class="guide-pagination" aria-label="Related guides"><div><span>Previous guide</span><a href="../paint-and-retouch/">Paint and retouch</a></div></nav></article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

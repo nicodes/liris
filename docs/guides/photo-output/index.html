@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo delivery and print · Liris</title>
+<meta name="description" content="Open Photo library → Export collection… → Export presets. Set PNG or JPEG, max side and the numbered filenames in File settings. Give those defaults a preset name and save.…">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/guides/photo-output/">
+<meta property="og:title" content="Photo delivery and print · Liris">
+<meta property="og:description" content="Open Photo library → Export collection… → Export presets. Set PNG or JPEG, max side and the numbered filenames in File settings. Give those defaults a preset name and save.…">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/guides/photo-output/">
+<meta property="og:type" content="website">
+<link rel="icon" href="../../assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../assets/site.css">
+<script src="../../assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="../../"><img src="../../assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="../../start/">Quickstart</a><a href="../../workspaces/">Workspaces</a><a href="../../guides/" aria-current="page">Guides</a><a href="../../commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<header class="page-heading"><p class="eyebrow">Photo guides</p><h1>Photo delivery and print</h1></header><nav class="guide-context" aria-label="Guide navigation"><a href="../#photo">All guides</a><a href="../../workspaces/photo/">Workspace</a><a href="../../commands/?workspace=photo">Commands</a></nav><div class="docs-layout"><aside class="on-page"><nav aria-label="On this page"><strong class="eyebrow">On this page</strong><a href="#save-reusable-photo-export-presets">Save reusable Photo export presets</a>
+<a href="#export-a-numbered-collection-of-developed-photos">Export a numbered collection of developed photos</a>
+<a href="#print-a-contact-sheet">Print a contact sheet</a>
+<a href="#arrange-a-print-layout">Arrange a print layout</a>
+<a href="#make-a-powerpoint-presentation-from-photos">Make a PowerPoint presentation from photos</a></nav></aside><article class="article rich"><section class="guide-topic" id="save-reusable-photo-export-presets"><header class="guide-topic-header"><h2><a href="#save-reusable-photo-export-presets">Save reusable Photo export presets</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L393">README source</a></span></header><p>Open <strong>Photo library → Export collection… → Export presets</strong>. Set PNG or JPEG, max side and the numbered filenames in File settings. Give those defaults a preset name and save. Later choose the preset and use <strong>Use preset settings</strong>. Pick the photos for that delivery, preview the filenames and sizes, then download the ZIP.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">defaults='{"prefix":"proof","start":7,"padding":2,"max_edge":1200,"format":"jpeg","quality":83}'
+liris photo save-photo-export-preset collection.json proof 'Field proof' "$defaults" --if-revision 3
+liris photo read-photo-export-preset collection.json proof --if-revision 4
+liris photo preview-collection-export collection.json --preset proof --ids '["dune","harbor"]' --directory proofs --if-revision 4
+liris photo export-collection collection.json --preset proof --ids '["dune","harbor"]' --directory proofs --if-revision 4
+</code></pre></figure>
+<p>Presets keep their numbered filename defaults, format, JPEG quality and maximum side in the current project. Each delivery supplies its own ordered photo IDs and destination. Review and export leave the preset unchanged. Renaming or deleting a preset is undoable. Loose-file export refuses occupied names unless you explicitly select Skip existing, and ZIP requires a new destination.</p></section><section class="guide-topic" id="export-a-numbered-collection-of-developed-photos"><header class="guide-topic-header"><h2><a href="#export-a-numbered-collection-of-developed-photos">Export a numbered collection of developed photos</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L407">README source</a></span></header><p>Open <strong>Photo library → Export collection…</strong>. Add photos in the delivery order, choose the filename prefix, starting number, minimum digits and maximum side, then <strong>Preview export</strong> and <strong>Download ZIP</strong>. Review each filename and both image sizes before downloading. The file list follows the order you set.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Example</strong><button type="button" class="copy" aria-label="Copy Example code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-text">spec='{"ids":["cedar","dune"],"prefix":"proof","start":7,"padding":2,"max_edge":1200,"format":"png"}'
+liris photo preview-collection-export collection.json --spec "$spec" --if-revision 3 --directory proofs
+liris photo export-collection collection.json --spec "$spec" --if-revision 3 --directory proofs --skip-existing
+liris photo export-collection collection.json --spec "$spec" --if-revision 3 --zip proofs.zip
+</code></pre></figure>
+<p>Use an existing directory for loose files. Existing names block export by default. <strong>--skip-existing</strong> preserves an occupied name and continues with the original numbering. ZIP output requires a new name. Export uses committed developed pixels, including crop, and preserves aspect ratio without enlarging images. PNG preserves alpha and JPEG uses a white matte. One batch accepts up to 32 items, with output and source pixel limits.</p></section><section class="guide-topic" id="print-a-contact-sheet"><header class="guide-topic-header"><h2><a href="#print-a-contact-sheet">Print a contact sheet</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2836">README source</a></span></header><p>In <strong>Photo library → Contact sheet</strong>, review the entire library, an album, a saved filter or an ordered selection. Choose A4 or Letter, orientation, grid size and captions. Inspect individual pages as PNGs and download the complete PDF.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris photo preview-contact-sheet shoot.json --album water --if-revision 7
+liris photo preview-contact-sheet shoot.json proof-sheet.png --page 1 --filter best --columns 2 --rows 2 --if-revision 7
+liris photo export-contact-sheet shoot.json print-sheet.pdf --photos detail,wide --paper letter --landscape --columns 2 --rows 1 --captions --page-numbers --if-revision 7
+</code></pre></figure>
+<p>Without an output path, preview returns the sheet plan and image bounds in points. The default is an A4 portrait sheet with three columns, four rows and filename captions. Choose 1–8 columns and 1–10 rows. The library and filters keep display order. An explicit list can include a photo more than once. Rejected photos print when included in the selection.</p>
+<p>Each page uses the saved development settings and preserves image proportions. Each PDF page embeds the same 144 dpi pixels as the PNG preview, including captions. The limits are 128 entries, 128 million decoded image pixels and a 32 MiB PDF.</p></section><section class="guide-topic" id="arrange-a-print-layout"><header class="guide-topic-header"><h2><a href="#arrange-a-print-layout">Arrange a print layout</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2850">README source</a></span></header><p>In <strong>Photo library → Print layout</strong>, choose paper, margins and a resolution. Add cells to a page and assign photos. Select a cell on the proof to edit its geometry or change its stacking order. Use <strong>Fit</strong> to keep the whole image or <strong>Fill</strong> for a centered crop.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris photo new folio.json --width 640 --height 420
+liris photo add-photos folio.json landscape lake.jpg detail badge.png
+liris photo edit-print-layout folio.json '{"action":"set_settings","settings":{"paper":"letter","ppi":144,"fit":"fit","margins":{"top":0.5,"bottom":0.5,"left":0.5,"right":0.5}}}' --if-revision 1
+liris photo edit-print-layout folio.json '{"action":"add_cell","cell":{"id":"cover","page":1,"photo":"landscape","rect":{"x":0.75,"y":1,"width":7,"height":5}}}' --if-revision 2
+liris photo edit-print-layout folio.json '{"action":"add_page"}' --if-revision 3
+liris photo edit-print-layout folio.json '{"action":"add_cell","cell":{"id":"inset","page":2,"photo":"detail","rect":{"x":2.25,"y":3.5,"width":4,"height":4}}}' --if-revision 4
+liris photo edit-print-layout folio.json '{"action":"save_template","id":"spread","name":"Two prints"}' --if-revision 5
+liris photo read-print-layout folio.json --if-revision 6
+liris photo render-print-page folio.json inset.png --page 2 --if-revision 6
+liris photo export-print-layout folio.json folio.pdf --if-revision 6
+liris photo export-print-template folio.json spread spread.json --if-revision 6
+liris photo new second-folio.json --width 640 --height 420
+liris photo import-print-template second-folio.json spread.json --if-revision 0
+liris photo edit-print-layout second-folio.json '{"action":"apply_template","id":"spread"}' --if-revision 1
+</code></pre></figure>
+<p>Page numbers start at 1. Rectangles are in inches from the upper left of the paper. Read back the saved bounds to see the effect of the margins. A template carries paper settings and ordered rectangles across projects. Imported templates stay in the list until applied. Applying one replaces the active layout with empty slots. Assign photos from the receiving project before printing.</p></section><section class="guide-topic" id="make-a-powerpoint-presentation-from-photos"><header class="guide-topic-header"><h2><a href="#make-a-powerpoint-presentation-from-photos">Make a PowerPoint presentation from photos</a></h2><span class="guide-source"><a href="https://github.com/nicodes/liris/blob/main/README.md#L2971">README source</a></span></header><p>In <strong>Photo library</strong>, open <strong>Photo slides</strong> to preview and download a separate presentation. Choose the whole library, an album or a saved filter. Changes you have already applied to the photos appear in the deck.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris photo preview-slides shoot.json --album water --layout 2title --captions
+liris photo export-slides shoot.json album.pptx --layout 2 --captions
+</code></pre></figure>
+<p>Use <code>--filter best</code> for the saved Favorites filter. Leave out both selectors to include the whole library in library order. The default <code>fit</code> layout fits one picture inside a narrow margin. Use <code>1</code>, <code>2</code> or <code>4</code> for a wider margin and a regular grid. Append <code>title</code> to a grid layout to use the first photo name on each slide as its heading. Titles and captions show photo names without the last extension.</p>
+<p>The slides contain editable PowerPoint pictures of the developed photos. They leave out original RAW files and existing project slides. Use a new <code>.pptx</code> path or <code>-</code> for standard output. Export leaves the project unchanged. The Docs text slide importer cannot reopen picture slides.</p></section><nav class="guide-pagination" aria-label="Related guides"><div><span>Previous guide</span><a href="../develop-photos/">Develop and crop photos</a></div><div><span>Next guide</span><a href="../photo-layers/">Image layers and adjustments</a></div></nav></article></div>
+</main>
+<footer class="wrap colophon">
+<a href="../../">Liris documentation</a>
+<nav aria-label="Resources"><a href="../../setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="../../assets/font-notices.txt">Fonts</a><a href="../../assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

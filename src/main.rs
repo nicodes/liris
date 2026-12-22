@@ -852,8 +852,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 example.into(),
             )
         }
-        "read-physics" | "clear-physics" if workspace == Workspace::Sculpt => (
-            vec![],vec![],if verb=="clear-physics" {"--if-revision N"} else {""},"scene.json".into(),
+        "read-physics" if workspace == Workspace::Sculpt => (vec![], vec![], "", "scene.json".into()),
+        "clear-physics" if workspace == Workspace::Sculpt => (
+            vec![], vec![], "--if-revision N", "scene.json --if-revision 5".into(),
         ),
         "set-physics" if workspace == Workspace::Sculpt => (
             vec![argument("settings","physics-settings-json-or-stdin",true)],vec![],
@@ -2613,6 +2614,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                     | "edit-scene"
                     | "edit-lighting"
                     | "edit-animation"
+                    | "fit-camera"
                     | "export-animated-scene-glb"
                     | "set-physics"
                     | "clear-physics"

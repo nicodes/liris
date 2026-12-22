@@ -1,0 +1,1053 @@
+[
+  {
+    "slug": "start-with-liris",
+    "title": "Start with Liris",
+    "workspace": "shared",
+    "sections": [
+      "Getting started",
+      "Find a command"
+    ]
+  },
+  {
+    "slug": "studio-and-desktop",
+    "title": "Studio and the desktop editor",
+    "workspace": "shared",
+    "sections": [
+      "Open Studio",
+      "Open the desktop editor",
+      "List and create local Studio projects from the CLI",
+      "Set local and project preferences",
+      "Customize Studio keyboard shortcuts"
+    ],
+    "references": {
+      "Open Studio": {
+        "creating the example project": "Getting started"
+      },
+      "Open the desktop editor": {
+        "Getting started": "Getting started"
+      }
+    }
+  },
+  {
+    "slug": "collaboration-and-history",
+    "title": "Collaboration and project history",
+    "workspace": "shared",
+    "sections": [
+      "Exchange snapshots in a shared folder",
+      "Share with another organization on Linux",
+      "Leave a project note",
+      "Review edits with an external agent",
+      "Keep a named version",
+      "Jump to a saved revision",
+      "Copy a retained revision to an editable project",
+      "Batch edits"
+    ]
+  },
+  {
+    "slug": "actions-and-extensions",
+    "title": "Actions, recipes and extensions",
+    "workspace": "shared",
+    "sections": [
+      "Reuse an editing action",
+      "Author a reusable artwork recipe",
+      "Run a local extension"
+    ]
+  },
+  {
+    "slug": "local-app-inspection",
+    "title": "Local app inspection",
+    "workspace": "shared",
+    "sections": [
+      "Give an external agent a local inspection task",
+      "Record a prediction and outcome",
+      "Compare two saved screenshots"
+    ]
+  },
+  {
+    "slug": "import-and-move-artwork",
+    "title": "Import and move artwork",
+    "workspace": "draw",
+    "sections": [
+      "Import an SVG",
+      "Open an editable PDF or AI drawing",
+      "Copy an editable selection between drawings",
+      "Group, transform and clip",
+      "Align and distribute artwork",
+      "Find similar Draw layers",
+      "Save and recall Draw selections",
+      "Name and blend layers",
+      "Simplify a line drawing"
+    ]
+  },
+  {
+    "slug": "paths-and-shapes",
+    "title": "Paths and shapes",
+    "workspace": "draw",
+    "sections": [
+      "Insert anchors on a path",
+      "Average and join open path endpoints",
+      "Split a rectangle into a grid",
+      "Combine two shapes",
+      "Bend a shape with an envelope",
+      "Pin part of a Draw envelope",
+      "Keep a compound editable in Draw",
+      "Project a path in perspective",
+      "Convert a stroke to editable fills",
+      "Blend two editable shapes",
+      "Place a blend along a path"
+    ]
+  },
+  {
+    "slug": "color-and-strokes",
+    "title": "Color, strokes and patterns",
+    "workspace": "draw",
+    "sections": [
+      "Style a stroke",
+      "Edit gradient fills",
+      "Share a gradient between drawings",
+      "Make a repeating tile",
+      "Adjust colors on selected Draw objects",
+      "Blend fill colors across selected Draw objects",
+      "Include grouped objects in a Draw fill blend"
+    ]
+  },
+  {
+    "slug": "lettering-and-fonts",
+    "title": "Lettering and fonts",
+    "workspace": "draw",
+    "sections": [
+      "Add and edit text in Draw and Canvas",
+      "Compare local fonts",
+      "Label and filter project font families",
+      "Export a temporary font session kit",
+      "Save fonts with a project",
+      "Collect related font styles",
+      "Adjust a variable font",
+      "Put text on a path",
+      "Find and replace artwork text"
+    ]
+  },
+  {
+    "slug": "draw-scenes",
+    "title": "Draw scenes and symbols",
+    "workspace": "draw",
+    "sections": [
+      "Build a Draw scene sequence",
+      "Insert or remove frames in a Draw scene",
+      "Stretch the animation inside a Draw scene",
+      "Frame a Draw animation with a scene camera",
+      "Share a symbol between video clips",
+      "Detach one Draw symbol into editable artwork",
+      "Compare poses with onion skin",
+      "Bring an animation into Draw"
+    ]
+  },
+  {
+    "slug": "export-artwork",
+    "title": "Export still artwork",
+    "workspace": "draw",
+    "sections": [
+      "Render a PNG",
+      "Render a JPEG",
+      "Export selected artwork"
+    ]
+  },
+  {
+    "slug": "artboards",
+    "title": "Artboards and guides",
+    "workspace": "canvas",
+    "sections": [
+      "Frame artwork in Canvas",
+      "Snap a layer to an artboard guide",
+      "Inspect artwork beyond the artboard",
+      "Save a view in Draw or Canvas",
+      "Paste editable artwork to artboards",
+      "Fit an artboard to artwork",
+      "Find and fit an artboard"
+    ]
+  },
+  {
+    "slug": "frame-layout",
+    "title": "Frame layout",
+    "workspace": "canvas",
+    "sections": [
+      "Lay out a frame in Canvas",
+      "Stretch individual items",
+      "Wrap a frame into rows or columns",
+      "Arrange items in a grid",
+      "Position an item in a grid",
+      "Resize absolute items with their frame",
+      "Suggest a layout from artwork"
+    ],
+    "references": {
+      "Lay out a frame in Canvas": {
+        "the previous example": "Align and distribute artwork"
+      },
+      "Stretch individual items": {
+        "The previous example": "Lay out a frame in Canvas"
+      },
+      "Wrap a frame into rows or columns": {
+        "the previous example": "Stretch individual items"
+      }
+    }
+  },
+  {
+    "slug": "components-and-palettes",
+    "title": "Components, libraries and palettes",
+    "workspace": "canvas",
+    "sections": [
+      "Reuse artwork with Canvas components",
+      "Reset and promote component overrides",
+      "Share a design or a component library",
+      "Refresh an imported library",
+      "Exchange a Sketch design",
+      "Reuse project colors",
+      "Switch color modes",
+      "Export a palette",
+      "Import a palette"
+    ]
+  },
+  {
+    "slug": "prototypes",
+    "title": "Interactive prototypes",
+    "workspace": "canvas",
+    "sections": [
+      "Link artboards and preview a prototype",
+      "Preview hover and press interactions",
+      "Advance a prototype on a timer",
+      "Open a card over an artboard",
+      "Branch on a prototype Boolean",
+      "Apply a color mode to an artboard",
+      "Download an offline prototype"
+    ]
+  },
+  {
+    "slug": "publication-layout",
+    "title": "Publication layout and print",
+    "workspace": "canvas",
+    "sections": [
+      "Flow text through facing pages",
+      "Flow a story through columns",
+      "Position the first line in a text frame",
+      "Set the distance between baselines",
+      "Adjust line spacing inside a paragraph",
+      "Flow a table across pages and wrap text around art",
+      "Duplicate a publication page or spread",
+      "Start a Canvas numbering section",
+      "Impose a Canvas printer booklet",
+      "Generate an editable publication index",
+      "Format part of a manuscript"
+    ]
+  },
+  {
+    "slug": "publication-files",
+    "title": "Publication exchange and recovery",
+    "workspace": "canvas",
+    "sections": [
+      "Package an editable publication",
+      "Hand off an editable publication table",
+      "Exchange an editable publication",
+      "Publish a book or a slide deck",
+      "Prepare a CMYK print file"
+    ],
+    "references": {
+      "Publish a book or a slide deck": {
+        "the almanac from the previous example": "Exchange an editable publication"
+      }
+    }
+  },
+  {
+    "slug": "recover-publications",
+    "title": "Recover publications and linked artwork",
+    "workspace": "canvas",
+    "sections": [
+      "Recover grouped text from an IDML package",
+      "Choose an embedded page preview",
+      "Recover editable text from a native template",
+      "Inspect the saved version of a binary document",
+      "Open text from a supported older InDesign file"
+    ]
+  },
+  {
+    "slug": "relink-publication-artwork",
+    "title": "Relink and restore publication artwork",
+    "workspace": "canvas",
+    "sections": [
+      "Review omitted graphic links",
+      "Export a cached picture from a native document",
+      "Refresh linked artwork",
+      "Resolve artwork in a recovered publication",
+      "Preserve the original image crop when relinking IDML artwork",
+      "Resolve artwork in a rotated IDML frame",
+      "Place a cached picture in its original frame",
+      "Relink multiple publication artwork files",
+      "Relink a selection of missing publication artwork",
+      "Restore a batch of verified cached pictures",
+      "Review pictures that cross a page edge",
+      "Preserve a native InDesign raster crop",
+      "Restore verified TIFF artwork from an InDesign cache"
+    ]
+  },
+  {
+    "slug": "photo-catalog",
+    "title": "Photo catalog",
+    "workspace": "photo",
+    "sections": [
+      "Organize photos before placing them",
+      "Review photo imports for duplicates",
+      "Save a Photo smart album",
+      "Organize a Photo stack",
+      "Recover a library photo",
+      "Edit catalog photo captions, credits and keywords"
+    ]
+  },
+  {
+    "slug": "develop-photos",
+    "title": "Develop and crop photos",
+    "workspace": "photo",
+    "sections": [
+      "Develop and export a library photo",
+      "Compare a virtual copy",
+      "Bypass Light or white balance during development",
+      "Save named Develop variants",
+      "Adjust exposure in part of a photo",
+      "Exchange photo ratings and adjustments with XMP",
+      "Combine several exposures",
+      "Keep highlight detail in Photo",
+      "Shape catalog tone and local color",
+      "Adjust manual catalog lens optics",
+      "Reuse saved local mask settings",
+      "Crop a catalog photo without losing the original",
+      "Transfer catalog photo settings"
+    ]
+  },
+  {
+    "slug": "photo-output",
+    "title": "Photo delivery and print",
+    "workspace": "photo",
+    "sections": [
+      "Save reusable Photo export presets",
+      "Export a numbered collection of developed photos",
+      "Print a contact sheet",
+      "Arrange a print layout",
+      "Make a PowerPoint presentation from photos"
+    ]
+  },
+  {
+    "slug": "photo-layers",
+    "title": "Image layers and adjustments",
+    "workspace": "photo",
+    "sections": [
+      "Work with image layers in Photo",
+      "Correct radial lens distortion",
+      "Keep the print size of a PNG",
+      "Straighten a photographed page",
+      "Save alternate views of the same layers",
+      "Export a set of compositions",
+      "Share editable source artwork",
+      "Hide or reveal parts of an image",
+      "Adjust image colors",
+      "Refine the coverage of a Photo layer mask",
+      "Pin and read color samples in Photo"
+    ],
+    "references": {
+      "Work with image layers in Photo": {
+        "the lake image": "Render a PNG",
+        "badge project from above": "Combine two shapes"
+      },
+      "Export a set of compositions": {
+        "the two views in `window-views.json` above": "Save alternate views of the same layers"
+      }
+    }
+  },
+  {
+    "slug": "paint-and-retouch",
+    "title": "Paint and retouch",
+    "workspace": "photo",
+    "sections": [
+      "Paint on an image or a blank layer",
+      "Review a stroke after another edit",
+      "Protect visible detail during Photo repair",
+      "Retouch with the clone stamp",
+      "Smooth a repair stroke",
+      "Remove a spot or scratch automatically",
+      "Repair a repeating texture",
+      "Repair a mark at a corner",
+      "Check an oblique repair",
+      "Review a targeted repair area",
+      "Repair an interruption across an edge",
+      "Guide a repair around a straight-edged corner",
+      "Guide a repair along a circular edge",
+      "Suggest guides around a small Photo corner",
+      "Blend a sampled repair into an image",
+      "Save and replay a Photo action"
+    ]
+  },
+  {
+    "slug": "layered-images",
+    "title": "Exchange layered images",
+    "workspace": "photo",
+    "sections": [
+      "Edit PSD and PSB layers",
+      "Exchange layered images with OpenRaster"
+    ]
+  },
+  {
+    "slug": "animate-layers",
+    "title": "Animate layers and paths",
+    "workspace": "video",
+    "sections": [
+      "Animate a layer in Video",
+      "Choose an exact frame rate",
+      "Animate rotation, scale and the pivot",
+      "Squash and stretch a layer",
+      "Turn audio levels into animation keys",
+      "Drive several properties from an audio level",
+      "Control timing between keyframes",
+      "Shift selected Draw keys together",
+      "Shape the easing between position keys",
+      "Adjust Bézier handles on position easing",
+      "Paste selected Video animation keys",
+      "Reverse selected animation keys",
+      "Set position velocity",
+      "Tween between shapes",
+      "Guide a tween with shape hints",
+      "Move a layer along a path",
+      "Animate along an editable guide",
+      "Trim, move and split artwork",
+      "Move picture layers with a transform controller"
+    ],
+    "references": {
+      "Animate rotation, scale and the pivot": {
+        "the previous example": "Animate a layer in Video"
+      }
+    }
+  },
+  {
+    "slug": "composite-video",
+    "title": "Compositing, color and grading",
+    "workspace": "video",
+    "sections": [
+      "Unpack one Video composition instance",
+      "Tint the lower layers for a frame range",
+      "Combine layer mask shapes in Video",
+      "Animate a mask, matte, camera and light",
+      "Animate a formula and save a render job",
+      "Set Video composition guides",
+      "Compare a saved Video frame snapshot",
+      "Inspect frame channels and monitor exposure",
+      "Check Video color scopes",
+      "Grade one timed picture clip",
+      "Reuse a portable clip grade",
+      "Paste selected picture attributes between shots"
+    ]
+  },
+  {
+    "slug": "animation-files",
+    "title": "Animation import and export",
+    "workspace": "video",
+    "sections": [
+      "Export an animation",
+      "Export a sprite sheet and frame map",
+      "Import a composition or Lottie file",
+      "Export a Lottie animation"
+    ],
+    "references": {
+      "Export a Lottie animation": {
+        "the animation range and pixel limits above": "Export an animation"
+      }
+    }
+  },
+  {
+    "slug": "picture-media",
+    "title": "Picture media and proxy playback",
+    "workspace": "video",
+    "sections": [
+      "Place a PNG sequence in Video",
+      "Check a longer shot",
+      "Open a short QuickTime movie",
+      "Keep sound with the picture",
+      "Ripple trim a shot",
+      "Place a movie in the current project",
+      "Link a recording in place",
+      "Check a picture and its sound at the same source time",
+      "Preview lower-resolution copies",
+      "Exchange H.264 video and AAC audio"
+    ],
+    "references": {
+      "Place a PNG sequence in Video": {
+        "the four numbered frames exported above": "Export an animation"
+      },
+      "Check a picture and its sound at the same source time": {
+        "the linked interview above": "Link a recording in place"
+      },
+      "Preview lower-resolution copies": {
+        "the restored link above": "Link a recording in place"
+      },
+      "Open a short QuickTime movie": {
+        "the optional media tools below": "Exchange H.264 video and AAC audio"
+      },
+      "Keep sound with the picture": {
+        "the three-frame movie above": "Open a short QuickTime movie"
+      },
+      "Ripple trim a shot": {
+        "the cut above": "Keep sound with the picture"
+      },
+      "Place a movie in the current project": {
+        "the edit above": "Ripple trim a shot"
+      },
+      "Exchange H.264 video and AAC audio": {
+        "the scene above": "Animate a layer in Video"
+      }
+    }
+  },
+  {
+    "slug": "edit-timeline",
+    "title": "Edit shots on the timeline",
+    "workspace": "video",
+    "sections": [
+      "Read the timeline lanes",
+      "Move to a cut or a clip boundary",
+      "Mark a chapter or frame range",
+      "Label and find timeline clips",
+      "Save and exchange timeline label presets",
+      "Save and organize tracks",
+      "Control saved track output",
+      "Protect a track or hold its position",
+      "Move or trim a shot in the lanes",
+      "Preview and edit cuts",
+      "Join a continuous footage cut",
+      "Replace a Video clip’s picture on a fixed cut",
+      "Hold a single picture across a Video clip",
+      "Lift or extract a range of Video frames",
+      "Find and close Video timeline gaps",
+      "Set the speed of a clip",
+      "Choose how to handle a partial frame",
+      "Trace source frames and repeated footage",
+      "Review and split scene cuts",
+      "Follow a moving point or steady a shot"
+    ],
+    "references": {
+      "Move or trim a shot in the lanes": {
+        "the two-frame shot in the previous example": "Place a movie in the current project"
+      }
+    }
+  },
+  {
+    "slug": "sync-and-multicam",
+    "title": "Sync picture and switch cameras",
+    "workspace": "video",
+    "sections": [
+      "Link independently recorded sound",
+      "Switch cameras without cutting the recorder",
+      "Flatten a multicamera program into editable clips"
+    ]
+  },
+  {
+    "slug": "titles-and-captions",
+    "title": "Titles and captions",
+    "workspace": "video",
+    "sections": [
+      "Add a timed title and captions",
+      "Move and trim caption cues by frames",
+      "Merge or repeat a caption",
+      "Hold replacement text on a timed title",
+      "Edit reviewed caption cues visually"
+    ]
+  },
+  {
+    "slug": "recordings-and-transcripts",
+    "title": "Recording sources and transcripts",
+    "workspace": "video",
+    "sections": [
+      "Log a recording’s scene and take",
+      "Read and save a transcript",
+      "Find transcript text and review speaker names",
+      "Correct a transcript segment without moving the cut",
+      "Check saved transcript word timing",
+      "Retry oversized speech timestamps",
+      "Check recording chunk boundaries",
+      "Preview estimated word starts"
+    ]
+  },
+  {
+    "slug": "edit-an-episode",
+    "title": "Review and edit an episode",
+    "workspace": "video",
+    "sections": [
+      "Review an episode cut",
+      "Review a proposed cut in Studio",
+      "Choose a take by its words",
+      "Replace one approved shot",
+      "Hold one picture while narration continues",
+      "Review a caption pass for one Episode clip",
+      "Center a dissolve on an episode cut",
+      "Choose how an episode dissolve blends color",
+      "Audition and mix an episode"
+    ]
+  },
+  {
+    "slug": "episode-graphics",
+    "title": "Episode graphics and channel style",
+    "workspace": "video",
+    "sections": [
+      "Use one channel style across projects",
+      "Reuse a channel kit through episode revisions",
+      "Edit graphics over an approved episode",
+      "Time a title to an approved cut",
+      "Review a Sculpt insert before placing it",
+      "Make an editable thumbnail from a cut",
+      "Capture a tagged SDR original"
+    ]
+  },
+  {
+    "slug": "deliver-an-episode",
+    "title": "Finish and deliver an episode",
+    "workspace": "video",
+    "sections": [
+      "Render an approved episode",
+      "Master full-program episode audio",
+      "Measure the encoded episode master",
+      "Retry a delivery above the AAC peak target",
+      "Recover loudness lost to peak limiting",
+      "Review subtitles and publication text",
+      "Include subtitles in the picture",
+      "Check the delivery copy",
+      "Assemble a local episode folder"
+    ]
+  },
+  {
+    "slug": "movie-and-timeline-export",
+    "title": "Movie export and editor interchange",
+    "workspace": "video",
+    "sections": [
+      "Export audio by video frame",
+      "Save a QuickTime movie",
+      "Export ProRes",
+      "Bring in selected AAF tracks",
+      "Send picture cuts and sound through AAF",
+      "Send an editable timeline to another editor",
+      "Open an OpenTimelineIO package",
+      "Send an edit as Final Cut Pro XML",
+      "Open a Final Cut Pro XML package",
+      "Review nested edits"
+    ],
+    "references": {
+      "Export audio by video frame": {
+        "the animation example": "Animate a layer in Video",
+        "an audio clip": "Edit and mix WAV, BWF, AIFF and FLAC clips"
+      },
+      "Export ProRes": {
+        "the animation from above": "Animate a layer in Video"
+      }
+    }
+  },
+  {
+    "slug": "record-and-monitor",
+    "title": "Record and monitor a take",
+    "workspace": "audio",
+    "sections": [
+      "Edit and mix WAV, BWF, AIFF and FLAC clips",
+      "Record a take",
+      "Monitor a microphone during recording",
+      "Listen through a built-in low-pass while recording",
+      "Prepare an offline Audio return test",
+      "Correct a recorded take with a return test",
+      "Measure relative delay between WAVs",
+      "Work with Broadcast Wave recordings",
+      "Synchronize a recorder clip to scratch audio"
+    ],
+    "references": {
+      "Edit and mix WAV, BWF, AIFF and FLAC clips": {
+        "the animation project above": "Animate a layer in Video"
+      }
+    }
+  },
+  {
+    "slug": "edit-audio-clips",
+    "title": "Edit audio clips",
+    "workspace": "audio",
+    "sections": [
+      "Remove quiet sections without shifting the take",
+      "Split clips and create fades",
+      "Heal a continuous Audio cut",
+      "Replace a recorded passage with another take",
+      "Consolidate a range of clips on one track",
+      "Repeat a clip to an exact sample length",
+      "Find transients in a saved clip",
+      "Adjust, bypass and render clip gain",
+      "Consolidate through fades"
+    ],
+    "references": {
+      "Split clips and create fades": {
+        "the trimmed voice clip above": "Edit and mix WAV, BWF, AIFF and FLAC clips"
+      }
+    }
+  },
+  {
+    "slug": "mix-audio",
+    "title": "Tracks, mixer and automation",
+    "workspace": "audio",
+    "sections": [
+      "Reuse a mixer strip preset",
+      "Lower a track when another plays",
+      "Split a stereo track into mono tracks",
+      "Print a wet track and retain the editable source",
+      "Review stereo and mono compatibility",
+      "Keep a track audible during solo",
+      "Listen to a saved mixer range",
+      "Automate a mix",
+      "Route a send through an effects bus",
+      "Write an exact mixer automation range",
+      "Transfer a mixer automation range",
+      "Thin mixer automation",
+      "Choose the output format and bit depth"
+    ],
+    "references": {
+      "Route a send through an effects bus": {
+        "the previous section": "Automate a mix"
+      }
+    }
+  },
+  {
+    "slug": "audio-plugins",
+    "title": "Audio effects and plug-in workflows",
+    "workspace": "audio",
+    "sections": [
+      "Process a track in an external plug-in host",
+      "Discover plug-in parameters and edit offline automation",
+      "Compare dry and processed audio before importing a take",
+      "Audition one explicitly approved local effect",
+      "Transfer approved plug-in automation",
+      "Read a VST3 bundle without loading the plug-in",
+      "Process a trusted VST3 effect offline",
+      "Process one local CLAP effect offline",
+      "Read the approved effect’s parameters in Studio",
+      "Inspect a saved CLAP editor report",
+      "Review an approved native CLAP editor",
+      "Test a single click in an approved CLAP editor",
+      "Stream PCM through one approved VST3 effect",
+      "Stream PCM through one approved CLAP effect",
+      "Meter an approved plug-in monitor mix"
+    ],
+    "references": {
+      "Process a track in an external plug-in host": {
+        "the earlier clip edit": "Edit and mix WAV, BWF, AIFF and FLAC clips"
+      },
+      "Process a trusted VST3 effect offline": {
+        "the CLAP worker below": "Process one local CLAP effect offline"
+      },
+      "Process one local CLAP effect offline": {
+        "the request shown above": "Process a track in an external plug-in host"
+      }
+    }
+  },
+  {
+    "slug": "patterns-and-midi",
+    "title": "Patterns, notes and MIDI",
+    "workspace": "audio",
+    "sections": [
+      "Make a beat with a piano line",
+      "Make one playlist pattern independent",
+      "Save alternative pattern arrangements",
+      "Split an authored pattern without interrupting held notes",
+      "Slice, chop and glue piano-roll notes",
+      "Edit a group of notes",
+      "Turn selected chord notes into an arpeggio",
+      "Arpeggiate selected chord groups",
+      "Set an exact note duration",
+      "Audition and place a sample",
+      "Export MIDI or separate WAV stems",
+      "Change tempo and instrument sounds",
+      "Open and add MIDI files"
+    ],
+    "references": {
+      "Change tempo and instrument sounds": {
+        "the previous mix": "Make a beat with a piano line"
+      },
+      "Open and add MIDI files": {
+        "the song exported above": "Export MIDI or separate WAV stems"
+      }
+    }
+  },
+  {
+    "slug": "stencils",
+    "title": "Prepare and print stencils",
+    "workspace": "sculpt",
+    "sections": [
+      "Prepare a paper stencil in Sculpt",
+      "Review every prepared stencil sheet",
+      "Make a colored stencil print proof",
+      "Print a manual stencil alignment sheet",
+      "Repeat or mirror stencil pieces",
+      "Assign whole stencil pieces to named mats",
+      "Exchange cut-only SVG artwork"
+    ]
+  },
+  {
+    "slug": "drafting",
+    "title": "Dimensioned sketches and drafting exchange",
+    "workspace": "sculpt",
+    "sections": [
+      "Draft a dimensioned shape in Sculpt",
+      "Make a parallel or concentric copy",
+      "Save and restore sketch layer states",
+      "Keep sketch lines parallel",
+      "Construct a circular arc",
+      "Round or bevel a sketch corner",
+      "Repeat an editable block",
+      "Plot a drawing",
+      "Exchange a DXF drawing",
+      "Exchange a DWG drawing and print to scale",
+      "Trim or extend draft lines",
+      "Label a circle radius or diameter",
+      "Select and move draft geometry in a window"
+    ]
+  },
+  {
+    "slug": "procedural-materials",
+    "title": "Procedural materials",
+    "workspace": "sculpt",
+    "sections": [
+      "Build a procedural material",
+      "Bypass a material processor",
+      "Connect material parameters",
+      "Save named material settings",
+      "Annotate a material graph",
+      "Lay out selected material nodes",
+      "Duplicate a material graph branch",
+      "Transfer material nodes between projects",
+      "Export SBS normal maps"
+    ]
+  },
+  {
+    "slug": "mesh-modeling",
+    "title": "Model and edit meshes",
+    "workspace": "sculpt",
+    "sections": [
+      "Inspect a mesh in Sculpt",
+      "Build a scene from primitives",
+      "Edit part of a mesh",
+      "Edit a modifier stack",
+      "Shape a fluted vessel",
+      "Review an OBJ before adding it to a scene",
+      "Capture a sculpt brush stroke for review"
+    ],
+    "references": {
+      "Inspect a mesh in Sculpt": {
+        "Getting started": "Getting started"
+      }
+    }
+  },
+  {
+    "slug": "scene-and-render",
+    "title": "Cameras, lights and rendering",
+    "workspace": "sculpt",
+    "sections": [
+      "Light the scene",
+      "Save a camera view",
+      "Fit a Sculpt shot to output pixels",
+      "Render a mesh preview",
+      "Resume a final render",
+      "Resume an offline Sculpt still"
+    ]
+  },
+  {
+    "slug": "scene-motion",
+    "title": "Rig and animate a scene",
+    "workspace": "sculpt",
+    "sections": [
+      "Animate a model and inspect the in-between frames",
+      "Rig and pose a flexible form",
+      "Bake a falling object and inspect its trajectory",
+      "Review a Sculpt motion range",
+      "Export an animated Sculpt scene",
+      "Open editable object motion from GLB"
+    ]
+  },
+  {
+    "slug": "paint-materials",
+    "title": "Bake and paint surface textures",
+    "workspace": "sculpt",
+    "sections": [
+      "Bake maps from the mesh",
+      "Bake surface detail from a second mesh",
+      "Use normal and occlusion maps on a material",
+      "Add color textures",
+      "Paint a texture tile",
+      "Stack color layers on a texture",
+      "Edit selected texture layers together",
+      "Blend texture channels independently",
+      "Paint a layer mask",
+      "Import a texture layer bitmap mask",
+      "Invert a texture mask while keeping its clear color",
+      "Copy a texture layer mask",
+      "Project an editable image decal",
+      "Paint roughness and metallic channels",
+      "Pick a texture layer at a pixel",
+      "Pick texture from a projected mesh",
+      "Share a painted model"
+    ],
+    "references": {
+      "Add color textures": {
+        "Render a PNG": "Render a PNG"
+      }
+    }
+  },
+  {
+    "slug": "scene-exchange",
+    "title": "Exchange scenes and materials",
+    "workspace": "sculpt",
+    "sections": [
+      "Hand a scene back and forth",
+      "Exchange an assembly as a binary glTF scene",
+      "Open a binary glTF model",
+      "Share material maps in GLB"
+    ]
+  },
+  {
+    "slug": "write-documents",
+    "title": "Write and revise documents",
+    "workspace": "docs",
+    "sections": [
+      "Write in Docs",
+      "Format part of a paragraph",
+      "Compare two drafts",
+      "Keep only part of a paragraph revision",
+      "Review a draft",
+      "Copy formatted text between Docs projects",
+      "Paint character formatting across paragraphs",
+      "Organize report heading subtrees",
+      "Find and replace in a styled report",
+      "Exchange text and reports",
+      "Read saved document text aloud"
+    ]
+  },
+  {
+    "slug": "reports-and-letters",
+    "title": "Reports, references and personalized letters",
+    "workspace": "docs",
+    "sections": [
+      "Lay out a report for print",
+      "Place an editable text watermark behind report content",
+      "Place a note at a word in a report",
+      "Cite sources in a report",
+      "Build a table of contents",
+      "Build a live alphabetical report index",
+      "Exchange editable report indexes in DOCX",
+      "Filter and sort mail merge recipients",
+      "Make personalized letters from a sheet"
+    ]
+  },
+  {
+    "slug": "worksheet-ranges",
+    "title": "Worksheets, formulas and cell formatting",
+    "workspace": "docs",
+    "sections": [
+      "Calculate an order in Sheets",
+      "Format a range",
+      "Display worksheet numbers with custom formats",
+      "Count and total matching worksheet cells",
+      "Find a worksheet record exactly",
+      "Calculate weighted totals with SUMPRODUCT",
+      "Keep a dropdown in sync with a sheet",
+      "Choose cell values from a list",
+      "Highlight cells by value",
+      "Format a range using a conditional formula",
+      "Fill a range down a worksheet",
+      "Split a column of delimited text"
+    ]
+  },
+  {
+    "slug": "worksheet-analysis",
+    "title": "Tables, sorting and worksheet analysis",
+    "workspace": "docs",
+    "sections": [
+      "Turn a range into a named table",
+      "Sort a worksheet range",
+      "Filter a worksheet range",
+      "Freeze worksheet panes",
+      "Save and restore named worksheet views",
+      "Remove duplicate worksheet rows",
+      "Create a linked subtotal worksheet",
+      "Summarize a range with a pivot report",
+      "Inspect records behind a pivot value",
+      "Chart a range",
+      "Show a live trend inside a worksheet cell"
+    ]
+  },
+  {
+    "slug": "workbook-files",
+    "title": "Workbook import and export",
+    "workspace": "docs",
+    "sections": [
+      "Open CSV or TSV and export a sheet",
+      "Add a list to an existing project",
+      "Import OpenDocument data or preserve an Excel macro project",
+      "Link sheets and exchange XLSX workbooks"
+    ]
+  },
+  {
+    "slug": "build-slide-decks",
+    "title": "Build and present slide decks",
+    "workspace": "docs",
+    "sections": [
+      "Build and present slides",
+      "Turn an outline into slides",
+      "Review slides with pinned comments",
+      "Add a recurring footer and slide numbers",
+      "Reuse slide masters and layouts",
+      "Align and distribute slide objects",
+      "Edit slide pictures and charts",
+      "Edit a slide table",
+      "Even out rows and columns",
+      "Add a web link to a slide",
+      "Jump to a slide and return",
+      "Copy or clear slide object timing",
+      "Time a slide and add a sound cue"
+    ]
+  },
+  {
+    "slug": "share-slide-decks",
+    "title": "Export, print and exchange slides",
+    "workspace": "docs",
+    "sections": [
+      "Save a slide as an image",
+      "Save several slide images in one ZIP",
+      "Export a slideshow as a GIF",
+      "Print a slide deck or share a PDF",
+      "Export a PowerPoint presentation",
+      "Open a PowerPoint presentation"
+    ]
+  },
+  {
+    "slug": "review-and-edit-pdfs",
+    "title": "PDF pages, forms and review",
+    "workspace": "docs",
+    "sections": [
+      "Review a PDF in Docs",
+      "Add editable text and checkbox fields to a PDF",
+      "Fill forms and make a separate redacted PDF",
+      "Crop a PDF page and restore its source crop",
+      "Preserve imported PDF annotations",
+      "Edit an ordered PDF bookmark list",
+      "Extract selected PDF pages",
+      "Insert or duplicate a PDF page",
+      "Place searchable text on a PDF page",
+      "Recognize text on a scanned PDF page",
+      "Number a set of separate PDFs",
+      "Open a protected PDF and check signatures"
+    ],
+    "references": {
+      "Review a PDF in Docs": {
+        "The slide PDF above": "Print a slide deck or share a PDF"
+      },
+      "Recognize text on a scanned PDF page": {
+        "the redacted copy workflow below": "Fill forms and make a separate redacted PDF"
+      },
+      "Fill forms and make a separate redacted PDF": {
+        "the rotated page from the previous example": "Review a PDF in Docs"
+      }
+    }
+  }
+]

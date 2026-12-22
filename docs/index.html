@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Liris · Creative tools for the command line and Studio</title>
+<meta name="description" content="Work with your own agent on the same local project in Studio and the CLI.">
+<meta name="theme-color" content="#101419">
+<link rel="canonical" href="https://nicodes.github.io/liris/">
+<meta property="og:title" content="Liris · Creative tools for the command line and Studio">
+<meta property="og:description" content="Work with your own agent on the same local project in Studio and the CLI.">
+<meta property="og:image" content="https://nicodes.github.io/liris/examples/alpine.png">
+<meta property="og:url" content="https://nicodes.github.io/liris/">
+<meta property="og:type" content="website">
+<link rel="icon" href="./assets/liris.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./assets/site.css">
+<script src="./assets/site.js" defer></script>
+<script src="./assets/preview.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+<div class="wrap masthead-inner">
+<a class="brand" href="./"><img src="./assets/liris.svg" width="32" height="32" alt="">Liris</a>
+<nav class="navigation" aria-label="Main"><a href="./start/">Quickstart</a><a href="./workspaces/">Workspaces</a><a href="./guides/">Guides</a><a href="./commands/">Commands</a><a class="repo" href="https://github.com/nicodes/liris">GitHub <span aria-hidden="true">↗</span></a></nav>
+</div>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+<section class="hero">
+<div class="hero-copy">
+<p class="eyebrow">Liris Studio</p>
+<h1>Edit by hand <em>or by command.</em></h1>
+<p class="lede">Work in Studio while your own agent edits the same local project from the command line. You share one undo history.</p>
+<div class="actions"><a class="button primary" href="start/">Get started</a>
+<a class="button secondary" href="commands/">Find a command</a></div>
+</div>
+<figure class="alpine">
+<div class="alpine-controls">
+<span class="filename">alpine.json</span>
+<div class="compare" role="group" aria-label="Compare rendered revisions" hidden>
+<button type="button" aria-pressed="true" aria-controls="sunset" data-command="liris draw import alpine.json alpine.svg">Sunset</button>
+<button type="button" aria-pressed="false" aria-controls="twilight" data-command="liris draw apply alpine.json - --if-revision 0 &lt; twilight.json">Twilight</button>
+</div></div>
+<img id="sunset" class="alpine-art" width="1000" height="625" src="examples/alpine.png"
+ alt="A golden sun sinks behind sharp teal peaks reflected in a pine-framed lake.">
+<img id="twilight" class="alpine-art" width="1000" height="625" src="examples/twilight.png"
+ alt="The same mountain lake in violet twilight, lit by a pale moon." hidden>
+<figcaption class="alpine-caption"><code aria-live="polite">liris draw import alpine.json alpine.svg</code><a href="start/#project">Try this project →</a></figcaption>
+</figure>
+</section>
+<section class="home-section"><h2>Seven workspaces, one project</h2>
+<p>Choose an example to download the editable file, see the result and run the commands that made it.</p>
+<div class="gallery"><a class="project" href="workspaces/canvas/"><div class="project-art"><img src="examples/canvas.png" loading="lazy" alt="Night Signal electronic music poster with dark type and an orange record on cream paper."></div><div class="project-info"><h3>Canvas</h3><p>Lay out a concert poster with editable text frames.</p></div></a><a class="project" href="workspaces/draw/"><div class="project-art"><img src="examples/draw.png" loading="lazy" alt="An orange and cream koi swims through curved currents on a dark teal background."></div><div class="project-info"><h3>Draw</h3><p>Illustrate a koi with Bézier curves and a gradient.</p></div></a><a class="project" href="workspaces/photo/"><div class="project-art"><img src="examples/photo.png" loading="lazy" alt="Ribbons of coral, amber, cyan, and purple light cross on a deep violet background."></div><div class="project-info"><h3>Photo</h3><p>Paint trails of light and shape them with a layer mask.</p></div></a><a class="project" href="workspaces/video/"><div class="project-art"><img src="examples/video-poster.png" loading="lazy" alt="An animation of an amber relay orbiting a violet planet against a dark star field."></div><div class="project-info"><h3>Video</h3><p>Animate an orbit and export a looping GIF.</p></div></a><a class="project" href="workspaces/audio/"><div class="project-art"><img src="examples/audio.png" loading="lazy" alt="The left and right waveforms of the two-bar stereo mix, drawn in mint and lavender."></div><div class="project-info"><h3>Audio</h3><p>Sequence drums, bass and keys, then mix down to WAV.</p></div></a><a class="project" href="workspaces/sculpt/"><div class="project-art"><img src="examples/sculpt.png" loading="lazy" alt="A mint-green fluted ceramic vase viewed from above its rim against a dark violet backdrop."></div><div class="project-info"><h3>Sculpt</h3><p>Model a fluted vase and render it in perspective.</p></div></a><a class="project" href="workspaces/docs/"><div class="project-art"><img src="examples/docs.png" loading="lazy" alt="A midnight-blue title slide reads After the rain in large white serif type."></div><div class="project-info"><h3>Docs</h3><p>Make a slide deck with notes and a field checklist.</p></div></a></div>
+</section>
+<section class="home-section"><h2>Work with your own agent</h2>
+<p>Give your agent the project path. It can discover commands and check the current revision before saving an edit.
+Open Studio to review the result.</p>
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris commands --workspace draw --query import
+liris draw describe apply</code></pre></figure>
+<nav class="actions" aria-label="Learn more">
+<a class="button primary" href="guides/">Browse task guides</a>
+<a class="button secondary" href="setup/">Tools and troubleshooting</a></nav>
+</section>
+</main>
+<footer class="wrap colophon">
+<a href="./">Liris documentation</a>
+<nav aria-label="Resources"><a href="./setup/">Setup and troubleshooting</a><a href="https://github.com/nicodes/liris">GitHub</a><a href="https://github.com/nicodes/liris/blob/main/README.md">README</a><a href="./assets/font-notices.txt">Fonts</a><a href="./assets/octicons-LICENSE.txt">Icons</a><a href="#main">Back to top ↑</a></nav>
+</footer>
+</body>
+</html>

@@ -21,7 +21,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         ),
         "add-material-comment" => (
             " ID --text TEXT --x X --y Y",
-            " surface 'Preserve the grain in this area' --x 24 --y 130",
+            " surface --text 'Preserve the grain in this area' --x 24 --y 130",
             "Place new text at an explicit graph position.",
         ),
         "set-material-comment" => (
