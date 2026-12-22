@@ -241,7 +241,23 @@ impl Document {
     /// Renders affected source pixels, with protected pixels shown separately.
     pub fn preview_photo_repair_details(
         &self,
+        change: serde_json::Value,
+    ) -> Result<RepairAreaDetails, String> {
+        self.render_photo_repair_source(change, true)
+    }
+
+    /// Renders the source crop around a repair with its original pixel alpha.
+    pub fn preview_photo_repair_crop(
+        &self,
+        change: serde_json::Value,
+    ) -> Result<RepairAreaDetails, String> {
+        self.render_photo_repair_source(change, false)
+    }
+
+    fn render_photo_repair_source(
+        &self,
         mut change: serde_json::Value,
+        show_areas: bool,
     ) -> Result<RepairAreaDetails, String> {
         use serde_json::Value;
         let fields = change.as_object_mut().ok_or("Expected one repair stroke")?;
@@ -253,6 +269,7 @@ impl Document {
         let bounded_padding = stroke.bounded_padding();
         let padding = bounded_padding
             .or(stroke.has_protection().then_some(8))
+            .or((!show_areas).then_some(PHOTO_REPAIR_CONTEXT_MIN))
             .ok_or("Area preview requires context padding or protected rectangles")?;
         let index = self.repair_raster_target(self.resolve_selection(&stroke.id)?)?;
         let raster = self.layers[index]
@@ -283,7 +300,11 @@ impl Document {
             .ok_or_else(|| format!("missing raster asset {:?}", raster.asset))?;
         let (_, _, pixels) = decode_rgba(&original.png, true)?;
         let [width, height] = area.size();
-        let preview = area.preview(size, &pixels, &mask, &stroke.protected_rects);
+        let preview = if show_areas {
+            area.preview(size, &pixels, &mask, &stroke.protected_rects)
+        } else {
+            area.crop(size, &pixels)
+        };
         Ok(RepairAreaDetails {
             png: encode_png(width as u32, height as u32, preview)?,
             context_rect: area.context.rect(),

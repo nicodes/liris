@@ -1826,12 +1826,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         "preview-repair" => {
             let mut options = photo::stamp_options(verb);
             options.push(json!({"name":"--board","type":"board-id","required":false}));
-            options.push(json!({"name":"--view","type":"enum","values":["before","result","areas"],"default":"result",
-                "required":false,"description":"Before renders the saved artboard. Areas shows the brush and context in source coordinates."}));
+            options.push(json!({"name":"--view","type":"enum","values":["before","result","areas","source-before","source-result"],"default":"result",
+                "required":false,"description":"Before and result render the artboard. Areas shades the brush and context. Source-before and source-result render the unshaded layer crop with its alpha."}));
             (
                 vec![argument("id","raster-layer-id",true), argument("output","path-or-stdout",true)],
                 options,
-                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture|guided-arc|guided-corner|edge-repair] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--view before|result|areas] [--board ID] --if-revision N",
+                "ID OUTPUT.png|- --points JSON [--method content-aware|proximity|texture|guided-arc|guided-corner|edge-repair] [--edge-points JSON] [--preserve-edges true|false] [--context-padding PIXELS] [--stroke-smoothing PERCENT] [--size D] [--hardness N] [--opacity N] [--flow N] [--spacing N] [--pressure none|size|opacity|both] [--view before|result|areas|source-before|source-result] [--board ID] --if-revision N",
                 "drawing.json image-1 preview.png --points '[[20.5,20.5]]' --method texture --preserve-edges true --if-revision 0".into(),
             )
         }
@@ -3278,6 +3278,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "behavior":"Mark the interruption where it crosses one straight edge or corner. Surrounding opaque source pixels must support the same continuation. Compare the proposed pixels against the saved image, and protect any detail you intend to keep.",
                 "limits":"One dab 4–32 source pixels in diameter without smoothing or guide points. Context defaults to 32 source pixels of padding. The sampled brush controls the possible changes. Source alpha and protected pixels stay exact.",
                 "preview":"liris photo preview-repair edge.json image proposed.png --points '[[42.5,37.5]]' --size 16 --method edge-repair --if-revision 0",
+                "source_preview":"Use --view source-before or --view source-result to compare unshaded layer pixels around the same dab. File output reports the crop's source rectangle.",
                 "apply":"liris photo repair edge.json image --points '[[42.5,37.5]]' --size 16 --method edge-repair --if-revision 0"
             });
         }

@@ -21104,6 +21104,7 @@ function photoStrokeSnapshot(layer) {
 }
 
 function photoStrokeLabel(payload) {
+  if (payload.method === 'edge-repair') return `Edge repair · ${payload.context_padding ?? 32} px context`
   if (payload.op === 'paint') return payload.mode === 'erase' ? 'Eraser' : 'Brush'
   const smoothing = payload.stroke_smoothing ? ` · Smoothing ${payload.stroke_smoothing}%` : ''
   if (payload.op === 'repair') return `Spot repair · ${repairMethods[payload.method ?? 'content-aware'][0]}${payload.preserve_edges ? ' · Preserve edges' : ''}${payload.context_padding ? ` · Targeted, ${payload.context_padding} px context` : ''}${smoothing}`
@@ -21123,7 +21124,8 @@ async function commitPhotoStroke(payload, revision, retouch, layer, suggestion) 
     source: retouch ? photoStrokeSnapshot(retouch.source) : null, suggestion}
   if (payload.op === 'repair' && (previewNextRepair || payload.context_padding || photoRepairUsesGuides(payload.method))) {
     previewNextRepair = false
-    Object.assign(candidate, {preview: true, reviewed: revision, board: activeBoard().id})
+    Object.assign(candidate, {preview: true, reviewed: revision, board: activeBoard().id,
+      comparison: payload.method === 'edge-repair' ? 'source' : 'artboard'})
     pendingPhotoStroke = candidate
     renderRepairProtection(candidate.payload.protected_rects)
     $('#brush-options').hidePopover()
@@ -21234,6 +21236,13 @@ function photoStrokeReviewDialog() {
         <div id="photo-stroke-review-source-row" hidden><dt>Sample</dt><dd id="photo-stroke-review-source"></dd></div>
       </dl>
       <p id="photo-stroke-review-changes" role="status"></p>
+      <label id="photo-stroke-review-comparison-field" hidden>
+        Compare
+        <select id="photo-stroke-review-comparison">
+          <option value="source">Source pixels</option>
+          <option value="artboard">Artboard</option>
+        </select>
+      </label>
       <details id="photo-repair-protection" hidden>
         <summary>Protect pixels</summary>
         <p>Keep selected details exactly as they are. Enter rectangles in source pixels, measured from the layer’s top left.</p>
@@ -21253,7 +21262,7 @@ function photoStrokeReviewDialog() {
       </figure>
       <figure id="photo-stroke-review-before" hidden>
         <img id="photo-stroke-review-before-image" alt="Saved artboard before the proposed repair">
-        <figcaption>Saved artboard</figcaption>
+        <figcaption id="photo-stroke-review-before-caption">Saved artboard</figcaption>
       </figure>
       <figure id="photo-stroke-review-preview" hidden>
         <svg id="photo-stroke-review-thumbnail" role="img" aria-label="Saved target with pending stroke footprint"></svg>
@@ -21310,10 +21319,17 @@ function syncPhotoStrokeReview() {
   const hasProtection = Boolean(payload.protected_rects?.length)
   const edge = payload.method === 'edge-repair'
   const protectedReview = guided || hasProtection || edge
+  const sourceCrop = candidate.comparison === 'source'
+  const comparisonField = $('#photo-stroke-review-comparison')
+  $('#photo-stroke-review-comparison-field').hidden = !candidate.preview || (!edge && !guided)
+  comparisonField.value = candidate.comparison ?? 'artboard'
+  comparisonField.disabled = Boolean(working) || !fresh || candidate.protectionDirty
   const rendered = candidate.preview && fresh && candidate.previewUrl && (!protectedReview || candidate.beforeUrl)
   const before = $('#photo-stroke-review-before-image')
   const showBefore = fresh && protectedReview && candidate.beforeUrl && (rendered || edge)
   $('#photo-stroke-review-before').hidden = !showBefore
+  before.alt = sourceCrop ? 'Saved source pixels around the repair' : 'Saved artboard before the proposed repair'
+  $('#photo-stroke-review-before-caption').textContent = sourceCrop ? 'Saved source pixels' : 'Saved artboard'
   if (showBefore && before.getAttribute('src') !== candidate.beforeUrl) before.src = candidate.beforeUrl
   if (!showBefore) before.removeAttribute('src')
   const areas = $('#photo-stroke-review-area-image')
@@ -21376,7 +21392,8 @@ function syncPhotoStrokeReview() {
   image.hidden = !rendered
   if (rendered && image.getAttribute('src') !== candidate.previewUrl) image.src = candidate.previewUrl
   if (!rendered) image.removeAttribute('src')
-  $('#photo-stroke-review-caption').textContent = candidate.preview ? 'Proposed artboard' :
+  image.alt = sourceCrop ? 'Proposed source pixels around the repair' : 'Artboard after the proposed repair'
+  $('#photo-stroke-review-caption').textContent = candidate.preview ? (sourceCrop ? 'Proposed source pixels' : 'Proposed artboard') :
     maskStroke ? 'Saved mask · shaded stroke area' : 'Saved target · shaded stroke area'
   thumbnail.setAttribute('aria-label', maskStroke ? 'Saved mask with pending stroke footprint' : 'Saved target with pending stroke footprint')
   if (thumbnail.dataset.asset !== previewKey) {
@@ -21425,8 +21442,9 @@ async function loadPhotoRepairPreview(candidate) {
   const revision = candidate.reviewed
   syncPhotoStrokeReview()
   try {
+    const view = candidate.comparison === 'source' ? {source: true} : {board: candidate.board}
     const render = () => postPhotoLibraryImage('/preview-repair',
-      {revision, board: candidate.board, change: candidate.payload}, controller.signal, 'image/png')
+      {revision, ...view, change: candidate.payload}, controller.signal, 'image/png')
     const edge = candidate.payload.method === 'edge-repair'
     const proposed = edge ? null : await render()
     const guided = photoRepairUsesGuides(candidate.payload.method)
@@ -21435,7 +21453,7 @@ async function loadPhotoRepairPreview(candidate) {
     if (guided || protectedAreas || edge) {
       if (controller.signal.aborted) return
       before = (await postPhotoLibraryImage('/preview-repair',
-        {revision, board: candidate.board, before: true, change: candidate.payload}, controller.signal, 'image/png')).blob
+        {revision, ...view, before: true, change: candidate.payload}, controller.signal, 'image/png')).blob
     }
     if (candidate.payload.context_padding || guided || protectedAreas) {
       if (controller.signal.aborted) return
@@ -21515,6 +21533,17 @@ function setupPhotoStrokeReview() {
   $('#photo-stroke-discard').addEventListener('click', () => dialog.close())
   $('#photo-stroke-refresh').addEventListener('click', refreshPhotoStrokeReview)
   $('#photo-stroke-apply').addEventListener('click', applyReviewedPhotoStroke)
+  $('#photo-stroke-review-comparison').addEventListener('change', async event => {
+    const candidate = pendingPhotoStroke
+    const field = event.currentTarget
+    if (!candidate?.preview || field.disabled) return
+    const wasFocused = document.activeElement === field
+    candidate.comparison = field.value
+    await loadPhotoRepairPreview(candidate)
+    if (wasFocused && pendingPhotoStroke === candidate && !field.disabled && document.activeElement === document.body) {
+      field.focus({preventScroll: true})
+    }
+  })
   dialog.addEventListener('cancel', event => { if (pendingPhotoStroke?.working) event.preventDefault() })
   dialog.addEventListener('close', () => {
     pendingPhotoStroke?.previewController?.abort()
@@ -21595,7 +21624,8 @@ function brushSettingsProblem() {
       return `Enter ${label.toLowerCase()} from ${min} to ${max}${unit === '%' ? '%' : ' px'}.`
     }
   }
-  if ((tool === 'repair' || activeRetouchSource()) && !(photoStrokeSmoothing >= 0 && photoStrokeSmoothing <= 100)) {
+  if ((tool === 'repair' && photoRepairMethod !== 'edge-repair' || activeRetouchSource()) &&
+      !(photoStrokeSmoothing >= 0 && photoStrokeSmoothing <= 100)) {
     return 'Enter stroke smoothing from 0 to 100%.'
   }
   if (tool === 'repair' && (photoRepairUsesGuides(photoRepairMethod) || photoRepairMethod === 'edge-repair' || photoRepairMethod === 'texture' && photoTargetedRepair) &&

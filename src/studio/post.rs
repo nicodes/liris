@@ -2721,7 +2721,24 @@ impl Studio {
                         ApiError::unavailable("Studio is rendering another export. Try again.")
                     })?;
                 let mut metadata = None;
-                let bytes = if request.before {
+                let bytes = if request.source {
+                    if request.areas || request.board.is_some() {
+                        return Err(ApiError::invalid(
+                            "A source repair crop cannot include area shading or an artboard",
+                        ));
+                    }
+                    if !request.before {
+                        crate::photo::repair_preview(&mut snapshot, request.change.clone())
+                            .map_err(render_error)?;
+                    }
+                    let details = snapshot
+                        .document
+                        .preview_photo_repair_crop(request.change)
+                        .map_err(render_error)?;
+                    metadata = Some(json!({"context_rect":details.context_rect,
+                        "affected_rect":details.affected_rect,"protection":details.protection}));
+                    details.png
+                } else if request.before {
                     if request.areas || request.change["op"] != "repair" {
                         return Err(ApiError::invalid(
                             "Expected one saved repair artboard preview",

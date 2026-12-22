@@ -1102,3 +1102,59 @@ fn edge_repair_project_commit_requires_revision_and_undoes_exactly() {
     assert_eq!(undone.revision, 2);
     assert_eq!(read(&undone.document), original);
 }
+
+#[test]
+fn photo_repair_source_crop_matches_the_raster_with_transform_and_alpha() {
+    let (mut document, _) = surface(
+        |x, y| {
+            if x < 17 {
+                [35, 68, 102, 110 + y as u8]
+            } else if x < 47 {
+                [47, 85, 135, 255]
+            } else {
+                [189, 151, 79, 255]
+            }
+        },
+        |x, y| (x as f64 + 0.5 - 47.0).hypot(y as f64 + 0.5 - 32.0) < 4.0,
+        [203, 61, 177, 255],
+    );
+    let change =
+        json!({"op":"repair","id":"image","method":"edge-repair","points":[[47,32]],"size":16});
+    let detail = document.preview_photo_repair_crop(change.clone()).unwrap();
+    assert!(detail.context_rect[0] < 17);
+    let compare = |details: &RepairAreaDetails, original: &[u8]| {
+        let [x, y, w, h] = details.context_rect.map(|n| n as usize);
+        let (width, height, crop) = decode_rgba(&details.png, true).unwrap();
+        assert_eq!([width as usize, height as usize], [w, h]);
+        for row in 0..h {
+            let start = ((row + y) * WIDTH + x) * 4;
+            assert_eq!(
+                &crop[row * w * 4..(row + 1) * w * 4],
+                &original[start..start + w * 4]
+            );
+        }
+        crop
+    };
+    let original = read(&document);
+    let saved = compare(&detail, &original);
+    assert!(saved.chunks_exact(4).any(|pixel| pixel[3] < 255));
+    document
+        .edit(&[
+            json!({"op":"set","id":"image","width":48,"height":32}),
+            json!({"op":"transform","id":"image","matrix":[0.95,0.32,-0.32,0.95,12,18]}),
+        ])
+        .unwrap();
+    let transformed = document.preview_photo_repair_crop(change.clone()).unwrap();
+    assert_eq!(transformed.png, detail.png);
+    document.edit(std::slice::from_ref(&change)).unwrap();
+    let proposed = document.preview_photo_repair_crop(change).unwrap();
+    assert_eq!(proposed.context_rect, detail.context_rect);
+    assert_eq!(proposed.affected_rect, detail.affected_rect);
+    let updated = read(&document);
+    let repaired = compare(&proposed, &updated);
+    assert_ne!(repaired, saved);
+    assert_eq!(
+        repaired[3..].iter().step_by(4).collect::<Vec<_>>(),
+        saved[3..].iter().step_by(4).collect::<Vec<_>>()
+    );
+}

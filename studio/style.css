@@ -1077,6 +1077,7 @@ dialog button{background:#ffffff0d}
 .photo-stroke-review-body dl>div{display:grid;grid-template-columns:52px minmax(0,1fr);gap:7px}
 .photo-stroke-review-body dt{color:var(--muted)}
 .photo-stroke-review-body dd{margin:0;overflow-wrap:anywhere}
+#photo-stroke-review-comparison-field:not([hidden]){display:flex;align-items:center;gap:8px;margin:8px 0}
 :is(#photo-stroke-review-preview,#photo-stroke-review-areas,#photo-stroke-review-before){margin:8px 0;color:var(--muted);font-size:11px}
 #photo-stroke-review-thumbnail:not([hidden]),#photo-stroke-review-image:not([hidden]),#photo-stroke-review-before-image,#photo-stroke-review-area-image{display:block;width:100%;height:clamp(76px,29vh,160px);background:var(--input);border:1px solid var(--line);border-radius:5px}
 :is(#photo-stroke-review-image,#photo-stroke-review-area-image,#photo-stroke-review-before-image){object-fit:contain}

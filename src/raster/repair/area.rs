@@ -45,7 +45,7 @@ impl RepairArea {
         (top..bottom).map(move |y| (y * width + left) * 4..(y * width + right) * 4)
     }
 
-    fn crop(&self, size: [usize; 2], pixels: &[u8]) -> Vec<u8> {
+    pub(super) fn crop(&self, size: [usize; 2], pixels: &[u8]) -> Vec<u8> {
         let [width, height] = self.size();
         let mut local = Vec::with_capacity(width * height * 4);
         for row in self.rows(size[0]) {

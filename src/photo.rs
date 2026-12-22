@@ -793,13 +793,18 @@ pub(super) fn preview_repair(mut snapshot: Snapshot, args: &[String]) -> Result<
     let mut change = stamp("repair", id, &repair_flags)?;
     change["op"] = json!("repair");
     match view {
-        Some("areas") => {
+        Some(view @ ("areas" | "source-before" | "source-result")) => {
             if board.is_some() {
-                return Err(
-                    "Repair area preview uses source pixels and cannot take --board".into(),
-                );
+                return Err("A repair preview in source pixels cannot take --board".into());
             }
-            let areas = snapshot.document.preview_photo_repair_details(change)?;
+            if view == "source-result" {
+                repair_preview(&mut snapshot, change.clone())?;
+            }
+            let areas = if view == "areas" {
+                snapshot.document.preview_photo_repair_details(change)?
+            } else {
+                snapshot.document.preview_photo_repair_crop(change)?
+            };
             if output == "-" {
                 return crate::write_binary_stdout(&areas.png);
             }
@@ -808,7 +813,7 @@ pub(super) fn preview_repair(mut snapshot: Snapshot, args: &[String]) -> Result<
                 .write_photo_repair_areas(Path::new(output), &areas.png)
                 .map_err(|err| err.to_string())?;
             let mut report = json!({"revision":snapshot.revision,"id":id,"output":output,"format":"png",
-                "view":"areas","context_rect":areas.context_rect,"affected_rect":areas.affected_rect,"bytes":areas.png.len()});
+                "view":view,"context_rect":areas.context_rect,"affected_rect":areas.affected_rect,"bytes":areas.png.len()});
             if let Some(protection) = areas.protection {
                 report["protection"] = json!(protection);
             }
@@ -816,7 +821,11 @@ pub(super) fn preview_repair(mut snapshot: Snapshot, args: &[String]) -> Result<
         }
         None | Some("result") => repair_preview(&mut snapshot, change)?,
         Some("before") => {}
-        Some(_) => return Err("--view requires before, result, or areas".into()),
+        Some(_) => {
+            return Err(
+                "--view requires before, result, areas, source-before, or source-result".into(),
+            );
+        }
     }
     if output == "-" {
         return crate::write_binary_stdout(&snapshot.document.render_png(board, 1, None)?);
