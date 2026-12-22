@@ -15169,7 +15169,8 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
             "proximity",
             "texture",
             "guided-arc",
-            "guided-corner"
+            "guided-corner",
+            "edge-repair"
         ])
     );
     let options: Vec<_> = help["options"]
@@ -15213,8 +15214,27 @@ fn photo_repair_removes_a_blemish_with_shared_brush_flags_and_undo() {
     assert_eq!(padding["required"], false);
     assert_eq!(
         padding["methods"],
-        json!(["texture", "guided-arc", "guided-corner"])
+        json!(["texture", "guided-arc", "guided-corner", "edge-repair"])
     );
+    let preview_help = photo(&["describe", "preview-repair"]);
+    let view = preview_help["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["name"] == "--view")
+        .unwrap();
+    assert_eq!(
+        view["values"],
+        json!([
+            "before",
+            "result",
+            "areas",
+            "source-before",
+            "source-result"
+        ])
+    );
+    assert_eq!(view["default"], "result");
+    assert_eq!(view["required"], false);
     assert!(
         photo(&["describe", "apply"])["operations"]
             .as_array()
