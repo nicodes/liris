@@ -723,8 +723,9 @@ fn episode_picture_filters(
 }
 
 fn episode_picture_filter(width: u32, height: u32) -> String {
+    let size = super::fit_scale(&width.to_string(), &height.to_string(), 2);
     format!(
-        "scale=w={width}:h={height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1:{EPISODE_COLOR_SCALE},format=yuv420p,pad=w={width}:h={height}:x=(ow-iw)/2:y=(oh-ih)/2:color=black,setparams=range=limited:colorspace=bt709"
+        "scale={size}:{EPISODE_COLOR_SCALE},setsar=1,format=yuv420p,pad=w={width}:h={height}:x=(ow-iw)/2:y=(oh-ih)/2:color=black,setparams=range=limited:colorspace=bt709"
     )
 }
 

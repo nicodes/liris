@@ -104,7 +104,12 @@ impl CodecTools {
         } else {
             // Retain only the last eligible image in the bounded preview.
             command.arg("-vf").arg(format!(
-                "trim=end_pts={stop},scale=w=min({WIDTH}\\,iw):h=min({HEIGHT}\\,ih):force_original_aspect_ratio=decrease:reset_sar=1"
+                "trim=end_pts={stop},scale={},setsar=1",
+                super::fit_scale(
+                    &format!("min({WIDTH}\\,iw)"),
+                    &format!("min({HEIGHT}\\,ih)"),
+                    1
+                )
             ));
             PICTURE_LIMIT
         };
