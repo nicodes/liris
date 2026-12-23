@@ -73,8 +73,8 @@ pub struct Snapshot {
     pub document: Document,
 }
 
-/// Writes a Photo action preview atomically to a new PNG path.
-pub fn write_photo_action_preview(path: &Path, png: &[u8]) -> Result<(), ProjectError> {
+/// Writes a rendered PNG atomically to a new path.
+pub fn write_new_png(path: &Path, png: &[u8]) -> Result<(), ProjectError> {
     store(path, png, false)
 }
 

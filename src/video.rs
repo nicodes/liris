@@ -50,10 +50,31 @@ pub(crate) mod tracks;
 pub(crate) mod transcripts;
 pub(crate) mod window_link;
 
+use std::path::Path;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::Snapshot;
 use serde_json::{Value, json};
 
-use crate::{Result, audio};
+use crate::{Result, audio, write_binary_stdout};
+
+/// Moves the base64 `png` of a preview to a new file, or to stdout for `-`.
+pub(crate) fn deliver_png(mut value: Value, output: Option<&str>) -> Result<Option<Value>> {
+    let Some(output) = output else {
+        return Ok(Some(value));
+    };
+    let png = STANDARD
+        .decode(value["png"].as_str().ok_or("The preview has no picture")?)
+        .map_err(|error| error.to_string())?;
+    if output == "-" {
+        return write_binary_stdout(&png);
+    }
+    liris::write_new_png(Path::new(output), &png).map_err(|error| error.to_string())?;
+    value.as_object_mut().expect("preview report").remove("png");
+    value["output"] = json!(output);
+    value["bytes"] = json!(png.len());
+    Ok(Some(value))
+}
 
 pub(super) const VERBS: &[&str] = &[
     "add-adjustment-layer",

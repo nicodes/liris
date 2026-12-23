@@ -136,8 +136,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 return crate::write_binary_stdout(&png);
             }
             crate::jpeg_cli::check_extension(output, false)?;
-            liris::write_photo_action_preview(Path::new(output), &png)
-                .map_err(|error| error.to_string())?;
+            liris::write_new_png(Path::new(output), &png).map_err(|error| error.to_string())?;
             return Ok(Some(
                 json!({"revision":expected,"bytes":png.len(),"photo":photo,"view":view}),
             ));

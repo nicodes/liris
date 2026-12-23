@@ -141,7 +141,7 @@ use openraster::OpenRasterInfo;
 pub use otio::OTIO_MAX_BYTES;
 mod action_recipe;
 pub mod photo_action;
-pub use project::write_photo_action_preview;
+pub use project::write_new_png;
 pub use raster::{
     MASK_REFINE_MAX_PIXELS, MASK_REFINE_MAX_RADIUS, MASK_REFINE_MAX_ROUND_RADIUS, MaskRefinement,
     MaskRefinementFootprint, MaskRefinementPreview, MaskRefinementReport,

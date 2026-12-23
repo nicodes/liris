@@ -5180,10 +5180,11 @@ For an approved episode with at least 48 frames at revision 8, create a two-seco
 ```text
 liris video edit-episode-graphics episode.json --if-revision 8 --spec '{"action":"set","spec":{"id":"opening","anchor":{"kind":"output","start_frame":0,"end_frame":48},"content":{"kind":"title","title":"Last boat home"},"keys":[{"at":0,"opacity":0,"y":25},{"at":200,"opacity":1000},{"at":1000,"opacity":1000}]}}'
 liris video read-episode-graphics episode.json --if-revision 9
-liris video preview-episode-graphics episode.json --if-revision 9 --frame 12 --width 640 --height 360 > title.json
+liris video preview-episode-graphics episode.json --if-revision 9 --frame 12 --output title.png
+liris video preview-episode-graphics episode.json --if-revision 9 --frame 12 --source true --media-root recordings --output frame.png
 ```
 
-The preview returns a base64 PNG in `png`. The end frame is excluded. Animation time and opacity run from 0 to 1000. Placement and translation use thousandths of the picture dimensions. For diagrams, supply named nodes, optional reveal times and links by ID. Pin a graphic to keep the current output interval through a later edit. Read the resolved intervals after revising the cut, then queue a new render to include the changes.
+`--output` writes a new PNG file. Without it the preview returns a base64 PNG in `png`. With `--source true` you see the recording with the graphic over it, with the same frame, framing and pixel values as the exported movie. The preview has the size of the project unless you give an even `--width` and `--height`. The end frame is excluded. Animation time and opacity run from 0 to 1000. Placement and translation use thousandths of the picture dimensions. For diagrams, supply named nodes, optional reveal times and links by ID. Pin a graphic to keep the current output interval through a later edit. Read the resolved intervals after revising the cut, then queue a new render to include the changes.
 
 ### Use one channel style across projects
 
@@ -5294,10 +5295,10 @@ In Video, open **Episode cut → Graphics**. Choose a title, lower third, diagra
 
 ```text
 liris video edit-episode-graphics episode.json --if-revision 5 --spec '{"action":"set","spec":{"id":"arrival","anchor":{"kind":"output","start_frame":2,"end_frame":20},"content":{"kind":"title","title":"At the marsh"}}}'
-liris video preview-episode-graphics episode.json --if-revision 6 --frame 7 --width 640 --height 360
+liris video preview-episode-graphics episode.json --if-revision 6 --frame 7 --output arrival.png
 ```
 
-The preview returns a transparent PNG in the JSON `png` field. If another edit advances the project revision, review the latest graphic and explicitly reapply your draft.
+The preview is a transparent PNG. Add `--source true` to see it over the recording. `preview-episode-caption` and `preview-episode-picture-hold` accept `--output` too. If another edit advances the project revision, review the latest graphic and explicitly reapply your draft.
 
 ### Reuse a channel kit through episode revisions
 
