@@ -643,7 +643,11 @@ impl Document {
                         text: Some(text.clone()),
                     }),
                 )?;
-                changed.push(name);
+                changed.push(if saved.text == *text {
+                    format!("{name} confirmed")
+                } else {
+                    name
+                });
             }
         }
         Ok(())
@@ -714,7 +718,15 @@ mod tests {
         shorter["clips"][0]["end"] = json!(11);
         shorter["graphics"] = json!([]);
         let built = document.build_episode(plan(&shorter), 3).unwrap();
-        assert_eq!(built.changed, ["cut", "graphic title removed"]);
+        assert_eq!(
+            built.changed,
+            [
+                "cut",
+                "graphic title removed",
+                "title confirmed",
+                "description confirmed"
+            ]
+        );
         assert_eq!(
             document.preview_episode_publication().unwrap().chapters[1].start_us,
             11_000_000

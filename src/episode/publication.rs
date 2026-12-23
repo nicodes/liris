@@ -32,8 +32,8 @@ pub(super) struct Publication {
     chapters: BTreeMap<String, Override>,
     /// Older projects list the markers here that count as chapters. Each marker
     /// of the kind chapter counts now.
-    #[serde(default, skip_serializing)]
-    markers: serde::de::IgnoredAny,
+    #[serde(default, rename = "markers", skip_serializing)]
+    _markers: serde::de::IgnoredAny,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     captions_from_graphics: bool,
 }

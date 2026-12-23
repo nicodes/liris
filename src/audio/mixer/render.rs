@@ -134,6 +134,7 @@ enum Sources<'a> {
 }
 
 impl<'a> Render<'a> {
+    /// Nothing if a plain sum of the clips gives the same samples.
     pub(in crate::audio) fn new(
         document: &'a Document,
         audio: &'a Audio,
@@ -141,11 +142,21 @@ impl<'a> Render<'a> {
         end: u32,
         solo_source: Option<StemSource<'_>>,
     ) -> Result<Option<Self>, String> {
-        let mixer = &audio.mixer;
         let isolated_audio = matches!(solo_source, Some(StemSource::AudioTrack(_)));
-        if mixer.is_default() && !isolated_audio {
+        if audio.mixer.is_default() && !isolated_audio {
             return Ok(None);
         }
+        Self::always(document, audio, start, end, solo_source).map(Some)
+    }
+
+    pub(in crate::audio) fn always(
+        document: &'a Document,
+        audio: &'a Audio,
+        start: u32,
+        end: u32,
+        solo_source: Option<StemSource<'_>>,
+    ) -> Result<Self, String> {
+        let mixer = &audio.mixer;
         let order = mixer.bus_order()?;
         let ids: BTreeMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
         let nonlinear = mixer.has_nonlinear_inserts();
@@ -286,7 +297,7 @@ impl<'a> Render<'a> {
             })
             .collect();
         let key_buffers = vec![vec![0.0; crate::audio::flac::BLOCK as usize]; taps.len()];
-        Ok(Some(Self {
+        Ok(Self {
             start: from,
             groups: groups
                 .into_iter()
@@ -316,7 +327,7 @@ impl<'a> Render<'a> {
             master: Processor::new(&mixer.master, rate, from, false),
             scratch: vec![[0.0; 2]; crate::audio::flac::BLOCK as usize],
             mono_scratch: vec![[0.0; 2]; crate::audio::flac::BLOCK as usize],
-        }))
+        })
     }
 
     pub(in crate::audio) fn block(&mut self, at: u32, mix: &mut [Stereo]) {
