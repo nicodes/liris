@@ -5584,7 +5584,25 @@ liris video build-episode harbor.json harbor-plan.json
 
 `media_root` is the folder of the recordings, relative to the plan. It can go up, as in `../footage`. Without it, recordings are relative to the plan, or to `LIRIS_MEDIA_ROOT` if you set it. The project keeps this folder, so the next commands find the recordings without an option.
 
-A dissolve takes pictures of both recordings: half of its frames after the first shot and half before the second one. If a recording does not have them, nothing is saved. The error names the shot, the recording, the missing frames and the times that work. A recording without a color tag, for example from a browser, counts as BT.709, and the answer says so under `warnings`.
+A dissolve takes pictures of both recordings: half of its frames after the first shot and half before the second one. If a recording does not have them, nothing is saved. The error names the shot, the recording, the missing frames and the times that work. A recording without a tag for its color transfer counts as BT.709, and the answer says so under `warnings`.
+
+#### If the colors of a recording are wrong
+
+A video file says with a tag how its values become colors. Liris uses the tag. Without a tag it reads the file as BT.601, because FFmpeg writes such files when it makes a video from pictures. The answer then has a warning. A wrong choice shows as a small shift: a red gets more orange, a green gets darker.
+
+Name the matrix yourself if it is wrong. Your choice wins over the tag, for footage layers, scenes and episodes:
+
+```json
+"recordings": {"harbor": {"file": "harbor.mp4", "matrix": "bt709"}}
+```
+
+```text
+liris video place-recording edit.json shot take.mp4 --matrix bt709
+liris video set-recording-matrix edit.json take bt709 --if-revision 3
+```
+
+The values are `bt601`, `bt709` and `auto`. `auto` goes back to the tag or the rule.
+
 
 A graphic with `clip` shows from second `from` to second `to` of that clip and follows it. Without `clip`, the seconds count from the start of the film.
 
