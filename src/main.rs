@@ -601,8 +601,8 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         );
     }
     if workspace == Workspace::Video
-        && let Some(description) =
-            video::recordings::describe(verb).or_else(|| video::footage::describe(verb))
+        && let Some(description) = video::recordings::describe(verb)
+            .or_else(|| video::footage::describe(verb))
             .or_else(|| video::recording_slate::describe(verb))
             .or_else(|| (verb == "preview-recording").then(video::recording_preview::describe))
             .or_else(|| video::proxy::describe(verb))

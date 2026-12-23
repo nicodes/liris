@@ -54,12 +54,22 @@ impl Workspace {
     fn refused(&self, args: &[&str], reason: &str) {
         let output = self.run(args);
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success() && error.contains(reason), "{error}");
+        assert!(
+            !output.status.success() && error.contains(reason),
+            "{error}"
+        );
     }
 
     fn project(&self, fps: &str, frames: &str) {
         self.video(&["new", "edit.json", "--width", "80", "--height", "40"]);
-        self.video(&["set-timeline", "edit.json", "--fps", fps, "--frames", frames]);
+        self.video(&[
+            "set-timeline",
+            "edit.json",
+            "--fps",
+            fps,
+            "--frames",
+            frames,
+        ]);
     }
 
     fn frame(&self, frame: u32) -> Picture {
@@ -132,12 +142,25 @@ fn footage_shows_the_exact_source_picture_on_every_frame() {
     recording(&space.0, &ffmpeg, "numbers.mp4", "60", 240);
     space.project("60", "120");
     let placed = space.video(&[
-        "place-recording", "edit.json", "shot", "numbers.mp4", "--start", "4", "--from", "70",
-        "--to", "169",
+        "place-recording",
+        "edit.json",
+        "shot",
+        "numbers.mp4",
+        "--start",
+        "4",
+        "--from",
+        "70",
+        "--to",
+        "169",
     ]);
     assert_eq!(placed["recording"], "numbers");
     assert_eq!(
-        [&placed["start"], &placed["end"], &placed["from"], &placed["to"]],
+        [
+            &placed["start"],
+            &placed["end"],
+            &placed["from"],
+            &placed["to"]
+        ],
         [&json!(4), &json!(104), &json!(70), &json!(169)]
     );
     assert_eq!(placed["recording_frames"], 240);
@@ -165,21 +188,59 @@ fn footage_follows_cuts_masks_and_compositions() {
     };
     recording(&space.0, &ffmpeg, "numbers.mp4", "60", 200);
     space.project("60", "150");
-    space.video(&["place-recording", "edit.json", "shot", "numbers.mp4", "--from", "20", "--frames", "60"]);
-    space.video(&["split-layer", "edit.json", "shot", "second", "--frame", "30"]);
+    space.video(&[
+        "place-recording",
+        "edit.json",
+        "shot",
+        "numbers.mp4",
+        "--from",
+        "20",
+        "--frames",
+        "60",
+    ]);
+    space.video(&[
+        "split-layer",
+        "edit.json",
+        "shot",
+        "second",
+        "--frame",
+        "30",
+    ]);
     space.video(&["move-span", "edit.json", "second", "--start", "50"]);
     assert_eq!(space.frame(29).number(), 49);
     assert_eq!(space.frame(50).number(), 50);
     space.video(&["slip", "edit.json", "second", "--frames", "10"]);
     assert_eq!(space.frame(50).number(), 60);
-    space.video(&["set-span", "edit.json", "second", "--start", "45", "--end", "80"]);
+    space.video(&[
+        "set-span",
+        "edit.json",
+        "second",
+        "--start",
+        "45",
+        "--end",
+        "80",
+    ]);
     assert_eq!(space.frame(45).number(), 55);
     space.refused(
-        &["set-span", "edit.json", "second", "--start", "45", "--end", "150"],
+        &[
+            "set-span",
+            "edit.json",
+            "second",
+            "--start",
+            "45",
+            "--end",
+            "150",
+        ],
         "exceeds its source",
     );
     space.refused(
-        &["remove-recording", "edit.json", "numbers", "--if-revision", "7"],
+        &[
+            "remove-recording",
+            "edit.json",
+            "numbers",
+            "--if-revision",
+            "7",
+        ],
         "used by footage layer",
     );
 
@@ -187,20 +248,41 @@ fn footage_follows_cuts_masks_and_compositions() {
     space.video(&["apply", "edit.json", r#"[
         {"op":"place_recording","id":"slow","recording":"numbers","start":90,"from":100,"to":109,"rate":50}
     ]"#]);
-    assert_eq!([93, 109].map(|frame| space.frame(frame).number()), [101, 109]);
+    assert_eq!(
+        [93, 109].map(|frame| space.frame(frame).number()),
+        [101, 109]
+    );
     space.video(&["retime-clip", "edit.json", "slow", "--rate", "200"]);
-    assert_eq!([90, 94].map(|frame| space.frame(frame).number()), [100, 108]);
+    assert_eq!(
+        [90, 94].map(|frame| space.frame(frame).number()),
+        [100, 108]
+    );
     assert_eq!(space.frame(95).at(4, 20)[3], 0);
-    space.refused(&["retime-clip", "edit.json", "slow", "--rate", "50", "--reverse", "true"], "no reverse");
+    space.refused(
+        &[
+            "retime-clip",
+            "edit.json",
+            "slow",
+            "--rate",
+            "50",
+            "--reverse",
+            "true",
+        ],
+        "no reverse",
+    );
 
     // Half opacity, inside a clip group, inside a composition that starts later.
-    space.video(&["apply", "edit.json", r#"[
+    space.video(&[
+        "apply",
+        "edit.json",
+        r#"[
         {"op":"delete","id":"second"},{"op":"delete","id":"slow"},
         {"op":"set","id":"shot","opacity":0.5},
         {"op":"create","id":"window","kind":"rectangle","x":16,"y":0,"width":64,"height":40},
         {"op":"group","id":"masked","members":["shot","window"]},
         {"op":"clip","id":"masked","mask":"window"}
-    ]"#]);
+    ]"#,
+    ]);
     let picture = space.frame(9);
     assert_eq!(picture.at(4, 20)[3], 0);
     assert_eq!(picture.at(36, 20)[3], 128);
@@ -209,15 +291,27 @@ fn footage_follows_cuts_masks_and_compositions() {
     // The same clip and mask inside a composition that starts at frame 40.
     space.video(&["undo", "edit.json"]);
     space.video(&[
-        "precompose", "edit.json", "scene", "scene-1", "--layer", "shot", "--name", "Scene",
+        "precompose",
+        "edit.json",
+        "scene",
+        "scene-1",
+        "--layer",
+        "shot",
+        "--name",
+        "Scene",
     ]);
     space.video(&["move-span", "edit.json", "scene-1", "--start", "40"]);
     assert_eq!(space.frame(49).number(), 29);
-    space.video(&["edit-composition", "edit.json", "scene", r#"[
+    space.video(&[
+        "edit-composition",
+        "edit.json",
+        "scene",
+        r#"[
         {"op":"create","id":"window","kind":"rectangle","x":16,"y":0,"width":64,"height":40},
         {"op":"group","id":"masked","members":["shot","window"]},
         {"op":"clip","id":"masked","mask":"window"}
-    ]"#]);
+    ]"#,
+    ]);
     let picture = space.frame(49);
     assert_eq!(picture.at(4, 20)[3], 0);
     assert_eq!(picture.number(), 29 >> 2 << 2);
@@ -230,7 +324,14 @@ fn footage_keeps_time_when_frame_rates_differ_and_explains_missing_files() {
     };
     recording(&space.0, &ffmpeg, "slow.mp4", "24000/1001", 100);
     space.project("60", "200");
-    space.video(&["place-recording", "edit.json", "shot", "slow.mp4", "--from", "50"]);
+    space.video(&[
+        "place-recording",
+        "edit.json",
+        "shot",
+        "slow.mp4",
+        "--from",
+        "50",
+    ]);
     for frame in [0_u32, 1, 2, 3, 77, 141] {
         let expected = f64::from(frame + 50) / 60.0 * 24_000.0 / 1001.0;
         assert_eq!(space.frame(frame).number(), expected as u32, "{frame}");
@@ -239,11 +340,25 @@ fn footage_keeps_time_when_frame_rates_differ_and_explains_missing_files() {
     let away = space.0.join("elsewhere");
     fs::create_dir(&away).unwrap();
     fs::rename(&film, away.join("slow.mp4")).unwrap();
-    space.refused(&["render", "edit.json", "gone.png", "--frame", "3"], "--media-root");
-    space.video(&["render", "edit.json", "found.png", "--frame", "3", "--media-root", "elsewhere"]);
+    space.refused(
+        &["render", "edit.json", "gone.png", "--frame", "3"],
+        "--media-root",
+    );
+    space.video(&[
+        "render",
+        "edit.json",
+        "found.png",
+        "--frame",
+        "3",
+        "--media-root",
+        "elsewhere",
+    ]);
     let mut bytes = fs::read(away.join("slow.mp4")).unwrap();
     *bytes.last_mut().unwrap() ^= 1;
     fs::write(&film, bytes).unwrap();
-    space.refused(&["render", "edit.json", "changed.png", "--frame", "3"], "has changed");
+    space.refused(
+        &["render", "edit.json", "changed.png", "--frame", "3"],
+        "has changed",
+    );
     space.refused(&["place-recording", "edit.json", "two", "other"], "slow");
 }
