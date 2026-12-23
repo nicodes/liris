@@ -5,10 +5,7 @@ use std::{
 
 use liris::{
     ProjectError, ProjectFile,
-    recordings::{
-        RecordingRoot,
-        proxy::{OriginalPresence, ProxyCache, ProxyProgress, ProxyResolution},
-    },
+    recordings::proxy::{OriginalPresence, ProxyCache, ProxyProgress, ProxyResolution},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};

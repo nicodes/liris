@@ -11,7 +11,7 @@ use liris::{
         EPISODE_SAMPLE_RATE,
         audio::{EpisodeAudioPreview, EpisodeAudioSettings, preview_episode_audio},
     },
-    recordings::{RECORDING_PREVIEW_MAX_MS, RecordingRoot},
+    recordings::RECORDING_PREVIEW_MAX_MS,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};

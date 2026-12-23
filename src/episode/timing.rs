@@ -370,6 +370,11 @@ pub(crate) fn check_dissolve_handles(
         remedies.push(format!("start the shot at {} s or later", at.ceil() / 1e3));
     }
     let length = frames.end - frames.start;
+    let side = if frames.end > clip.end_frame {
+        "end"
+    } else {
+        "start"
+    };
     let missing = before + after;
     let shorter = i128::from(length) - 2 * missing;
     remedies.push(if shorter > 0 {
@@ -378,7 +383,7 @@ pub(crate) fn check_dissolve_handles(
         "leave out the dissolve".to_owned()
     });
     Err(format!(
-        "The dissolve of shot {:?} takes recording {:?} from {} s to {} s, but the recording has pictures from {} s to {} s: {missing} of {length} frames are missing. To repair it, {}",
+        "The dissolve at the {side} of shot {:?} takes recording {:?} from {} s to {} s, but the recording has pictures from {} s to {} s: {missing} of {length} frames are missing. To repair it, {}",
         clip.clip.id,
         source.recording,
         seconds(first, base),

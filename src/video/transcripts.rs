@@ -8,7 +8,7 @@ use std::{
 use liris::{
     ProjectEdit, ProjectError, ProjectFile, Snapshot,
     recordings::{
-        RecordingEdit, RecordingRoot,
+        RecordingEdit,
         transcript::{
             ALIGNMENT_MAX_WINDOW_US, ALIGNMENT_PRESETS, LocalAlignmentPreview, LocalTranscription,
             MAX_TRANSCRIPT_INPUT, RETRY_EXTRA_SECONDS, RETRY_MAX_DEPTH, RETRY_MAX_SPLITS,

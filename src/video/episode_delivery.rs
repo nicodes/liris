@@ -1,7 +1,7 @@
 use std::{fs::File, io::Read, path::Path};
 
 use liris::{
-    recordings::RecordingRoot,
+    ProjectFile,
     render_queue::episode::{DeliveryCaptionCue, EpisodeRenderQueue, delivery_preset},
 };
 use serde::Deserialize;

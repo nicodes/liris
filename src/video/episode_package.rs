@@ -2,7 +2,6 @@ use std::path::Path;
 
 use liris::{
     ProjectError, ProjectFile,
-    recordings::RecordingRoot,
     render_queue::episode::{EpisodePackageOptions, EpisodeRenderQueue},
 };
 use serde::Deserialize;

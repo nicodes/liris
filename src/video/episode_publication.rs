@@ -4,7 +4,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::{
     CaptionFormat, ProjectEdit, ProjectError, ProjectFile, Snapshot,
     episode::{CaptionPassEdit, CaptionPassSpec, PublicationEdit},
-    recordings::RecordingRoot,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};

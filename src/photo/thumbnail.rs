@@ -6,7 +6,6 @@ use liris::{
     episode::thumbnail::{
         CapturedThumbnailFrame, ThumbnailCrop, ThumbnailSpec, capture_thumbnail_frame,
     },
-    recordings::RecordingRoot,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};

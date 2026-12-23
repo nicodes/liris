@@ -1107,6 +1107,27 @@ mod tests {
         let last = failure(&|plan| plan["clips"][2]["dissolve"] = json!(12));
         assert!(last.contains("no next clip"), "{last}");
         let graphic = failure(&|plan| plan["graphics"][0]["content"]["title"] = json!(""));
-        assert!(graphic.starts_with("graphics[0]:"), "{graphic}");
+        assert_eq!(graphic, "graphics[0]: content.title is empty");
+        let low = failure(&|plan| {
+            plan["graphics"][0]["placement"] = json!({"x":40,"y":850,"width":385,"height":190});
+        });
+        assert_eq!(
+            low,
+            "graphics[0]: placement: y + height is 1040, the limit is 1000 (thousandths of the picture)"
+        );
+        let color = failure(&|plan| plan["graphics"][0]["style"] = json!({"accent":"red"}));
+        assert!(color.contains("style.accent \"red\""), "{color}");
+        let keys = json!([{"at":0,"opacity":1000},{"at":500,"opacity":1200}]);
+        let key = failure(&|plan| plan["graphics"][0]["keys"] = keys.clone());
+        assert!(key.contains("keys[1].opacity is 1200"), "{key}");
+
+        let start = failure(&|plan| {
+            plan["clips"][0]["start"] = json!(0);
+            plan["clips"][1]["start"] = json!(0.25);
+        });
+        assert_eq!(
+            start,
+            "clips: The dissolve at the start of shot \"work\" takes recording \"take\" from -0.25 s to 0.75 s, but the recording has pictures from 0 s to 40 s: 3 of 12 frames are missing. To repair it, start the shot at 0.5 s or later, or make the dissolve 6 frames or shorter"
+        );
     }
 }
