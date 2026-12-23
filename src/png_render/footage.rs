@@ -138,38 +138,38 @@ fn resample(frame: Frame<'_>, columns: &Axis, rows: &Axis, target: &mut sk::Pixm
     let stride = target.width() as usize * 4;
     let source_stride = frame.width as usize * 3;
     // The last rows that were resampled along x. Neighbouring target rows share most of them.
-    let mut ready = vec![vec![0.0_f32; width * 3]; rows.taps];
+    let mut ready = vec![vec![[0.0_f32; 4]; width]; rows.taps];
     let mut held = vec![usize::MAX; rows.taps];
-    let mut mixed = vec![0.0_f32; width * 3];
+    let mut mixed = vec![[0.0_f32; 4]; width];
+    let mut wide = vec![[0.0_f32; 4]; frame.width as usize];
     for (at, &down) in rows.coverage.iter().enumerate() {
-        mixed.fill(0.0);
+        mixed.fill([0.5, 0.5, 0.5, 0.0]);
         for (offset, &weight) in rows.weights(at).iter().enumerate() {
             let row = rows.starts[at] + offset;
             let slot = row % rows.taps;
             if held[slot] != row {
                 let source = &frame.pixels[row * source_stride..][..source_stride];
-                resample_row(source, columns, &mut ready[slot]);
+                // Four values for each pixel let the compiler use vector instructions.
+                for (pixel, rgb) in wide.iter_mut().zip(source.chunks_exact(3)) {
+                    *pixel = [f32::from(rgb[0]), f32::from(rgb[1]), f32::from(rgb[2]), 0.0];
+                }
+                resample_row(&wide, columns, &mut ready[slot]);
                 held[slot] = row;
             }
-            for (sum, value) in mixed.iter_mut().zip(&ready[slot]) {
-                *sum += value * weight;
+            for (sum, pixel) in mixed.iter_mut().zip(&ready[slot]) {
+                for (sum, value) in sum.iter_mut().zip(pixel) {
+                    *sum += value * weight;
+                }
             }
         }
         let start = (rows.first + at) * stride + columns.first * 4;
         let line = &mut target.data_mut()[start..start + width * 4];
-        for ((pixel, rgb), across) in line
-            .chunks_exact_mut(4)
-            .zip(mixed.chunks_exact(3))
-            .zip(&columns.coverage)
-        {
+        for ((pixel, rgb), across) in line.chunks_exact_mut(4).zip(&mixed).zip(&columns.coverage) {
             let alpha = across * down;
             if alpha > 0.999 {
-                for (value, &colour) in pixel.iter_mut().zip(rgb) {
-                    *value = (colour + 0.5) as u8;
-                }
-                pixel[3] = 255;
+                pixel.copy_from_slice(&[rgb[0] as u8, rgb[1] as u8, rgb[2] as u8, 255]);
             } else {
-                let source = [rgb[0], rgb[1], rgb[2], 255.0];
+                let source = [rgb[0] - 0.5, rgb[1] - 0.5, rgb[2] - 0.5, 255.0];
                 for (value, colour) in pixel.iter_mut().zip(source) {
                     let colour = colour.clamp(0.0, 255.0);
                     *value = (colour * alpha + f32::from(*value) * (1.0 - alpha) + 0.5) as u8;
@@ -179,19 +179,19 @@ fn resample(frame: Frame<'_>, columns: &Axis, rows: &Axis, target: &mut sk::Pixm
     }
 }
 
-fn resample_row(source: &[u8], columns: &Axis, output: &mut [f32]) {
-    for ((pixel, &start), weights) in output
-        .chunks_exact_mut(3)
+fn resample_row(source: &[[f32; 4]], columns: &Axis, output: &mut [[f32; 4]]) {
+    for ((output, &start), weights) in output
+        .iter_mut()
         .zip(&columns.starts)
         .zip(columns.weights.chunks_exact(columns.taps))
     {
-        let mut sum = [0.0_f32; 3];
-        for (rgb, weight) in source[start * 3..].chunks_exact(3).zip(weights) {
-            for (sum, &value) in sum.iter_mut().zip(rgb) {
-                *sum += f32::from(value) * weight;
+        let mut sum = [0.0_f32; 4];
+        for (pixel, weight) in source[start..].iter().zip(weights) {
+            for (sum, value) in sum.iter_mut().zip(pixel) {
+                *sum += value * weight;
             }
         }
-        pixel.copy_from_slice(&sum);
+        *output = sum;
     }
 }
 
