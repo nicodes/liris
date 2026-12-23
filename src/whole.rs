@@ -151,10 +151,7 @@ impl Document {
             group.object_blend.is_some() || self.component_incompatible_compound_node(&group.id)
         };
         if parent.is_some_and(managed)
-            || self
-                .compounds
-                .values()
-                .any(|compound| compound.sources == id || compound.result == id)
+            || !self.compounds.contains_key(id) && self.component_incompatible_compound_node(id)
         {
             return Err(format!(
                 "{id:?} is managed by a blend or a compound; release it first"

@@ -415,7 +415,7 @@ impl Document {
                     let index = self.layer_index(&angle.layer)?;
                     self.layers[index].visible = angle.restore_visible;
                 }
-                self.delete_layer(&program)?;
+                self.delete_object(&program)?;
             }
             change => self.update_multicam(change)?,
         }

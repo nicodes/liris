@@ -208,7 +208,8 @@ impl Document {
     }
 
     pub(super) fn live_effects_mut(&mut self, id: &str) -> Result<&mut Vec<LiveEffect>, String> {
-        let id = &self.effect_owner(id).to_owned();
+        let owner = self.effect_owner(id).to_owned();
+        let id = owner.as_str();
         if let Some(index) = self.groups.iter().position(|group| group.id == id) {
             Hierarchy::new(self)?.unlocked(self, id)?;
             return Ok(&mut self.groups[index].effects);

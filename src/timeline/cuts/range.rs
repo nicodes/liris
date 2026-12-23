@@ -422,7 +422,7 @@ impl Document {
                     self.unlink_audio(&impact.id)?;
                     self.remove_clip(audio)?;
                 }
-                self.delete_layer(&impact.id)?;
+                self.delete_object(&impact.id)?;
             }
         } else {
             let after =
