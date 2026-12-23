@@ -1,0 +1,59 @@
+# Build the documentation site from docs-src/ and the program, and publish it.
+name: site
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+# A newer change replaces a waiting one. A publication that started always finishes.
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+env:
+  # Development settings: ready sooner than the shipped build, with the same pages.
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 64
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: 2
+
+jobs:
+  build:
+    name: Build site
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.akros
+        with:
+          cache: cargo
+      - name: Setup
+        run: mise run setup
+      - name: Build program
+        run: mise run build
+      - name: Build site
+        run: python3 docs-src/build.py
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: .artifacts/site
+
+  publish:
+    name: Publish site
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v5
