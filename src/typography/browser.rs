@@ -174,6 +174,7 @@ pub fn preview_font_with_axes(
         align: Align::Left,
         baseline: None,
         overflow: None,
+        fit: None,
         title_keys: Vec::new(),
         title_layouts: Vec::new(),
         work: 0,

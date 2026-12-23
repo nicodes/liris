@@ -1177,7 +1177,25 @@ Use the plan from the preview with the same files, placement IDs and saved revis
 
 In **Linked assets**, place a PNG or JPEG and give it a source ID. The project stores an embedded copy and a source fingerprint. Move the original and the project still opens. To point to an unchanged file under a different name, compare it and choose **Relink all copies**. To replace the pixels, review the selected file and refresh the link.
 
-This example creates two linked copies of one image and updates them together. Python 3 reads the fingerprint from the comparison. Check that comparison before applying it. A changed source or stale project revision invalidates the request.
+A linked picture is also a slot in a template. The slot is a box, and each new picture keeps its proportions in it. With `--fit contain` the whole picture shows. With `--fit cover` no part of the box stays empty: place the layer inside a shape to cut what is too large. `--anchor 0.5,1` puts the picture at the bottom of the box.
+
+```sh
+liris draw new wide.json --width 90 --height 40
+liris draw create wide.json rectangle field --x 0 --y 0 --width 90 --height 40 --fill '#5d8a66'
+liris draw render wide.json wide.png
+liris draw new tall.json --width 40 --height 90
+liris draw create tall.json ellipse tower --x 0 --y 0 --width 40 --height 90 --fill '#b5483a'
+liris draw render tall.json tall.png
+liris draw new card.json --width 200 --height 160
+liris draw create card.json rectangle paper --x 0 --y 0 --width 200 --height 160 --fill '#f4ead4'
+liris draw place-asset-link card.json picture wide.png --source-id hero --x 40 --y 30 --width 120 --height 100 --anchor 0.5,1
+liris draw refresh-asset-link card.json picture tall.png
+liris draw render card.json card.png
+```
+
+The answer to `refresh-asset-link` gives the new position and size. If you move or resize the layer, its new box is the slot. A picture that you stretch to other proportions stays stretched, until you give another `--fit`.
+
+The next example creates two linked copies of one image and updates them together. It compares the new file first, and Python 3 reads the fingerprint from the comparison. With `--source-sha256` a file that changed after the comparison is refused.
 
 ```sh
 liris draw new tile-art.json --width 60 --height 60
@@ -1352,6 +1370,19 @@ liris draw undo cover.json
 Use `--font-file -` to read the font from standard input. To reuse an embedded font by ID, pass the value of `typography.font` from `inspect` as `--font ID`. A batch edit can provide that same `font` ID or the file bytes as a standard base64 string in `font_data`. Use `add_text`, `set_text` and `outline_text` in `apply`.
 
 The position is the top-left of the logical text box. Size is in pixels (0.1 to 1,296, default 32). Set `--tracking` in thousandths of an em (−500 to 5,000, default 0). For multiple lines, separate lines with a newline. Use `--leading` to set the distance between baselines as a multiple of the size (0.5 to 10, default 1.2) and `--align left|center|right` to position shorter lines. Each line is shaped in one direction, with one font for the layer. Use separate layers for mixed styles or directions.
+
+To fill a box, give `--fit-width`, `--fit-height` or both in place of `--size`. Liris takes the largest size at which the letters fit, and `--x` and `--y` are the top left of the box. `--align` gives the horizontal place in the box, and `--vertical top|middle|bottom` the vertical place. `--max-size` keeps short words from becoming too large.
+
+```sh
+liris draw new banner.json --width 720 --height 360
+liris draw add-text banner.json title --text 'Night Ferry' --font-file lettering.ttf --x 60 --y 40 --fit-width 600 --fit-height 120 --align center
+liris draw set-text banner.json title --text 'The last ferry to the islands'
+liris draw render banner.json banner.png
+```
+
+The rule stays in the project, so `set-text` with other words gives a new size in the same box. If you move the layer, the box moves with it. `--size` ends the rule. Text on a path and timed titles do not fit a box.
+
+The answer to `add-text`, `set-text` and `apply` has a `text` list with the size and the `bounds` of the written letters. `inside` names the artboard that contains all letters. It is `null` if a letter is outside every artboard.
 
 Keep the Liris project for editable text. The layer uses vector outlines in `d` and stores the text and settings in `typography`. Use `set-text` to revise the lettering and `set` to change its fill, stroke or dimensions. **Outline text** converts it to an ordinary path for node editing. Undo restores the text layer. SVG exports the shapes of the letters. Opening the exported SVG gives you paths.
 
@@ -1661,6 +1692,35 @@ liris draw render badge.json badge.png
 ```
 
 Effects run in order: here the shadow falls from the outlined group. The numbers use the pixels of the parent, so a scaled object keeps the width of its outline. Read `draw describe add-live-effect` for the settings. In Studio, open **Projects → Patterns and live effects** and choose **Live effects** to add, reorder, bypass or remove them. SVG export omits bypassed effects, so keep the project to restore them.
+
+## Place an object by name
+
+An object keeps the same place on the page when you move it in the paint order. Use the names of other objects:
+
+```sh
+liris draw new mug.json --width 320 --height 240
+liris draw create mug.json rectangle table --x 0 --y 170 --width 320 --height 70 --fill '#8a5a3b'
+liris draw create mug.json path cup --points '90,60* 210,60* 200,190 150,204 100,190 z' --fill '#e8dcc4' --stroke '#2b2320' --stroke-width 6
+liris draw create mug.json rectangle wall --x 0 --y 0 --width 320 --height 170 --fill '#c9d8d2' --to back
+liris draw create mug.json path shade --points '165,40* 230,40* 230,220* 140,220* 178,130' --fill '#b9a88a' --inside cup
+liris draw create mug.json path stripe --points '80,110 150,122 220,110' --fill none --stroke '#b5483a' --stroke-width 14 --inside cup
+liris draw create mug.json path handle --points '205,90@1 256,110@1.3 202,160@1' --fill none --stroke '#2b2320' --stroke-width 12 --below cup
+liris draw reorder mug.json stripe --below shade
+liris draw render mug.json mug.png
+```
+
+| Option | Place |
+| --- | --- |
+| `--above ID`, `--below ID` | Next to that object, in the same group. |
+| `--to front`, `--to back` | The end of its group. |
+| `--index N` | Behind it are N objects of its group. A group counts as one object. |
+| `--inside GROUP` | Into a group. Without another option it goes to the front. |
+| `--inside SHAPE` | Into a shape, which cuts it to its outline. |
+| `--inside page` | Out of all groups. |
+
+`reorder` takes them for a layer or a group. `create`, `add-text`, `text-on-path`, `duplicate` and `group` take them too, and so do the same operations in a batch, for example `"inside":"cup"`.
+
+A shape with content keeps its fill below the content and its stroke above it. There is one outline to change: edit the points of `cup` and the shade follows. Liris makes a group for the shape and its content, here `cup-inside`. Use that name to transform or hide them together. In the paint order, `cup` stands for the whole.
 
 ## Group, transform and clip
 
@@ -2823,7 +2883,7 @@ To build a page with many pictures, place them in one batch with shapes, groups 
 liris photo apply montage.json page.json
 ```
 
-`source` is a PNG or JPEG file. A relative path starts at the folder where you run the command. Without `width` and `height` the picture keeps its native size. With one of them the other follows. Layers with the same file share its pixels in the project.
+`source` is a PNG or JPEG file. A relative path starts at the folder where you run the command. Without `width` and `height` the picture keeps its native size. With one of them the other follows. `above`, `below`, `to` and `inside` place the picture among the other objects by name. Layers with the same file share its pixels in the project.
 
 Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It applies EXIF orientation, including mirrored orientations, before placing the pixels. It stores a normalized PNG and discards the original metadata. Use images prepared for sRGB. CMYK, YCCK and embedded ICC profiles are unsupported. To export edited pixels, choose PNG or JPEG, or use OpenRaster for editable layers.
 

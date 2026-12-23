@@ -20,6 +20,7 @@ mod baseline;
 use baseline::{Baseline, BaselinePatch, BaselinePlan};
 mod browser;
 mod collections;
+mod fit;
 mod labels;
 pub(crate) use labels::{FontLabelEdit, FontLabels};
 mod glyf_limits;
@@ -31,6 +32,8 @@ pub(crate) use collections::{
 pub use collections::{
     FONT_COLLECTION_DEFAULT_COLOR, FONT_COLLECTION_MAX_NAME_CHARS, FONT_MAX_COLLECTIONS,
 };
+pub use fit::TextReport;
+use fit::{FitEdit, TextFit, Vertical};
 use title_holds::{ShapedTitle, TitleKey};
 mod variations;
 pub use browser::{
@@ -88,6 +91,12 @@ pub(super) struct Typography {
         skip_serializing_if = "Option::is_none"
     )]
     overflow: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    fit: Option<TextFit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     title_keys: Vec<TitleKey>,
     #[serde(skip)]
@@ -115,8 +124,16 @@ pub(super) struct AddText {
     axes: FontAxes,
     x: f64,
     y: f64,
-    #[serde(default = "default_size")]
-    size: f64,
+    #[serde(default, deserialize_with = "present")]
+    size: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    fit_width: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    fit_height: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    max_size: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    vertical: Option<Vertical>,
     #[serde(default)]
     tracking: f64,
     #[serde(default = "default_leading")]
@@ -215,6 +232,14 @@ pub(super) struct SetText {
     align: Option<Align>,
     #[serde(default, deserialize_with = "present")]
     baseline: Option<BaselinePatch>,
+    #[serde(default, deserialize_with = "present")]
+    fit_width: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    fit_height: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    max_size: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    vertical: Option<Vertical>,
 }
 
 impl SetText {
@@ -230,9 +255,16 @@ impl SetText {
             leading: None,
             align: None,
             baseline: None,
+            fit_width: None,
+            fit_height: None,
+            max_size: None,
+            vertical: None,
         }
     }
 }
+
+const FIT_OR_SIZE: &str =
+    "text has an exact size or fits a box; use max_size to limit the size in a box";
 
 fn default_size() -> f64 {
     32.0
@@ -268,6 +300,9 @@ impl Typography {
         }
         if !(0.5..=10.0).contains(&self.leading) {
             return Err("text leading must be finite and between 0.5 and 10".into());
+        }
+        if let Some(fit) = &self.fit {
+            fit.validate()?;
         }
         if self.baseline.is_some() && self.text.contains('\n') {
             return Err("text on a path supports a single line".into());
@@ -429,6 +464,12 @@ struct Layout {
 }
 
 impl Layout {
+    /// The box around the drawn letters, in the coordinates of the layer.
+    fn ink(&self) -> kurbo::Rect {
+        use kurbo::Shape as _;
+        crate::stroke_style::fixed::bez_path(&self.path).bounding_box()
+    }
+
     fn new(text: &Typography, fonts: &FontPool, work: &mut usize) -> Result<Self, String> {
         Self::with_font(text, fonts.get(&text.font)?, work)
     }
@@ -727,11 +768,15 @@ impl Document {
                 axes: FontAxes::default(),
                 x: args.x,
                 y: args.y,
-                size: args.size,
+                size: Some(args.size),
                 tracking: 0.0,
                 leading: 1.2,
                 align: args.align,
                 fill: args.fill,
+                fit_width: None,
+                fit_height: None,
+                max_size: None,
+                vertical: None,
             },
             work,
         )?;
@@ -774,11 +819,15 @@ impl Document {
                 axes: FontAxes::default(),
                 x: 0.0,
                 y: 0.0,
-                size,
+                size: Some(size),
                 tracking: 0.0,
                 leading: 1.2,
                 align,
                 fill: fill.into(),
+                fit_width: None,
+                fit_height: None,
+                max_size: None,
+                vertical: None,
             },
             &mut 0,
         )?;
@@ -792,24 +841,43 @@ impl Document {
             .typography_font(args.font_data, args.font)?
             .ok_or("add_text requires font_data or font")?;
         let embedded = self.font_assets.get(&font)?;
+        let fit = FitEdit {
+            width: args.fit_width,
+            height: args.fit_height,
+            max_size: args.max_size,
+            vertical: args.vertical,
+        };
+        if args.size.is_some() && !fit.is_empty() {
+            return Err(FIT_OR_SIZE.into());
+        }
+        let mut position = [args.x, args.y];
         let mut typography = Typography {
             text: args.text,
             font,
             axes: args.axes,
             family: embedded.family.clone(),
             style: embedded.style.clone(),
-            size: args.size,
+            size: args.size.unwrap_or_else(default_size),
             tracking: args.tracking,
             leading: args.leading,
             align: args.align,
             baseline: None,
             overflow: None,
+            fit: None,
             title_keys: Vec::new(),
             title_layouts: Vec::new(),
             work: 0,
         };
         let before = *work;
-        let layout = Layout::new(&typography, &self.font_assets, work)?;
+        let layout = if fit.is_empty() {
+            Layout::new(&typography, &self.font_assets, work)?
+        } else {
+            let mut fit = fit.apply(None, position)?;
+            let (layout, place) = fit.solve(&mut typography, &self.font_assets, work)?;
+            position = place;
+            typography.fit = Some(fit);
+            layout
+        };
         typography.work = *work - before;
         let id = args.id;
         self.append(Layer {
@@ -817,8 +885,8 @@ impl Document {
             id: id.clone(),
             name: None,
             blend: Blend::Normal,
-            x: args.x,
-            y: args.y,
+            x: position[0],
+            y: position[1],
             width: layout.width,
             height: layout.height,
             fill: args.fill,
@@ -890,6 +958,7 @@ impl Document {
             align: args.align,
             baseline: Some(baseline),
             overflow: None,
+            fit: None,
             title_keys: Vec::new(),
             title_layouts: Vec::new(),
             work: 0,
@@ -918,6 +987,15 @@ impl Document {
             .typography
             .clone()
             .ok_or_else(|| format!("layer {:?} is not editable text", args.id))?;
+        let fit = FitEdit {
+            width: args.fit_width,
+            height: args.fit_height,
+            max_size: args.max_size,
+            vertical: args.vertical,
+        };
+        if args.size.is_some() && !fit.is_empty() {
+            return Err(FIT_OR_SIZE.into());
+        }
         if args.font.is_none()
             && args.font_data.is_none()
             && args.text.is_none()
@@ -927,6 +1005,7 @@ impl Document {
             && args.align.is_none()
             && args.baseline.is_none()
             && args.axes.is_none()
+            && fit.is_empty()
         {
             return Err("set_text requires at least one edited field".into());
         }
@@ -947,6 +1026,7 @@ impl Document {
         }
         if let Some(value) = args.size {
             text.size = value;
+            text.fit = None;
         }
         if let Some(value) = args.tracking {
             text.tracking = value;
@@ -974,10 +1054,25 @@ impl Document {
             }
         }
         let before = *work;
-        let layout = Layout::new(&text, &self.font_assets, work)?;
+        let position = [self.layers[index].x, self.layers[index].y];
+        let mut moved = position;
+        let layout = if text.fit.is_none() && fit.is_empty() {
+            Layout::new(&text, &self.font_assets, work)?
+        } else {
+            let mut saved = text.fit.take();
+            if let Some(saved) = &mut saved {
+                saved.follow(position);
+            }
+            let mut fit = fit.apply(saved, position)?;
+            let (layout, place) = fit.solve(&mut text, &self.font_assets, work)?;
+            moved = place;
+            text.fit = Some(fit);
+            layout
+        };
         text.work = *work - before;
         text.refresh_titles(&self.font_assets, work)?;
         let layer = &mut self.layers[index];
+        [layer.x, layer.y] = moved;
         if text.baseline.is_none() {
             layer.width = layout.width * (layer.width / layer.view_width.expect("validated path"));
             layer.height =

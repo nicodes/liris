@@ -1705,11 +1705,11 @@ function toggle(layer, key) {
 }
 
 function layerControls() {
-  const layer = displayedLayer(), index = layerIndex(layer)
+  const layer = displayedLayer(), index = roots.indexOf(layer?.id)
   const unavailable = !layer || itemLocked(layer) || parents.has(layer.id)
   const controls = [
     ['duplicate', 'copy', 'Duplicate layer', 'Control+d Meta+d', unavailable],
-    ['forward', 'chevron-up', 'Bring layer forward', 'Alt+ArrowUp', unavailable || index === doc.layers.length - 1],
+    ['forward', 'chevron-up', 'Bring layer forward', 'Alt+ArrowUp', unavailable || index === roots.length - 1],
     ['backward', 'chevron-down', 'Send layer backward', 'Alt+ArrowDown', unavailable || index === 0],
     ['delete', 'trash-2', linkedAudioForLayer(layer?.id) ? 'Unlink audio in Video before deleting' : 'Delete layer',
       'Delete Backspace', unavailable || Boolean(linkedAudioForLayer(layer?.id))],
@@ -38512,8 +38512,8 @@ function layerChange(action) {
     if (linkedAudioForLayer(id)) { say('Unlink audio in Video before deleting this layer.'); return true }
     apply([{op: 'delete', id}])
   } else {
-    const index = layerIndex(layer) + (action === 'forward' ? 1 : -1)
-    if (index < 0 || index >= doc.layers.length) return false
+    const order = roots, index = order.indexOf(id) + (action === 'forward' ? 1 : -1)
+    if (index < 0 || index >= order.length) return false
     apply([{op: 'reorder', id, index}])
   }
   return true

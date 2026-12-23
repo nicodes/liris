@@ -664,51 +664,55 @@ impl Document {
         let mut scope = definition.scope(self.symbol_fps())?;
         scope.symbols = self.symbols.clone();
         scope.assets = self.assets.clone();
-        let edits = args.changes.iter().map(|value| {
-            let change = Change::parse(value).map_err(|error| error.to_string())?;
-            if !(matches!(
-                change,
-                Change::Create { .. }
-                    | Change::Move { .. }
-                    | Change::MovePoint { .. }
-                    | Change::Set { .. }
-                    | Change::Duplicate { .. }
-                    | Change::Delete { .. }
-                    | Change::Reorder { .. }
-                    | Change::SetKey { .. }
-                    | Change::SetMotionPath(_)
-                    | Change::SetGuide { .. }
-                    | Change::DetachMotionGuide { .. }
-                    | Change::ClearMotionPath { .. }
-                    | Change::AddHint { .. }
-                    | Change::MoveHint { .. }
-                    | Change::RemoveHint { .. }
-                    | Change::ClearHints { .. }
-                    | Change::RemoveKey { .. }
-                    | Change::SetSpan { .. }
-                    | Change::ClearSpan { .. }
-                    | Change::Transform { .. }
-                    | Change::Group { .. }
-                    | Change::Ungroup { .. }
-                    | Change::Clip { .. }
-                    | Change::Unclip { .. }
-                    | Change::PlaceSymbol(_)
-                    | Change::SetSymbolInstance(_)
-            ) || (composition
-                && matches!(
+        let edits = args
+            .changes
+            .iter()
+            .flat_map(Change::parse_all)
+            .map(|change| {
+                let change = change.map_err(|error| error.to_string())?;
+                if !(matches!(
                     change,
-                    Change::ShiftDrawKeys(_)
-                        | Change::PlaceComposition(_)
-                        | Change::SetCompositionInstance(_)
-                        | Change::Slip { .. }
-                        | Change::MoveSpan { .. }
-                        | Change::SplitLayer { .. }
-                )))
-            {
-                return Err("unsupported scoped symbol edit".into());
-            }
-            Ok(change)
-        });
+                    Change::Create { .. }
+                        | Change::Move { .. }
+                        | Change::MovePoint { .. }
+                        | Change::Set { .. }
+                        | Change::Duplicate { .. }
+                        | Change::Delete { .. }
+                        | Change::Reorder { .. }
+                        | Change::SetKey { .. }
+                        | Change::SetMotionPath(_)
+                        | Change::SetGuide { .. }
+                        | Change::DetachMotionGuide { .. }
+                        | Change::ClearMotionPath { .. }
+                        | Change::AddHint { .. }
+                        | Change::MoveHint { .. }
+                        | Change::RemoveHint { .. }
+                        | Change::ClearHints { .. }
+                        | Change::RemoveKey { .. }
+                        | Change::SetSpan { .. }
+                        | Change::ClearSpan { .. }
+                        | Change::Transform { .. }
+                        | Change::Group { .. }
+                        | Change::Ungroup { .. }
+                        | Change::Clip { .. }
+                        | Change::Unclip { .. }
+                        | Change::PlaceSymbol(_)
+                        | Change::SetSymbolInstance(_)
+                ) || (composition
+                    && matches!(
+                        change,
+                        Change::ShiftDrawKeys(_)
+                            | Change::PlaceComposition(_)
+                            | Change::SetCompositionInstance(_)
+                            | Change::Slip { .. }
+                            | Change::MoveSpan { .. }
+                            | Change::SplitLayer { .. }
+                    )))
+                {
+                    return Err("unsupported scoped symbol edit".into());
+                }
+                Ok(change)
+            });
         let edited = scope.edited_changes(edits)?;
         let definition = self
             .symbols_mut()

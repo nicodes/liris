@@ -297,12 +297,97 @@ fn stroke_style_help() -> Value {
 /// Everything about one command. Every description starts from the same
 /// summary and full syntax that search and help use.
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
-    let mut description = describe_details(workspace, verb)?;
+    let mut description = describe_with_batch(workspace, verb)?;
     if let Some(verb) = command_verbs(workspace).find(|name| *name == verb) {
         description["summary"] = json!(discovery_cli::summary(workspace, verb).text);
         description["syntax"] = json!(discovery_cli::full_syntax(workspace, verb, &description));
     }
     Ok(description)
+}
+
+/// The details of a command, with the operation that does the same in a batch.
+fn describe_with_batch(workspace: Workspace, verb: &str) -> Result<Value> {
+    let mut description = describe_details(workspace, verb)?;
+    if ADDS_OBJECT.contains(&verb)
+        && let Some(options) = description["options"].as_array_mut()
+    {
+        options.extend(order_options());
+    }
+    let shows = |name| description.get(name).is_some();
+    if shows("batch_example") || shows("batch_examples") || shows("batch") {
+        return Ok(description);
+    }
+    let example = description["examples"][0].as_str().unwrap_or_default();
+    let operation = verb.replace('-', "_");
+    if let Some(batch) = batch_form(workspace, verb, example) {
+        description["batch_example"] = json!(batch);
+    } else if verb != "apply"
+        && describe_details(Workspace::Draw, "apply")?["operations"]
+            .as_array()
+            .is_some_and(|known| known.contains(&json!(operation)))
+    {
+        description["batch"] = json!(format!("In a batch, use the operation {operation:?}."));
+    } else if !description.to_string().contains("\"batch") {
+        description["batch"] =
+            json!("This command has no batch form. Run it as a separate command.");
+    }
+    Ok(description)
+}
+
+/// The operations of an example command line, if a batch accepts them.
+fn batch_form(workspace: Workspace, verb: &str, example: &str) -> Option<Vec<Value>> {
+    let mut words = shell_words(example)
+        .into_iter()
+        .skip_while(|word| word != verb)
+        .skip(2)
+        .collect::<Vec<_>>();
+    if let Some(index) = words.iter().position(|word| word == "--if-revision") {
+        words.drain(index..words.len().min(index + 2));
+    }
+    // A description never reads files or standard input.
+    let reads = |word: &String| {
+        word == "-"
+            || word.ends_with("-file")
+            || std::path::Path::new(word)
+                .extension()
+                .is_some_and(|extension| {
+                    extension.len() >= 3
+                        && extension
+                            .to_string_lossy()
+                            .chars()
+                            .all(char::is_alphanumeric)
+                        && word.parse::<f64>().is_err()
+                })
+                && !word.contains(['{', '[', ' ', ','])
+    };
+    if words.iter().any(reads) {
+        return None;
+    }
+    let changes = steps(workspace, verb, &words).ok()?;
+    EditBatch::try_from(changes.clone()).ok()?;
+    Some(changes)
+}
+
+/// Splits an example of our own, with plain, single quoted and double quoted words.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut characters = line.chars();
+    while let Some(character) = characters.next() {
+        match (quote, character) {
+            (Some(open), _) if character == open => quote = None,
+            (None, '\'' | '"') => {
+                quote = Some(character);
+                word.get_or_insert_default();
+            }
+            (None, _) if character.is_whitespace() => words.extend(word.take()),
+            (None | Some('"'), '\\') => word.get_or_insert_default().extend(characters.next()),
+            _ => word.get_or_insert_default().push(character),
+        }
+    }
+    words.extend(word);
+    words
 }
 
 fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
@@ -1772,7 +1857,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
         "add-text" => (
             vec![argument("id", "new-layer-id", true)],
             typography_cli::options(verb),
-            "ID --text TEXT (--font-file FONT_FILE|- | --font ID) --x N --y N [--size N] [--tracking N] [--leading N] [--align left|center|right] [--fill COLOR] [--axes JSON]",
+            "ID --text TEXT (--font-file FONT_FILE|- | --font ID) --x N --y N [--size N | --fit-width N --fit-height N --max-size N --vertical top|middle|bottom] [--tracking N] [--leading N] [--align left|center|right] [--fill COLOR] [--axes JSON]",
             "drawing.json heading --text 'Tide charts' --font-file captions.ttf --x 16 --y 24".into(),
         ),
         "text-on-path" => (
@@ -1784,7 +1869,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
         "set-text" => (
             vec![argument("id", "text-layer-id", true)],
             typography_cli::options(verb),
-            "ID [--text TEXT] [--font-file FONT_FILE|- | --font ID] [--size N] [--tracking N] [--leading N] [--align left|center|right] [--baseline JSON] [--axes JSON]",
+            "ID [--text TEXT] [--font-file FONT_FILE|- | --font ID] [--size N | --fit-width N --fit-height N --max-size N --vertical top|middle|bottom] [--tracking N] [--leading N] [--align left|center|right] [--baseline JSON] [--axes JSON]",
             "drawing.json heading --text 'Evening tide' --tracking 40".into(),
         ),
         "outline-text" => (
@@ -1947,9 +2032,13 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
         "delete" => (vec![layer()], vec![], "ID", "drawing.json mark".into()),
         "reorder" => (
             vec![layer()],
-            vec![option("index", "nonnegative-integer", true)],
-            "ID --index N",
-            "drawing.json mark --index 0".into(),
+            {
+                let mut options = order_options();
+                options.push(json!({"name":"--index","type":"nonnegative-integer","required":false,"description":"Counts the other objects in the same group from the back. A group counts as one object."}));
+                options
+            },
+            "ID (--above ID | --below ID | --to front|back | --index N) [--inside ID]",
+            "drawing.json mark --below label".into(),
         ),
         "group" => (
             vec![
@@ -2770,6 +2859,15 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             description["batch_example"] =
                 json!([{"op":"group","id":"logo","members":["mark","label"]}]);
         }
+        "reorder" => {
+            description["behavior"] = json!(
+                "Moves a layer or group in the paint order, and into or out of a group. It stays where it is on the page. The name of a shape with content stands for the shape and its content."
+            );
+            description["batch_example"] = json!([
+                {"op":"reorder","id":"mark","below":"label"},
+                {"op":"create","kind":"ellipse","id":"shine","x":10,"y":10,"width":20,"height":12,"fill":"#ffffff","inside":"mark"}
+            ]);
+        }
         "ungroup" => {
             description["behavior"] = json!(
                 "Unclip the group first if needed. Ungrouping composes the group transform into its direct members."
@@ -3182,7 +3280,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                             "liris {namespace} set-text drawing.json arc --baseline '{baseline}'"
                         )));
                     description["behavior"] = json!(
-                        "Rebuilds the text outlines and updates supplied text properties. Keeps the layer's origin, transforms, and styling. Use --baseline to replace the baseline on a text-on-path layer. Omitted start, end and offset keep their previous values."
+                        "Rebuilds the text outlines and updates supplied text properties. Keeps the layer's origin, transforms, and styling. Use --baseline to replace the baseline on a text-on-path layer. Omitted start, end and offset keep their previous values. A text with --fit-width or --fit-height keeps its box: new words get a new size. --size ends that. The answer gives the size, the bounds of the letters and the artboard that contains them."
                     );
                 }
                 _ => {
@@ -4817,7 +4915,7 @@ fn props(args: &[String]) -> Result<Value> {
         }
         p[key] = match k {
             "fill" | "fill-rule" | "stroke" | "d" | "points" | "name" | "blend" | "property"
-            | "ease" => {
+            | "ease" | "above" | "below" | "to" | "inside" => {
                 json!(v)
             }
             "gradient" | "stroke-style" | "easing" | "shape" => {
@@ -4939,7 +5037,46 @@ fn transform_matrix(args: &[String]) -> Result<[f64; 6]> {
     Ok(matrix)
 }
 
+/// The commands that add one object and can place it in the same call.
+const ADDS_OBJECT: [&str; 5] = ["create", "add-text", "text-on-path", "duplicate", "group"];
+
+fn order_options() -> Vec<Value> {
+    vec![
+        json!({"name":"--above","type":"layer-or-group-id","required":false,"description":"In front of this object, in the same group."}),
+        json!({"name":"--below","type":"layer-or-group-id","required":false,"description":"Behind this object, in the same group."}),
+        json!({"name":"--to","type":"enum","values":["front","back"],"required":false}),
+        json!({"name":"--inside","type":"layer-or-group-id","required":false,
+            "description":"Into this group, or into this shape. A shape cuts its content to its outline, keeps its fill below it and its stroke above it. page moves the object out of all groups."}),
+    ]
+}
+
 fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
+    if ADDS_OBJECT.contains(&op) {
+        let mut rest = Vec::new();
+        let mut place = Vec::new();
+        let mut words = a.iter();
+        while let Some(word) = words.next() {
+            if matches!(word.as_str(), "--above" | "--below" | "--to" | "--inside") {
+                place.push(word.clone());
+                place.extend(words.next().cloned());
+            } else {
+                rest.push(word.clone());
+            }
+        }
+        if !place.is_empty() {
+            let mut changes = steps(workspace, op, &rest)?;
+            let [change] = changes.as_mut_slice() else {
+                return Err(format!(
+                    "{op} adds more than one object here; use reorder after it"
+                ));
+            };
+            let place = props(&place)?;
+            for (word, target) in place.as_object().expect("named options") {
+                change[word] = target.clone();
+            }
+            return Ok(changes);
+        }
+    }
     if workspace == Workspace::Video
         && matches!(op, "add-adjustment-layer" | "set-adjustment-layer")
     {
@@ -7277,8 +7414,16 @@ fn run() -> Result<Option<Value>> {
             ProjectEdit::Batch(batch.map_err(|e| e.to_string())?)
         }
     };
+    let texts = match &edit {
+        ProjectEdit::Batch(batch) => batch.written_texts(),
+        _ => Vec::new(),
+    };
     let saved = project.update(expected, edit).map_err(|e| e.to_string())?;
     let mut result = json!({"revision":saved.revision,"action":op});
+    let texts = saved.document.text_reports(&texts);
+    if !texts.is_empty() {
+        result["text"] = json!(texts);
+    }
     if op == "set-timeline" {
         result["timeline_clock"] = json!(saved.document.timeline_clock());
     }
@@ -7355,6 +7500,37 @@ fn each_advertised_command_has_examples_and_distinct_options() {
                 let flag = option["name"].as_str().unwrap();
                 assert!(options.insert(flag), "{name} {verb} repeats {flag}");
             }
+            assert!(
+                description.to_string().contains("\"batch"),
+                "{name} {verb} must have a batch form or say that it has none"
+            );
         }
     }
+}
+
+#[test]
+fn a_description_shows_the_batch_form_of_its_own_example() {
+    for (workspace, verb, expected) in [
+        (Workspace::Canvas, "add-color", "add_color"),
+        (Workspace::Canvas, "bind-color", "bind_color"),
+        (Workspace::Canvas, "use-color-mode", "use_color_mode"),
+        (Workspace::Draw, "move", "move"),
+        (Workspace::Draw, "reorder", "reorder"),
+    ] {
+        let description = describe(workspace, verb).unwrap();
+        assert_eq!(description["batch_example"][0]["op"], expected, "{verb}");
+    }
+    let colors = describe(Workspace::Canvas, "import-colors").unwrap();
+    assert!(
+        colors["batch"]
+            .as_str()
+            .unwrap()
+            .contains("\"import_colors\"")
+    );
+    let refresh = describe(Workspace::Canvas, "refresh-asset-link").unwrap();
+    assert!(refresh["batch"].as_str().unwrap().contains("no batch form"));
+    assert_eq!(
+        shell_words(r#"a 'b "c" d' "e \"f\"" '' g"#),
+        ["a", "b \"c\" d", "e \"f\"", "", "g"]
+    );
 }

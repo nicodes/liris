@@ -1213,7 +1213,7 @@ mod tests {
             json!({"op":"ungroup","id":"g"}),
             json!({"op":"clip","id":"g","mask":"two"}),
             json!({"op":"delete","id":"two"}),
-            json!({"op":"reorder","id":"three","index":1}),
+            json!({"op":"reorder","id":"three","inside":"g"}),
             json!({"op":"duplicate","id":"two","new_id":"another"}),
             json!({"op":"group","id":"g","members":["three","four"]}),
             json!({"op":"group","id":"outer","members":["one","three"]}),

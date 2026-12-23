@@ -10727,34 +10727,37 @@ fn editable_typography_embeds_reuses_and_outlines_an_original_font() {
                 .contains(&json!("add_text"))
         );
     }
+    let added = canvas(&[
+        "add-text",
+        PROJECT,
+        "title",
+        "--text",
+        "AB\nB",
+        "--font-file",
+        "fixture.ttf",
+        "--x",
+        "10",
+        "--y",
+        "12",
+        "--size",
+        "20",
+        "--tracking",
+        "50",
+        "--leading",
+        "1.5",
+        "--align",
+        "center",
+        "--fill",
+        "#224466",
+        "--if-revision",
+        "0",
+    ]);
     assert_eq!(
-        canvas(&[
-            "add-text",
-            PROJECT,
-            "title",
-            "--text",
-            "AB\nB",
-            "--font-file",
-            "fixture.ttf",
-            "--x",
-            "10",
-            "--y",
-            "12",
-            "--size",
-            "20",
-            "--tracking",
-            "50",
-            "--leading",
-            "1.5",
-            "--align",
-            "center",
-            "--fill",
-            "#224466",
-            "--if-revision",
-            "0",
-        ]),
-        json!({"revision":1,"action":"add-text"})
+        (&added["revision"], &added["action"]),
+        (&json!(1), &json!("add-text"))
     );
+    assert_eq!(added["text"][0]["id"], "title");
+    assert_eq!(added["text"][0]["inside"], "main");
     let first = draw(&["inspect", PROJECT, "title"]);
     assert_eq!(first["kind"], "path");
     assert_eq!(first["x"], 10.0);
@@ -11060,32 +11063,34 @@ fn text_on_path_preserves_geometry_and_redraws_edited_baselines() {
         assert_eq!(fs::read(&path).unwrap(), untyped);
     }
 
+    let bent = canvas(&[
+        "text-on-path",
+        PROJECT,
+        "@selection",
+        "--text",
+        "AB",
+        "--font-file",
+        "fixture.ttf",
+        "--size",
+        "20",
+        "--start",
+        "0.1",
+        "--end",
+        "0.9",
+        "--offset",
+        "2",
+        "--align",
+        "left",
+        "--fill",
+        "#224466",
+        "--if-revision",
+        "1",
+    ]);
     assert_eq!(
-        canvas(&[
-            "text-on-path",
-            PROJECT,
-            "@selection",
-            "--text",
-            "AB",
-            "--font-file",
-            "fixture.ttf",
-            "--size",
-            "20",
-            "--start",
-            "0.1",
-            "--end",
-            "0.9",
-            "--offset",
-            "2",
-            "--align",
-            "left",
-            "--fill",
-            "#224466",
-            "--if-revision",
-            "1",
-        ]),
-        json!({"revision":2,"action":"text-on-path"})
+        (&bent["revision"], &bent["action"]),
+        (&json!(2), &json!("text-on-path"))
     );
+    assert_eq!(bent["text"][0]["id"], "arc");
     let text = draw(&["inspect", PROJECT, "arc"]);
     assert_eq!(text["kind"], "path");
     for field in [
@@ -34052,10 +34057,11 @@ fn portable_asset_link_reopens_without_files_and_refreshes_every_reviewed_copy()
         .iter()
         .zip(after["layers"].as_array().unwrap())
     {
+        // The square picture becomes twice as wide as high, in the middle of the same box.
+        assert_eq!([&old["width"], &old["height"]], [&json!(2.0); 2]);
+        assert_eq!([&new["width"], &new["height"]], [&json!(2.0), &json!(1.0)]);
         assert_eq!(old["x"], new["x"]);
-        assert_eq!(old["y"], new["y"]);
-        assert_eq!(old["width"], new["width"]);
-        assert_eq!(old["height"], new["height"]);
+        assert_eq!(json!(old["y"].as_f64().unwrap() + 0.5), new["y"]);
         assert_ne!(old["raster"]["asset"], new["raster"]["asset"]);
     }
     draw(&["undo", PROJECT, "--if-revision", "5"]);

@@ -151,6 +151,7 @@ mod jpeg_render;
 mod local_path;
 pub mod org;
 mod path;
+mod placement;
 mod png_render;
 pub mod preferences;
 mod presentation;
@@ -214,7 +215,7 @@ pub use raster::dimensions::{
 };
 pub use raster::{
     ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetLinkReview, AssetVariant, LinkedAsset,
-    PreparedLinkedAsset, VariantPreview,
+    PreparedLinkedAsset, SlotEdit, SlotFit, VariantPreview,
 };
 pub mod episode;
 pub mod recordings;
@@ -459,8 +460,8 @@ use typography::{
 pub use typography::{
     FONT_COLLECTION_DEFAULT_COLOR, FONT_COLLECTION_MAX_NAME_CHARS, FONT_DEFAULT_SAMPLE,
     FONT_IMPORT_MAX_BYTES, FONT_MAX_BYTES, FONT_MAX_COLLECTIONS, FONT_MAX_PROJECT_BYTES,
-    FONT_MAX_PROJECT_FACES, FONT_MAX_VARIATION_AXES, FONT_SAMPLE_MAX_CHARS, FontAxes, inspect_font,
-    preview_font, preview_font_with_axes, validate_font_sample,
+    FONT_MAX_PROJECT_FACES, FONT_MAX_VARIATION_AXES, FONT_SAMPLE_MAX_CHARS, FontAxes, TextReport,
+    inspect_font, preview_font, preview_font_with_axes, validate_font_sample,
 };
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1515,7 +1516,20 @@ enum Change {
     },
     Reorder {
         id: String,
-        index: usize,
+        /// Counts the objects in the same group from the back.
+        #[serde(default, deserialize_with = "present")]
+        index: Option<usize>,
+        #[serde(default, deserialize_with = "present")]
+        above: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        below: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        to: Option<placement::End>,
+        #[serde(default, deserialize_with = "present")]
+        inside: Option<String>,
+        /// The second half of an operation that adds and places an object.
+        #[serde(skip)]
+        placed: bool,
     },
     Group {
         id: String,
@@ -2279,6 +2293,23 @@ enum Change {
 }
 
 impl Change {
+    /// Reads one written operation. An operation that adds an object and places it gives two.
+    fn parse_all(value: &Value) -> impl Iterator<Item = Result<Self, serde_json::Error>> {
+        let (first, second) = match placement::split(value) {
+            Some([add, place]) => (Self::parse(&add), Some(Self::parse(&place))),
+            None => (Self::parse(value), None),
+        };
+        let second = second.map(|change| {
+            change.map(|mut change| {
+                if let Self::Reorder { placed, .. } = &mut change {
+                    *placed = true;
+                }
+                change
+            })
+        });
+        std::iter::once(first).chain(second)
+    }
+
     fn parse(value: &Value) -> Result<Self, serde_json::Error> {
         if matches!(
             value.get("op").and_then(Value::as_str),
@@ -2757,7 +2788,8 @@ impl Document {
         *self = self.edited_changes(
             changes
                 .iter()
-                .map(|change| Change::parse(change).map_err(|error| error.to_string())),
+                .flat_map(Change::parse_all)
+                .map(|change| change.map_err(|error| error.to_string())),
         )?;
         Ok(())
     }
@@ -2800,7 +2832,11 @@ impl Document {
         let mut consolidated = false;
         let mut waveform_sync = false;
         let mut printed_audio = false;
-        for (index, change) in changes.into_iter().enumerate() {
+        let mut number = 0;
+        for change in changes {
+            if !matches!(&change, Ok(Change::Reorder { placed: true, .. })) {
+                number += 1;
+            }
             let result = change.and_then(|mut change| {
                 if matches!(&change, Change::ConsolidateClips(_))
                     && std::mem::replace(&mut consolidated, true)
@@ -3017,7 +3053,7 @@ impl Document {
                 }
                 Ok(())
             });
-            result.map_err(|error| format!("change {}: {error}", index + 1))?;
+            result.map_err(|error| format!("change {number}: {error}"))?;
         }
         if candidate.settle_components(&component_guard, &mut text_work)? {
             candidate.reflow_frames(&mut frame_work)?;
@@ -3862,16 +3898,24 @@ impl Document {
                 self.copy_linked_level_state(&id, &new_id);
                 self.copy_motion_controller_link(&id, &new_id);
             }
-            Change::Reorder { id, index } => {
-                self.require_root_layer(&id, "reorder")?;
-                let current = self.unlocked_index(&id)?;
-                if index >= self.layers.len() {
-                    return Err(format!("layer index {index} is out of bounds"));
-                }
-                self.require_root_layer(&self.layers[index].id, "reorder into a group")?;
-                let layer = self.layers.remove(current);
-                self.layers.insert(index, layer);
-            }
+            Change::Reorder {
+                id,
+                index,
+                above,
+                below,
+                to,
+                inside,
+                placed: _,
+            } => self.place_node(
+                &id,
+                &placement::Placement {
+                    index,
+                    above: above.as_deref(),
+                    below: below.as_deref(),
+                    to,
+                    inside: inside.as_deref(),
+                },
+            )?,
             Change::Group { id, members } => self.group(id, members)?,
             Change::SetFrame(args) => self.set_frame(args)?,
             Change::ApplyLayoutSuggestion(args) => self.apply_layout_suggestion(args)?,
