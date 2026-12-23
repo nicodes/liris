@@ -513,3 +513,85 @@ fn sculpt_names_the_broken_part_of_a_skeleton() {
         );
     }
 }
+
+#[test]
+fn sculpt_plays_clips_on_the_timeline_and_renders_the_frames() {
+    let mut document = Document::from_glb(&leg_with(|_| {})).unwrap();
+    let play = |document: &mut Document, key: Value| {
+        document.edit(&[json!({"op":"sculpt_animation","edit":{"operations":[
+            {"action":"set_clip_key","object":"leg","key":key}]}})])
+    };
+    document
+        .edit(&[json!({"op":"set_timeline","fps":8,"frames":17})])
+        .unwrap();
+    let still = |seconds: f64| {
+        let mut document = Document::from_glb(&leg_with(|_| {})).unwrap();
+        pose(
+            &mut document,
+            json!([{"action":"set_clip","clip":"Kick","seconds":seconds}]),
+        )
+        .unwrap();
+        bounds(&document, "leg")
+    };
+    let at = |document: &Document, frame| bounds(&document.at_frame(frame).unwrap(), "leg");
+
+    play(&mut document, json!({"frame":4,"clip":"Kick"})).unwrap();
+    for (frame, seconds) in [(0, 0.0), (4, 0.0), (6, 0.25), (12, 1.0), (16, 1.0)] {
+        assert_near(at(&document, frame), still(seconds));
+    }
+    play(
+        &mut document,
+        json!({"frame":4,"clip":"Kick","from":0.5,"speed":0.5,"repeat":true}),
+    )
+    .unwrap();
+    for (frame, seconds) in [(4, 0.5), (8, 0.75), (12, 0.0), (16, 0.25)] {
+        assert_near(at(&document, frame), still(seconds));
+    }
+    // The next clip takes over, and the project itself keeps its pose.
+    play(&mut document, json!({"frame":8,"clip":"Kick"})).unwrap();
+    assert_near(at(&document, 7), still(0.6875));
+    assert_near(at(&document, 8), still(0.0));
+    assert_near(bounds(&document, "leg"), still(0.0));
+
+    for (key, expected) in [
+        (json!({"frame":0,"clip":"Jump"}), "no clip \"Jump\""),
+        (
+            json!({"frame":0,"clip":"Kick","from":2}),
+            "cannot start at 2",
+        ),
+        (
+            json!({"frame":0,"clip":"Kick","speed":0}),
+            "from 0.01 to 100",
+        ),
+    ] {
+        let error = play(&mut document.clone(), key).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+
+    let directory = std::env::temp_dir().join(format!("liris-test-frames-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let project = directory.with_extension("json");
+    let _ = std::fs::remove_file(&project);
+    let file = ProjectFile::new(&project);
+    file.create(document.clone()).unwrap();
+    let options = SculptRenderOptions {
+        width: 32,
+        height: 32,
+        ..SculptRenderOptions::default()
+    };
+    file.read()
+        .unwrap()
+        .write_sculpt_frames(&directory, 9, 12, &options)
+        .unwrap();
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 4);
+    let frame = SculptRenderOptions {
+        frame: Some(12),
+        ..options
+    };
+    assert_eq!(
+        std::fs::read(directory.join("frame_00013.png")).unwrap(),
+        document.render_mesh_png(&frame).unwrap()
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+    std::fs::remove_file(project).unwrap();
+}

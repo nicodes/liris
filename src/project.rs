@@ -707,6 +707,31 @@ impl Snapshot {
         Ok((bytes.len(), projection))
     }
 
+    /// Writes one PNG for each frame of the timeline from `from` to `to`, into a new directory.
+    pub fn write_sculpt_frames(
+        &self,
+        path: &Path,
+        from: u32,
+        to: u32,
+        options: &SculptRenderOptions,
+    ) -> Result<usize, ProjectError> {
+        let mut directory = SequenceDirectory::create(path)?;
+        let mut size = 0;
+        for frame in from..=to {
+            let settings = SculptRenderOptions {
+                frame: Some(frame),
+                ..options.clone()
+            };
+            let bytes = self.document.render_mesh_png(&settings).map_err(|error| {
+                ProjectError::InvalidDocument(format!("Frame {frame}: {error}"))
+            })?;
+            directory.write_frame(frame, &bytes)?;
+            size += bytes.len();
+        }
+        directory.completed = true;
+        Ok(size)
+    }
+
     /// Writes one baked Sculpt UV map without replacing an existing file.
     pub fn write_mesh_bake_png(
         &self,

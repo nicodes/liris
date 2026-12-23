@@ -2,6 +2,7 @@
 use std::{
     fs::File,
     io::{self, Read},
+    path::Path,
 };
 
 use liris::{ClipPlacement, Document, EditBatch, ProjectEdit, ProjectFile, Snapshot};
@@ -9,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{Result, argument, option};
 
-pub(crate) const VERBS: &[&str] = &["add-clips", "pose", "attach"];
+pub(crate) const VERBS: &[&str] = &["add-clips", "pose", "attach", "play", "render-frames"];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
     let revision = || option("if-revision", "nonnegative-integer", false);
@@ -51,6 +52,37 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             json!([
                 "liris sculpt place hero.json sword.glb",
                 "liris sculpt attach hero.json sword --bone hand.R"
+            ]),
+        ),
+        "play" => (
+            "CLIP|--stop [--object ID] [--frame N] [--from SECONDS|PERCENT%] [--speed N] [--repeat] [--if-revision N]",
+            vec![argument("clip", "clip-name", false)],
+            vec![
+                option("stop", "flag", false),
+                object(),
+                option("frame", "zero-based-timeline-frame", false),
+                option("from", "seconds-or-percent-of-the-clip", false),
+                option("speed", "number-from-0.01-to-100", false),
+                option("repeat", "flag", false),
+                revision(),
+            ],
+            "Plays a clip on the timeline from a frame, 0 without --frame. The clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with --repeat. --speed 0.5 is slow motion. A project without a timeline gets one of 30 frames per second that is as long as the clip. The answer says at which frame the clip ends. --stop removes all clips of the character from the timeline. Before the first clip, the character shows the first moment of that clip.",
+            json!([
+                "liris sculpt play hero.json Slash",
+                "liris sculpt play hero.json Idle --frame 24 --repeat"
+            ]),
+        ),
+        "render-frames" => (
+            "DIRECTORY [--first N] [--last N] [RENDER OPTION VALUE]...",
+            vec![argument("directory", "new-directory", true)],
+            vec![
+                option("first", "zero-based-timeline-frame", false),
+                option("last", "zero-based-timeline-frame", false),
+            ],
+            "Renders one PNG for each frame of the timeline into a new directory. It takes every option of render, except --frame and --lighting. The background is transparent, so the pictures can go over other pictures. The answer has the command that puts them into a Video project. Use path-sequence for path-traced pictures.",
+            json!([
+                "liris sculpt render-frames hero.json slash --view ink --width 640 --height 640",
+                "liris video place-sequence film.json hero slash --start 0"
             ]),
         ),
         _ => return None,
@@ -105,7 +137,7 @@ impl<'a> Flags<'a> {
 
 /// Seconds, or a part of the clip such as `40%`.
 fn moment(text: &str, length: f64) -> Result<f64> {
-    let wrong = || format!("--at takes seconds or a percentage such as 40%, not {text:?}");
+    let wrong = || format!("A moment takes seconds or a percentage such as 40%, not {text:?}");
     let number = |text: &str| text.trim().parse::<f64>().map_err(|_| wrong());
     let seconds = match text.strip_suffix('%') {
         Some(part) => number(part)? / 100.0 * length,
@@ -113,7 +145,7 @@ fn moment(text: &str, length: f64) -> Result<f64> {
     };
     if !(0.0..=length).contains(&seconds) {
         return Err(format!(
-            "The clip runs from 0 to {length} seconds, and --at {text} is outside it"
+            "The clip runs from 0 to {length} seconds, and {text} is outside it"
         ));
     }
     Ok(seconds)
@@ -151,6 +183,132 @@ fn state(document: &Document, object: &str) -> Result<Value> {
     Ok(json!({"object":object,"shown":shown,"clips":clips}))
 }
 
+fn frame(flags: &Flags<'_>, name: &str) -> Result<Option<u32>> {
+    flags
+        .get(name)
+        .map(|value| {
+            value
+                .parse()
+                .map_err(|_| format!("{name} takes a frame number from 0, not {value:?}"))
+        })
+        .transpose()
+}
+
+fn play(
+    file: &ProjectFile,
+    snapshot: &Snapshot,
+    clip: Option<&str>,
+    flags: &Flags<'_>,
+) -> Result<Value> {
+    let document = &snapshot.document;
+    let object = document.sculpt_rigged_object(flags.get("--object"))?;
+    let Some(clip) = clip else {
+        let saved = save(
+            file,
+            snapshot.revision,
+            json!({"op":"sculpt_animation","edit":{"operations":[
+                {"action":"clear_clip_track","object":object}]}}),
+        )?;
+        return Ok(json!({"action":"play","object":object,"clips":[],"revision":saved.revision}));
+    };
+    let start = frame(flags, "--frame")?.unwrap_or(0);
+    let speed = match flags.get("--speed") {
+        Some(text) => crate::finite_number(text, "--speed")?,
+        None => 1.0,
+    };
+    let length = document
+        .sculpt_clips(&object)?
+        .0
+        .iter()
+        .find(|saved| saved.name == clip)
+        .map(|saved| saved.seconds);
+    // The edit itself refuses an unknown clip and lists the known ones.
+    let known = length.unwrap_or(0.0);
+    let from = match (flags.get("--from"), length) {
+        (Some(text), Some(length)) => moment(text, length)?,
+        _ => 0.0,
+    };
+    let frames = |rate: f64| ((known - from) / speed.max(0.01) * rate).ceil() as u32;
+    let mut operations = Vec::new();
+    let rate = match document.timeline_clock() {
+        Some(clock) => f64::from(clock.numerator) / f64::from(clock.denominator),
+        None => {
+            let frames = start.saturating_add(frames(30.0)).saturating_add(1);
+            operations.push(json!({"op":"set_timeline","fps":30,"frames":frames.max(2)}));
+            30.0
+        }
+    };
+    operations.push(json!({"op":"sculpt_animation","edit":{"operations":[{
+        "action":"set_clip_key","object":object,"key":{"frame":start,"clip":clip,
+        "from":from,"speed":speed,"repeat":flags.has("--repeat")}}]}}));
+    let batch = EditBatch::try_from(operations).map_err(|error| error.to_string())?;
+    let saved = file
+        .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
+        .map_err(|error| error.to_string())?;
+    let clips = saved
+        .document
+        .sculpt_animation()
+        .and_then(|animation| animation.clips.get(&object));
+    Ok(json!({
+        "action":"play","object":object,"clips":clips,
+        "clip_ends_at_frame":start.saturating_add(frames(rate)),
+        "timeline_frames":saved.document.timeline_frames(),"clock":saved.document.timeline_clock(),"revision":saved.revision,
+    }))
+}
+
+fn render_frames(path: &str, args: &[String]) -> Result<Value> {
+    let [directory, rest @ ..] = args else {
+        return Err("Name a new directory for the frames".into());
+    };
+    if !rest.len().is_multiple_of(2) {
+        return Err("Each option of render-frames needs a value".into());
+    }
+    let (own, render): (Vec<_>, Vec<_>) = rest
+        .chunks_exact(2)
+        .partition(|pair| matches!(pair[0].as_str(), "--first" | "--last"));
+    let own = own.concat();
+    let flags = Flags::read("render-frames", &own, &["--first", "--last"], &[])?;
+    let pairs = || {
+        render
+            .iter()
+            .map(|pair| (pair[0].trim_start_matches("--"), pair[1].as_str()))
+    };
+    if let Some((name, _)) = pairs().find(|(name, _)| matches!(*name, "frame" | "lighting")) {
+        return Err(format!(
+            "render-frames does not take --{name}. Use --first and --last for the frames, and path-sequence for named lighting."
+        ));
+    }
+    let mut options = super::render_options(pairs())?;
+    if !pairs().any(|(name, _)| name == "background") {
+        options.background = "transparent".into();
+    }
+    let snapshot = ProjectFile::new(path)
+        .read()
+        .map_err(|error| error.to_string())?;
+    let clock = snapshot
+        .document
+        .timeline_clock()
+        .ok_or("The project has no timeline. Play a clip, or use set-timeline first.")?;
+    let count = snapshot.document.timeline_frames().unwrap_or(1);
+    let first = frame(&flags, "--first")?.unwrap_or(0);
+    let last = frame(&flags, "--last")?.unwrap_or(count - 1);
+    if first > last || last >= count {
+        return Err(format!(
+            "The timeline has the frames 0 to {}. Choose --first and --last from them.",
+            count - 1
+        ));
+    }
+    let bytes = snapshot
+        .write_sculpt_frames(Path::new(directory), first, last, &options)
+        .map_err(|error| error.to_string())?;
+    Ok(json!({
+        "directory":directory,"first":first,"last":last,"frames":last - first + 1,
+        "width":options.width,"height":options.height,"view":options.view,"bytes":bytes,
+        "fps":[clock.numerator,clock.denominator],"revision":snapshot.revision,
+        "next":format!("liris video place-sequence FILM.json LAYER {directory} --start 0"),
+    }))
+}
+
 pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let usage = || {
         let syntax = describe(verb).map(|help| help["syntax"].clone());
@@ -162,8 +320,12 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let [path, rest @ ..] = args else {
         return Err(usage());
     };
+    if verb == "render-frames" {
+        return render_frames(path, rest).map(Some);
+    }
     let (subject, rest) = match (verb, rest) {
         ("pose", _) => ("", rest),
+        ("play", [flag, ..]) if flag.starts_with("--") => ("", rest),
         (_, [subject, rest @ ..]) if !subject.starts_with("--") => (subject.as_str(), rest),
         _ => return Err(usage()),
     };
@@ -174,6 +336,12 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             rest,
             &["--object", "--clip", "--at", "--if-revision"],
             &["--rest"],
+        )?,
+        "play" => Flags::read(
+            verb,
+            rest,
+            &["--object", "--frame", "--from", "--speed", "--if-revision"],
+            &["--stop", "--repeat"],
         )?,
         _ => Flags::read(
             verb,
@@ -195,6 +363,13 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             }
             .to_string());
         }
+    }
+    if verb == "play" {
+        let clip = (!subject.is_empty()).then_some(subject);
+        if clip.is_some() == flags.has("--stop") {
+            return Err(usage());
+        }
+        return play(&file, &snapshot, clip, &flags).map(Some);
     }
     let document = &mut snapshot.document;
     match verb {
