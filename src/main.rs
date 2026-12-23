@@ -700,6 +700,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             .or_else(|| sculpt_cli::texture_stack::describe(verb))
             .or_else(|| sculpt_cli::texture_mix::describe(verb))
             .or_else(|| sculpt_cli::rigging::describe(verb))
+            .or_else(|| sculpt_cli::character::describe(verb))
             .or_else(|| sculpt_cli::modifiers::describe(verb))
             .or_else(|| sculpt_cli::geometry::describe(verb))
             .or_else(|| sculpt_cli::organic::describe(verb))
@@ -6572,6 +6573,9 @@ fn run() -> Result<Option<Value>> {
     if workspace == Workspace::Sculpt && sculpt_cli::rigging::VERBS.contains(&input[0].as_str()) {
         return sculpt_cli::rigging::run(&input[0], &input[1..]);
     }
+    if workspace == Workspace::Sculpt && sculpt_cli::character::VERBS.contains(&input[0].as_str()) {
+        return sculpt_cli::character::run(&input[0], &input[1..]);
+    }
     if workspace == Workspace::Canvas && canvas::brand::VERBS.contains(&input[0].as_str()) {
         return canvas::brand::run(&input[0], &input[1..]);
     }
@@ -7651,7 +7655,16 @@ fn run() -> Result<Option<Value>> {
             .objects
             .iter()
             .filter(|object| !known.contains(object.id))
-            .map(|object| json!({"id":object.id,"name":object.name,"parent":object.parent}));
+            .map(|object| {
+                let mut added = json!({"id":object.id,"name":object.name,"parent":object.parent});
+                if let Some(bone) = object.bone {
+                    added["bone"] = json!(bone);
+                }
+                if !object.rig_bones.is_empty() {
+                    added["bones"] = json!(object.rig_bones.len());
+                }
+                added
+            });
         result["objects"] = added.collect();
     }
     if workspace == Workspace::Sculpt && op == "edit-scene" {

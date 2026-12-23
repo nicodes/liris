@@ -1,16 +1,22 @@
 //! Opens a glTF scene as editable Sculpt objects, with a report of what it holds.
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use serde::Serialize;
 
 use super::{
+    character::{Character, characters, clips, skin_data},
     import::{MeshBuilder, ModelFile, clip},
     read::{self, Root, Skipped, SkippedFeature},
     scene::read_local_transform,
 };
+use crate::raster::Assets;
 use crate::sculpt::{
     Document, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_PIXELS,
     density::{DENSE_MAX_TRIANGLES, DENSE_MAX_VERTICES},
+    rigging::Rig,
     scene::{ImportedSceneMesh, MAX_OBJECTS, SceneBounds, SceneTransform},
     texture::texture_pixels,
 };
@@ -24,14 +30,23 @@ pub struct ModelObject {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The bone of the parent that carries the object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bone: Option<String>,
+    /// The size of the skeleton, for an object that can be posed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bones: Option<usize>,
     pub triangles: usize,
     pub materials: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ModelClip {
-    pub name: Option<String>,
+    pub name: String,
+    pub seconds: f64,
     pub channels: usize,
+    /// The objects that can show the clip with `pose`.
+    pub objects: Vec<String>,
 }
 
 /// What a model file became in Sculpt.
@@ -47,7 +62,7 @@ pub struct ModelReport {
     pub materials: usize,
     pub textures: usize,
     pub bounds: SceneBounds,
-    /// Motion in the file, which a static import does not keep.
+    /// Motion in the file.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub clips: Vec<ModelClip>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -60,16 +75,19 @@ pub struct GlbPlacement {
     pub(super) report: ModelReport,
 }
 
-/// One node with a mesh, placed relative to the nearest ancestor with a mesh.
-struct Part {
-    node: usize,
-    parent: Option<usize>,
-    local: SceneTransform,
+/// The nodes of the default scene. Parents come before their children.
+pub(super) struct Hierarchy<'a> {
+    pub(super) order: Vec<usize>,
+    pub(super) parents: Vec<Option<usize>>,
+    pub(super) seen: Vec<bool>,
+    pub(super) binary: &'a [u8],
 }
 
-/// Finds the parts of the default scene. A node without a mesh only moves its
-/// children, so its transform becomes a part of theirs.
-fn parts(root: &Root, skipped: &mut Skipped) -> Result<Vec<Part>, String> {
+fn hierarchy<'a>(
+    root: &Root,
+    binary: &'a [u8],
+    skipped: &mut Skipped,
+) -> Result<Hierarchy<'a>, String> {
     let scene = root
         .scenes
         .get(root.scene)
@@ -81,35 +99,74 @@ fn parts(root: &Root, skipped: &mut Skipped) -> Result<Vec<Part>, String> {
             "Only the default scene is opened.",
         );
     }
-    let mut parts: Vec<Part> = Vec::new();
-    let mut seen = vec![false; root.nodes.len()];
-    let mut stack: Vec<_> = scene
-        .nodes
-        .iter()
-        .rev()
-        .map(|&node| (node, None, SceneTransform::default()))
-        .collect();
-    while let Some((index, parent, above)) = stack.pop() {
+    let mut tree = Hierarchy {
+        order: Vec::new(),
+        parents: vec![None; root.nodes.len()],
+        seen: vec![false; root.nodes.len()],
+        binary,
+    };
+    let mut stack: Vec<_> = scene.nodes.iter().rev().map(|&node| (node, None)).collect();
+    while let Some((index, parent)) = stack.pop() {
         let label = root.node_label(index);
         let node = root
             .nodes
             .get(index)
             .ok_or_else(|| format!("{label} does not exist"))?;
-        if std::mem::replace(&mut seen[index], true) {
+        if std::mem::replace(&mut tree.seen[index], true) {
             return Err(format!("{label} has two parents, or is its own ancestor"));
         }
-        let local =
-            above.compose(read_local_transform(node).map_err(|error| format!("{label}: {error}"))?);
-        let (parent, above) = if node.mesh.is_some() {
-            if let Some(skin) = node.skin {
-                let skin = root.skins.get(skin);
-                return Err(format!(
-                    "{label} is a part of a character with a skeleton (skin {:?} with {} joints). Sculpt opens models without a skeleton. In the modelling program, apply the armature to the meshes and export again.",
-                    skin.and_then(|skin| skin.name.as_deref())
-                        .unwrap_or_default(),
-                    skin.map_or(0, |skin| skin.joints.len())
-                ));
-            }
+        tree.order.push(index);
+        tree.parents[index] = parent;
+        stack.extend(
+            node.children
+                .iter()
+                .rev()
+                .map(|&child| (child, Some(index))),
+        );
+    }
+    Ok(tree)
+}
+
+/// What a part hangs from.
+#[derive(Clone, Copy, PartialEq)]
+enum Holder {
+    Scene,
+    Part(usize),
+    /// A node that is a bone of a character.
+    Bone(usize),
+}
+
+/// One node with a mesh, placed relative to what it hangs from.
+struct Part {
+    node: usize,
+    holder: Holder,
+    local: SceneTransform,
+}
+
+/// Finds the parts without a skeleton. A node without a mesh only moves its
+/// children, so its transform becomes a part of theirs.
+fn parts(
+    root: &Root,
+    tree: &Hierarchy<'_>,
+    carriers: &BTreeMap<usize, (String, String)>,
+) -> Result<Vec<Part>, String> {
+    let mut parts: Vec<Part> = Vec::new();
+    let mut places = vec![(Holder::Scene, SceneTransform::default()); root.nodes.len()];
+    for &index in &tree.order {
+        let node = &root.nodes[index];
+        let (mut holder, above) = tree.parents[index]
+            .map_or((Holder::Scene, SceneTransform::default()), |parent| {
+                places[parent]
+            });
+        let mut local = above.compose(
+            read_local_transform(node)
+                .map_err(|error| format!("{}: {error}", root.node_label(index)))?,
+        );
+        if carriers.contains_key(&index) {
+            holder = Holder::Bone(index);
+            local = SceneTransform::default();
+        }
+        if node.mesh.is_some() && node.skin.is_none() {
             if parts.len() == MAX_OBJECTS {
                 return Err(format!(
                     "The model has more than {MAX_OBJECTS} separate meshes. Join meshes in the modelling program and export again."
@@ -117,28 +174,13 @@ fn parts(root: &Root, skipped: &mut Skipped) -> Result<Vec<Part>, String> {
             }
             parts.push(Part {
                 node: index,
-                parent,
+                holder,
                 local,
             });
-            (Some(index), SceneTransform::default())
-        } else {
-            (parent, local)
-        };
-        stack.extend(
-            node.children
-                .iter()
-                .rev()
-                .map(|&child| (child, parent, above)),
-        );
-    }
-    if parts.is_empty() {
-        return Err(match root.animations.len() {
-            0 => "The GLB has no mesh to show".into(),
-            count => format!(
-                "The GLB has no mesh to show. It holds {count} animation clip{} for another model.",
-                if count == 1 { "" } else { "s" }
-            ),
-        });
+            holder = Holder::Part(index);
+            local = SceneTransform::default();
+        }
+        places[index] = (holder, local);
     }
     Ok(parts)
 }
@@ -191,57 +233,171 @@ pub(super) struct Opened {
     pub(super) report: ModelReport,
 }
 
-pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opened, String> {
-    let mut file = ModelFile::new(root, binary, skipped);
-    let mut document = Document::new(1920, 1080)?;
-    let mut assets = std::mem::take(&mut document.assets);
-    let mut used = BTreeSet::new();
-    let mut ids = vec![None; root.nodes.len()];
-    let mut empty = vec![None; root.nodes.len()];
-    let mut objects = Vec::new();
-    let (mut vertices, mut triangles) = (0, 0);
-    for part in parts(root, &mut file.skipped)? {
-        let node = &root.nodes[part.node];
-        // Children of a part that shows nothing hang from its own parent.
-        let (parent, local) = match part.parent.and_then(|parent| empty[parent]) {
-            Some((parent, above)) => (parent, SceneTransform::compose(above, part.local)),
-            None => (part.parent, part.local),
-        };
-        let mut builder = MeshBuilder::new();
-        builder.add(
-            &mut file,
-            node.mesh.expect("part with a mesh"),
-            node.weights.as_deref(),
-        )?;
-        if builder.is_empty() {
-            empty[part.node] = Some((parent, local));
-            continue;
-        }
+/// Collects the objects of a file, with all their pictures and sizes.
+struct Objects {
+    document: Document,
+    assets: Assets,
+    used: BTreeSet<String>,
+    list: Vec<ImportedSceneMesh>,
+    vertices: usize,
+    triangles: usize,
+}
+
+impl Objects {
+    fn add(
+        &mut self,
+        builder: MeshBuilder,
+        name: Option<&str>,
+        at: &str,
+    ) -> Result<&mut ImportedSceneMesh, String> {
         builder
-            .place(&mut document)
-            .map_err(|error| format!("{}: {error}", root.node_label(part.node)))?;
-        let sculpt = document.sculpt.take().expect("placed mesh");
-        vertices += sculpt.summary.vertices;
-        triangles += sculpt.summary.triangles;
-        if vertices > DENSE_MAX_VERTICES || triangles > DENSE_MAX_TRIANGLES {
+            .place(&mut self.document)
+            .map_err(|error| format!("{at}: {error}"))?;
+        let sculpt = self.document.sculpt.take().expect("placed mesh");
+        self.vertices += sculpt.summary.vertices;
+        self.triangles += sculpt.summary.triangles;
+        if self.vertices > DENSE_MAX_VERTICES || self.triangles > DENSE_MAX_TRIANGLES {
             return Err(format!(
                 "The model has more than {DENSE_MAX_VERTICES} vertices or {DENSE_MAX_TRIANGLES} triangles. Reduce it in the modelling program and export again."
             ));
         }
         // Placing textures keeps only the pictures of the current mesh.
-        assets.merge(&std::mem::take(&mut document.assets));
-        let mesh_name = node.mesh.and_then(|mesh| root.meshes[mesh].name.as_deref());
-        let name = object_name(node.name.as_deref().or(mesh_name), objects.len() + 1);
-        let id = object_id(&name, &mut used);
-        ids[part.node] = Some(id.clone());
-        objects.push(ImportedSceneMesh {
-            id,
+        self.assets
+            .merge(&std::mem::take(&mut self.document.assets));
+        let name = object_name(name, self.list.len() + 1);
+        self.list.push(ImportedSceneMesh {
+            id: object_id(&name, &mut self.used),
             name,
-            parent: parent.and_then(|parent: usize| ids[parent].clone()),
-            local,
+            parent: None,
+            bone: None,
+            local: SceneTransform::default(),
             sculpt,
         });
+        Ok(self.list.last_mut().expect("just pushed"))
     }
+}
+
+/// Adds a character as one object. Returns its id.
+fn add_character(
+    file: &mut ModelFile<'_>,
+    objects: &mut Objects,
+    mut character: Character,
+) -> Result<Option<String>, String> {
+    let root = file.root;
+    let mut builder = MeshBuilder::new();
+    for &index in &character.meshes {
+        let node = &root.nodes[index];
+        let (mesh, skin) = node.mesh.zip(node.skin).expect("node with a skinned mesh");
+        let slots = &character.skins[&skin];
+        builder.add(file, mesh, node.weights.as_deref(), Some(slots))?;
+    }
+    if builder.is_empty() {
+        return Ok(None);
+    }
+    let weights = builder.take_weights();
+    let first = character.meshes[0];
+    let name = match character.meshes.as_slice() {
+        [only] => {
+            let node = &root.nodes[*only];
+            let mesh = node.mesh.and_then(|mesh| root.meshes[mesh].name.as_deref());
+            node.name.as_deref().or(mesh)
+        }
+        _ => character.name.as_deref(),
+    };
+    let added = objects.add(
+        builder,
+        Some(name.unwrap_or("Character")),
+        &root.node_label(first),
+    )?;
+    let id = added.id.clone();
+    let (skin, data) = skin_data(&mut character, weights)?;
+    added.sculpt.rig = Some(Arc::new(Rig::imported(
+        character.bones,
+        added.sculpt.asset.clone(),
+        skin.clone(),
+        character.bind_differs,
+    )));
+    objects.document.mesh_assets.1.insert(skin, data);
+    Ok(Some(id))
+}
+
+pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opened, String> {
+    let mut file = ModelFile::new(root, binary, skipped);
+    let mut document = Document::new(1920, 1080)?;
+    let assets = std::mem::take(&mut document.assets);
+    let mut objects = Objects {
+        document,
+        assets,
+        used: BTreeSet::new(),
+        list: Vec::new(),
+        vertices: 0,
+        triangles: 0,
+    };
+    let tree = hierarchy(root, binary, &mut file.skipped)?;
+    let mut rigged = Vec::new();
+    let mut carriers = BTreeMap::new();
+    for character in characters(root, &tree)? {
+        let bones = character.carriers.clone();
+        if let Some(id) = add_character(&mut file, &mut objects, character)? {
+            carriers.extend(
+                bones
+                    .into_iter()
+                    .map(|(node, bone)| (node, (id.clone(), bone))),
+            );
+            rigged.push(id);
+        }
+    }
+    let parts = parts(root, &tree, &carriers)?;
+    if parts.is_empty() && rigged.is_empty() {
+        return Err(match root.animations.len() {
+            0 => "The GLB has no mesh to show".into(),
+            count => format!(
+                "The GLB has no mesh to show. It holds {count} animation clip{} for another model. Open that model, then run liris sculpt add-clips PROJECT with this file.",
+                if count == 1 { "" } else { "s" }
+            ),
+        });
+    }
+    let mut ids = vec![None; root.nodes.len()];
+    let mut empty = vec![None; root.nodes.len()];
+    for part in parts {
+        let node = &root.nodes[part.node];
+        // Children of a part that shows nothing hang from its own holder.
+        let (holder, local) = match part.holder {
+            Holder::Part(parent) => empty[parent].map_or(
+                (part.holder, part.local),
+                |(holder, above): (Holder, SceneTransform)| (holder, above.compose(part.local)),
+            ),
+            _ => (part.holder, part.local),
+        };
+        let mut builder = MeshBuilder::new();
+        let mesh = node.mesh.expect("part with a mesh");
+        builder.add(&mut file, mesh, node.weights.as_deref(), None)?;
+        if builder.is_empty() {
+            empty[part.node] = Some((holder, local));
+            continue;
+        }
+        let name = node.name.as_deref().or(root.meshes[mesh].name.as_deref());
+        let added = objects.add(builder, name, &root.node_label(part.node))?;
+        added.local = local;
+        match holder {
+            Holder::Scene => {}
+            Holder::Part(parent) => added.parent.clone_from(&ids[parent]),
+            Holder::Bone(bone) => {
+                let (parent, bone) = carriers[&bone].clone();
+                added.parent = Some(parent);
+                added.bone = Some(bone);
+            }
+        }
+        ids[part.node] = Some(added.id.clone());
+    }
+    let Objects {
+        mut document,
+        assets,
+        list: objects,
+        vertices,
+        triangles,
+        ..
+    } = objects;
     if objects.is_empty() {
         return Err("The GLB has no triangles to show".into());
     }
@@ -273,6 +429,8 @@ pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opene
             id: object.id.clone(),
             name: object.name.clone(),
             parent: object.parent.clone(),
+            bone: object.bone.clone(),
+            bones: object.sculpt.rig.as_ref().map(|rig| rig.bones().len()),
             triangles: object.sculpt.summary.triangles,
             materials: object.sculpt.summary.materials.len(),
         })
@@ -280,6 +438,34 @@ pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opene
     let object_count = objects.len();
     document.assets = assets;
     document.install_imported_sculpt_scene(objects)?;
+    let motions = clips(root, binary, &mut file.skipped)?;
+    let mut listed_clips: Vec<_> = motions
+        .iter()
+        .map(|motion| ModelClip {
+            name: motion.name.clone(),
+            seconds: motion.clip.seconds,
+            channels: motion.channels,
+            objects: Vec::new(),
+        })
+        .collect();
+    for id in &rigged {
+        let added = document.attach_clips(id, &motions)?;
+        document.validate_sculpt_rig(id)?;
+        for clip in &mut listed_clips {
+            if added.clips.iter().any(|added| added.name == clip.name) {
+                clip.objects.push(id.clone());
+            }
+        }
+    }
+    for clip in &listed_clips {
+        if clip.objects.is_empty() {
+            file.skipped.add(
+                "motion of objects",
+                format!("{:?}", clip.name),
+                "The objects stay at their rest position. Use import-animated-scene-glb to open one such clip as keys.",
+            );
+        }
+    }
     document.refresh_texture_assets()?;
     let report = ModelReport {
         generator: root.generator.clone(),
@@ -289,15 +475,8 @@ pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opene
         triangles,
         materials,
         textures: texture_count,
-        bounds: document.sculpt_scene_bounds()?,
-        clips: root
-            .animations
-            .iter()
-            .map(|clip| ModelClip {
-                name: clip.name.clone(),
-                channels: clip.channels.len(),
-            })
-            .collect(),
+        bounds: document.with_sculpt_evaluation(Document::sculpt_scene_bounds)?,
+        clips: listed_clips,
         skipped: file.skipped.finish(),
     };
     Ok(Opened {

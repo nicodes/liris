@@ -1,4 +1,5 @@
 //! Object-local joint hierarchies and non-destructive Sculpt skinning.
+pub(super) mod data;
 mod pose;
 mod skin;
 
@@ -11,9 +12,14 @@ use serde::{Deserialize, Serialize};
 
 use super::components::VertexId;
 use super::modifiers::ModifierEffect;
-use super::{Document, Mesh, Point, animation::SculptPose, scene::SceneBounds};
+use super::{
+    Document, Mesh, MeshPool, Point,
+    animation::SculptPose,
+    scene::{SceneBounds, SceneTransform},
+};
 
-const MAX_BONES: usize = 96;
+pub(super) const MAX_BONES: usize = 256;
+pub(super) const MAX_CLIPS: usize = 256;
 const MAX_IK: usize = 16;
 const MAX_OPERATIONS: usize = 128;
 const MAX_WEIGHT_ROWS: usize = 2_048;
@@ -53,8 +59,34 @@ pub struct RigIk {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RigAutomaticWeights {
-    Root { bone: String },
+    Root {
+        bone: String,
+    },
     Nearest,
+    /// The weights that came with the model.
+    Mesh {
+        skin: String,
+        /// The mesh is stored in another shape than the rest pose.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        bind_differs: bool,
+    },
+}
+
+/// A motion from a model file.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RigClip {
+    pub name: String,
+    pub seconds: f64,
+    pub asset: String,
+}
+
+/// The moment of a clip that the character shows.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RigClipTime {
+    pub clip: String,
+    pub seconds: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -92,6 +124,10 @@ pub(super) struct Rig {
     ik: Vec<RigIk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     binding: Option<RigBinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    clips: Vec<RigClip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clip: Option<RigClipTime>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -116,6 +152,15 @@ pub enum RigOperation {
         pose: Option<SculptPose>,
     },
     ClearPose,
+    /// Shows one moment of a clip. The bone poses are added to it.
+    SetClip {
+        clip: String,
+        seconds: f64,
+    },
+    ClearClip,
+    RemoveClip {
+        clip: String,
+    },
     SetLimit {
         bone: String,
         limit: Option<RigRotationLimit>,
@@ -183,6 +228,10 @@ pub struct RigInspection<'a> {
     pub ik: Vec<RigIkInspection<'a>>,
     pub vertex_count: usize,
     pub vertices: Vec<RigVertexInspection>,
+    #[serde(skip_serializing_if = "<[RigClip]>::is_empty")]
+    pub clips: &'a [RigClip],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip: Option<&'a RigClipTime>,
     pub rest_bounds: SceneBounds,
     pub posed_bounds: SceneBounds,
 }
@@ -191,9 +240,121 @@ fn valid_id(id: &str) -> bool {
     id.len() <= 64 && crate::valid_layer_id(id)
 }
 
+/// Names for an error message, which stays short for a large rig.
+pub(super) fn quoted_list<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    const LISTED: usize = 48;
+    let names: Vec<_> = names.collect();
+    let mut list = names
+        .iter()
+        .take(LISTED)
+        .map(|name| format!("{name:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > LISTED {
+        list += &format!(" and {} more", names.len() - LISTED);
+    }
+    list
+}
+
 impl Rig {
+    /// The rig of a model file, bound to the mesh that came with it.
+    pub(super) fn imported(
+        bones: Vec<RigBone>,
+        asset: String,
+        skin: String,
+        bind_differs: bool,
+    ) -> Self {
+        Self {
+            bones,
+            binding: Some(RigBinding {
+                asset,
+                automatic: RigAutomaticWeights::Mesh { skin, bind_differs },
+                weights: BTreeMap::new(),
+            }),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn bound(&self) -> bool {
         self.binding.is_some()
+    }
+
+    /// The digests of the skin and the clips in the pool.
+    pub(super) fn assets(&self) -> impl Iterator<Item = &str> {
+        let skin = self
+            .binding
+            .as_ref()
+            .and_then(|binding| match &binding.automatic {
+                RigAutomaticWeights::Mesh { skin, .. } => Some(skin.as_str()),
+                _ => None,
+            });
+        skin.into_iter()
+            .chain(self.clips.iter().map(|clip| clip.asset.as_str()))
+    }
+
+    pub(super) fn bones(&self) -> &[RigBone] {
+        &self.bones
+    }
+
+    pub(super) fn clips(&self) -> &[RigClip] {
+        &self.clips
+    }
+
+    /// Adds a clip, or replaces the clip with the same name.
+    pub(super) fn add_clip(&mut self, clip: RigClip) {
+        if let Some(shown) = self.clip.as_mut().filter(|shown| shown.clip == clip.name) {
+            shown.seconds = shown.seconds.min(clip.seconds);
+        }
+        if let Some(saved) = self.clips.iter_mut().find(|saved| saved.name == clip.name) {
+            *saved = clip;
+        } else {
+            self.clips.push(clip);
+        }
+    }
+
+    fn saved_clip(&self, name: &str) -> Result<&RigClip, String> {
+        self.clips
+            .iter()
+            .find(|clip| clip.name == name)
+            .ok_or_else(|| {
+                if self.clips.is_empty() {
+                    return format!(
+                        "The rig has no clip {name:?}, because it has no clips. Add clips with add-clips."
+                    );
+                }
+                format!(
+                    "The rig has no clip {name:?}. It has {}",
+                    quoted_list(self.clips.iter().map(|clip| clip.name.as_str()))
+                )
+            })
+    }
+
+    /// The id of a bone from its id, or from its name in the model file.
+    pub(super) fn bone_id(&self, bone: &str) -> Result<&str, String> {
+        self.bones
+            .iter()
+            .find(|saved| saved.id == bone)
+            .or_else(|| self.bones.iter().find(|saved| saved.name == bone))
+            .map(|saved| saved.id.as_str())
+            .ok_or_else(|| {
+                format!(
+                    "The rig has no bone {bone:?}. It has {}",
+                    quoted_list(self.bones.iter().map(|bone| bone.name.as_str()))
+                )
+            })
+    }
+
+    /// Each posed bone in the space of its object.
+    pub(super) fn posed_bones(
+        &self,
+        assets: &MeshPool,
+    ) -> Result<BTreeMap<String, SceneTransform>, String> {
+        let skeleton = pose::Skeleton::new(self, assets)?;
+        Ok(skeleton
+            .names()
+            .map(str::to_owned)
+            .zip(skeleton.posed.iter().copied())
+            .collect())
     }
 
     pub(super) fn track_bones(&self) -> Vec<RigBoneTrackInfo<'_>> {
@@ -247,6 +408,18 @@ impl Rig {
                 }
             }
             RigOperation::ClearPose => self.poses.clear(),
+            RigOperation::SetClip { clip, seconds } => {
+                self.saved_clip(&clip)?;
+                self.clip = Some(RigClipTime { clip, seconds });
+            }
+            RigOperation::ClearClip => self.clip = None,
+            RigOperation::RemoveClip { clip } => {
+                self.saved_clip(&clip)?;
+                self.clips.retain(|saved| saved.name != clip);
+                if self.clip.as_ref().is_some_and(|shown| shown.clip == clip) {
+                    self.clip = None;
+                }
+            }
             RigOperation::SetLimit { bone, limit } => {
                 self.require_bone(&bone)?;
                 if let Some(limit) = limit {
@@ -306,23 +479,71 @@ impl Rig {
         Ok(())
     }
 
-    pub(super) fn validate(&self, asset: &str, mesh: &Mesh) -> Result<(), String> {
-        let pose = pose::Skeleton::new(self)?;
+    fn validate_clips(&self, assets: &MeshPool) -> Result<(), String> {
+        if self.clips.len() > MAX_CLIPS {
+            return Err(format!("A rig holds up to {MAX_CLIPS} clips"));
+        }
+        let mut names = BTreeSet::new();
+        for clip in &self.clips {
+            if clip.name.trim().is_empty()
+                || clip.name.len() > 128
+                || clip.name.chars().any(char::is_control)
+                || !names.insert(&clip.name)
+            {
+                return Err(format!("Invalid or duplicate clip name {:?}", clip.name));
+            }
+            let data = assets.rig_data(&clip.asset)?;
+            if data
+                .as_clip()
+                .is_none_or(|data| data.seconds != clip.seconds)
+            {
+                return Err(format!("Clip {:?} does not match its motion", clip.name));
+            }
+        }
+        if let Some(shown) = &self.clip {
+            let clip = self.saved_clip(&shown.clip)?;
+            if !(0.0..=clip.seconds).contains(&shown.seconds) {
+                return Err(format!(
+                    "Clip {:?} runs from 0 to {} seconds, and {} is outside it",
+                    clip.name, clip.seconds, shown.seconds
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate(
+        &self,
+        asset: &str,
+        mesh: &Mesh,
+        assets: &MeshPool,
+    ) -> Result<(), String> {
+        self.validate_clips(assets)?;
+        let pose = pose::Skeleton::new(self, assets)?;
         if let Some(binding) = &self.binding {
             if binding.asset != asset {
                 return Err("The rig is bound to a different base mesh".into());
             }
-            skin::validate(binding, &pose, mesh)?;
+            skin::validate(binding, &pose, mesh, assets)?;
         }
         Ok(())
     }
 
     fn deforms(&self) -> bool {
-        self.binding.is_some()
-            && (self
-                .poses
-                .values()
-                .any(|pose| *pose != SculptPose::default())
+        self.binding.as_ref().is_some_and(|binding| {
+            matches!(
+                binding.automatic,
+                RigAutomaticWeights::Mesh {
+                    bind_differs: true,
+                    ..
+                }
+            )
+        }) || self.binding.is_some()
+            && (self.clip.is_some()
+                || self
+                    .poses
+                    .values()
+                    .any(|pose| *pose != SculptPose::default())
                 || self.ik.iter().any(|constraint| constraint.enabled)
                 || self.limits.values().any(|limit| {
                     limit.minimum_degrees.iter().any(|value| *value > 0.0)
@@ -355,8 +576,7 @@ impl Document {
         pose: SculptPose,
     ) -> Result<(), String> {
         self.sculpt_rig_has_bone(object, bone)?;
-        pose::rigid_matrix(pose)?;
-        Ok(())
+        pose::rigid_matrix(pose).map(drop)
     }
 
     /// Applies a sampled animation channel to a temporary document pose.
@@ -405,14 +625,16 @@ impl Document {
                 ik: Vec::new(),
                 vertex_count: skin::weld(mesh).vertices.len(),
                 vertices: Vec::new(),
+                clips: &[],
+                clip: None,
                 rest_bounds,
                 posed_bounds: rest_bounds,
             });
         };
-        let pose = pose::Skeleton::new(rig)?;
+        let pose = pose::Skeleton::new(rig, &self.mesh_assets)?;
         let weld = skin::weld(mesh);
         let (posed_bounds, views) = if let Some(binding) = &rig.binding {
-            skin::inspect(binding, &pose, &weld, vertices)?
+            skin::inspect(binding, &pose, &weld, vertices, &self.mesh_assets)?
         } else {
             if !vertices.is_empty() {
                 return Err("Bind the mesh to inspect its vertex weights".into());
@@ -432,6 +654,8 @@ impl Document {
             ik: pose.ik(),
             vertex_count: weld.vertices.len(),
             vertices: views,
+            clips: &rig.clips,
+            clip: rig.clip.as_ref(),
             rest_bounds,
             posed_bounds,
         })
@@ -447,7 +671,7 @@ impl Document {
         }
         if matches!(edit.operations.as_slice(), [RigOperation::Detach]) {
             self.sculpt_modifier_state_mut(&edit.object)?.rig = None;
-            return Ok(());
+            return self.validate_sculpt_attachments();
         }
         if state.has_texture_decals() {
             return Err("Remove or flatten editable decals before rigging the base mesh".into());
@@ -466,34 +690,98 @@ impl Document {
         if rig.bound() && self.has_sculpt_strokes(&edit.object) {
             return Err("Bake or clear the brush strokes before binding the skin".into());
         }
-        rig.validate(&edit.expected_asset, mesh)?;
+        rig.validate(&edit.expected_asset, mesh, &self.mesh_assets)?;
         if rig.deforms() {
-            let skeleton = pose::Skeleton::new(&rig)?;
+            let skeleton = pose::Skeleton::new(&rig, &self.mesh_assets)?;
             let binding = rig.binding.as_ref().expect("deforming rig is bound");
-            skin::deform(binding, &skeleton, mesh)?;
+            skin::deform(binding, &skeleton, mesh, &self.mesh_assets)?;
         }
         self.sculpt_modifier_state_mut(&edit.object)?.rig = Some(Arc::new(rig));
+        self.validate_sculpt_attachments()
+    }
+
+    /// The object to pose: the named one, or the only one that has a rig.
+    pub fn sculpt_rigged_object(&self, object: Option<&str>) -> Result<String, String> {
+        let scene = self.inspect_sculpt_scene()?;
+        let rigged: Vec<_> = scene
+            .objects
+            .iter()
+            .filter(|object| !object.rig_bones.is_empty())
+            .map(|object| object.id)
+            .collect();
+        match (object, rigged.as_slice()) {
+            (Some(id), _) if rigged.contains(&id) => Ok(id.into()),
+            (None, [id]) => Ok((*id).into()),
+            (_, []) => Err("The scene has no object with a skeleton. Open or place a GLB of a character first.".into()),
+            (Some(id), _) => {
+                self.sculpt_object_state(id)?;
+                Err(format!(
+                    "Sculpt object {id:?} has no skeleton. These have one: {}",
+                    quoted_list(rigged.iter().copied())
+                ))
+            }
+            (None, _) => Err(format!(
+                "Name the object, because several have a skeleton: {}",
+                quoted_list(rigged.iter().copied())
+            )),
+        }
+    }
+
+    pub(super) fn set_sculpt_rig(&mut self, object: &str, rig: Rig) -> Result<(), String> {
+        self.sculpt_modifier_state_mut(object)?.rig = Some(Arc::new(rig));
         Ok(())
     }
 
+    /// Checks a rig after a change, with the pose that it shows.
+    pub(super) fn validate_sculpt_rig(&self, object: &str) -> Result<(), String> {
+        let state = self.sculpt_object_state(object)?;
+        let mesh = &self.mesh_assets.get(&state.asset)?.mesh;
+        self.sculpt_rig(object)?
+            .validate(&state.asset, mesh, &self.mesh_assets)?;
+        self.validate_sculpt_attachments()
+    }
+
+    pub(super) fn sculpt_rig(&self, object: &str) -> Result<&Rig, String> {
+        self.sculpt_object_state(object)?
+            .rig
+            .as_deref()
+            .ok_or_else(|| format!("Sculpt object {object:?} has no skeleton"))
+    }
+
+    /// The clips of a character and the moment that it shows.
+    pub fn sculpt_clips(&self, object: &str) -> Result<(&[RigClip], Option<&RigClipTime>), String> {
+        let rig = self.sculpt_rig(object)?;
+        Ok((&rig.clips, rig.clip.as_ref()))
+    }
+
+    /// The digest that a rig edit of this object expects.
+    pub fn sculpt_base_asset(&self, object: &str) -> Result<&str, String> {
+        Ok(&self.sculpt_object_state(object)?.asset)
+    }
+
     pub(super) fn posed_sculpt_scene(&self) -> Result<Option<Self>, String> {
-        if !self
-            .sculpt_states()
-            .any(|state| state.rig.as_ref().is_some_and(|rig| rig.deforms()))
-        {
+        // A modifier changes the mesh, so a bound skin has to be applied before it.
+        let applies = |state: &super::Sculpt| {
+            state.rig.as_ref().is_some_and(|rig| {
+                rig.deforms()
+                    || rig.bound() && state.modifiers.iter().any(|modifier| modifier.enabled)
+            })
+        };
+        if !self.sculpt_states().any(applies) {
             return Ok(None);
         }
         let scene = self.inspect_sculpt_scene()?;
         let mut posed = self.clone();
+        posed.fix_sculpt_attachments()?;
         for object in scene.objects {
             let state = self.sculpt_object_state(object.id)?;
-            let Some(rig) = state.rig.as_ref().filter(|rig| rig.deforms()) else {
+            let Some(rig) = state.rig.as_ref().filter(|_| applies(state)) else {
                 continue;
             };
-            let pose = pose::Skeleton::new(rig)?;
+            let pose = pose::Skeleton::new(rig, &self.mesh_assets)?;
             let binding = rig.binding.as_ref().expect("deforming rig is bound");
             let base = &self.mesh_assets.get(&state.asset)?.mesh;
-            let mesh = skin::deform(binding, &pose, base)?;
+            let mesh = skin::deform(binding, &pose, base, &self.mesh_assets)?;
             posed.sculpt_modifier_state_mut(object.id)?.rig = None;
             let digest = posed.replace_sculpt_object_mesh(object.id, &state.asset, mesh)?;
             for modifier in &mut posed.sculpt_modifier_state_mut(object.id)?.modifiers {

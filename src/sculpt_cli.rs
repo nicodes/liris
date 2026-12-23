@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::Result;
 
 pub(crate) mod animation;
+pub(crate) mod character;
 pub(crate) mod components;
 pub(crate) mod decal;
 pub(crate) mod density;
@@ -52,6 +53,9 @@ pub(super) const VERBS: &[&str] = &[
     "apply-component-edit",
     "preflight-dense-mesh",
     "import-dense-mesh",
+    "add-clips",
+    "pose",
+    "attach",
     "read-rig",
     "preview-rig",
     "edit-rig",
@@ -309,8 +313,9 @@ pub(super) fn mesh_import_help() -> Value {
     json!({
         "formats":["obj","glb"],
         "detection":"CLI detects binary glTF by its glTF magic bytes. Other input is parsed as OBJ.",
-        "glb_scope":"Binary glTF 2.0 with embedded data, up to 128 meshes. Each mesh becomes one object with an id made from its name, and the parents stay. A node without a mesh only moves its children. PNG and JPEG textures, texture repeats, cutouts, factors, single-sided materials, sparse and quantized data are kept. A metallic-roughness texture becomes editable roughness and metallic channels. The answer has a report: objects, sizes, clips, and in skipped each optional part that Liris does not show. An error names the part of the file and what to do.",
-        "glb_refused":"External files, mesh compression, other extensions that the file marks as required, and meshes with a skeleton.",
+        "glb_scope":"Binary glTF 2.0 with embedded data, up to 128 meshes. Each mesh becomes one object with an id made from its name, and the parents stay. All meshes on one skeleton become one object. A node without a mesh only moves its children. PNG and JPEG textures, texture repeats, cutouts, factors, single-sided materials, sparse and quantized data are kept. A metallic-roughness texture becomes editable roughness and metallic channels. The answer has a report: objects, sizes, clips, and in skipped each optional part that Liris does not show. An error names the part of the file and what to do.",
+        "glb_refused":"External files, mesh compression, other extensions that the file marks as required, and bones with a skew or a negative scale.",
+        "glb_characters":"Meshes on one skeleton become one object with bones, skin weights and the clips of the file. Show a moment of a clip with pose, and add clips from other files with add-clips. A mesh below a bone, such as a sword in a hand, becomes its own object that follows the bone.",
         "glb_place_behavior":"place adds the objects of the model to the scene. An id that is already in use gets a number. The answer lists the added objects.",
         "maximum_obj_bytes":OBJ_IMPORT_MAX_BYTES,"maximum_glb_bytes":liris::GLB_MAX_BYTES,
         "texture_pixel_budget":liris::SCULPT_TEXTURE_MAX_PIXELS,
@@ -380,7 +385,7 @@ pub(super) fn animated_glb_import_help() -> Value {
         "route":"POST /import-animated-scene-glb[?fps=RATE]",
         "creates_project":true,
         "timing":"Use the checked embedded Liris frame clock and rebase the exported half-open range to zero. Other GLBs need --fps RATE. The last source time must fall on the selected frame clock and becomes a visible final frame. Source duration and the saved timeline duration are both reported.",
-        "scope":"Samples one LINEAR or STEP local TRS clip to editable keys at integer frames. Keeps mesh-node hierarchy and static local transforms in Y-up meters. Clip targets need positive axis scales. Evaluation between sampled frames can differ from the source. Refuses transform-only parents, multiple clips, rigs, morphs, cubic channels, external resources and unsupported materials.",
+        "scope":"Samples one LINEAR or STEP local TRS clip to editable keys at integer frames. Keeps mesh-node hierarchy and static local transforms in Y-up meters. Clip targets need positive axis scales. Evaluation between sampled frames can differ from the source. Refuses transform-only parents, multiple clips, skeletons (use import and pose for them), morphs, cubic channels, external resources and unsupported materials.",
         "limits":{"maximum_bytes":liris::GLB_MAX_BYTES,"nodes":128,"frames":4096,"keys":4096}
     })
 }

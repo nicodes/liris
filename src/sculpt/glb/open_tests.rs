@@ -19,7 +19,7 @@ fn rewrite(source: &[u8], mut change: impl FnMut(&mut Value, &mut Vec<u8>)) -> V
     encode(&root, &bin)
 }
 
-fn encode(root: &Value, bin: &[u8]) -> Vec<u8> {
+pub(super) fn encode(root: &Value, bin: &[u8]) -> Vec<u8> {
     let mut json = serde_json::to_vec(root).unwrap();
     json.resize(json.len().next_multiple_of(4), b' ');
     let size = (28 + json.len() + bin.len()) as u32;
@@ -291,7 +291,7 @@ fn names_the_part_of_a_file_that_cannot_be_opened() {
             }),
         ),
         (
-            r#"nodes[0] "Coat" is a part of a character with a skeleton"#,
+            "it has no JOINTS_0. Bind the mesh to the armature",
             error(&|root, _| {
                 root["nodes"] = json!([{"mesh":0,"skin":0,"name":"Coat"}]);
                 root["skins"] = json!([{"name":"Rig","joints":[0]}]);
@@ -430,7 +430,10 @@ fn opens_optional_content_and_reports_what_it_leaves_out() {
     assert_eq!(report["object_count"], 2);
     assert_eq!(report["triangles"], 4);
     assert_eq!(report["bounds"]["max"], json!([9.0, 1.0, 0.0]));
-    assert_eq!(report["clips"], json!([{"name":"Turn","channels":0}]));
+    assert_eq!(
+        report["clips"],
+        json!([{"name":"Turn","seconds":0.0,"channels":0,"objects":[]}])
+    );
     let features: Vec<_> = report["skipped"]
         .as_array()
         .unwrap()
@@ -444,6 +447,7 @@ fn opens_optional_content_and_reports_what_it_leaves_out() {
             "VENDOR_note",
             "cameras",
             "emission",
+            "motion of objects",
             "points and lines",
             "vertex attribute _WEAR",
             "vertex colors"

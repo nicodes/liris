@@ -2081,6 +2081,8 @@ pub enum ProjectEdit {
     SculptModifiers(Box<crate::sculpt_modifiers::ModifierEdit>),
     SculptOrganic(Box<crate::sculpt_organic::OrganicEdit>),
     PlaceGlb(Box<GlbPlacement>),
+    /// Gives the clips of a file to a character.
+    AddClips(String, Box<crate::ClipPlacement>),
     SetTexture(TexturePlacement),
     SetMeshMap(crate::MeshMapPlacement),
     ImportSheet(SheetImport),
@@ -5025,6 +5027,11 @@ impl ProjectFile {
             }
             ProjectEdit::PlaceGlb(placement) => {
                 project.edit_document(revision, |edited| edited.apply_glb(*placement))?;
+            }
+            ProjectEdit::AddClips(object, clips) => {
+                project.edit_document(revision, |edited| {
+                    edited.add_sculpt_clips(Some(&object), &clips).map(drop)
+                })?;
             }
             ProjectEdit::SetTexture(placement) => {
                 project.edit_document(revision, |edited| edited.apply_texture(placement))?;

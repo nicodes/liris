@@ -9,6 +9,9 @@ mod animated;
 mod motion_import;
 pub use motion_import::AnimatedGlbImportSummary;
 mod accessor;
+mod character;
+#[cfg(test)]
+mod character_tests;
 mod image;
 mod import;
 mod model;
@@ -18,6 +21,7 @@ mod read;
 mod scene;
 use super::atlas::{self, Atlas};
 pub use animated::{AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary};
+pub use character::{AddedClip, AddedClips, ClipPlacement};
 pub(super) use import::linear_to_srgb;
 pub(super) use model::object_id;
 pub use model::{GlbPlacement, ModelClip, ModelObject, ModelReport};

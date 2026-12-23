@@ -149,6 +149,9 @@ struct Object {
     collection: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<String>,
+    /// The bone of the parent that carries the object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bone: Option<String>,
     local: SceneTransform,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parked: Option<Sculpt>,
@@ -202,6 +205,9 @@ pub enum SceneOperation {
     Reparent {
         id: String,
         parent: Option<String>,
+        /// A bone of the parent, by id or by name. The object follows its pose.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bone: Option<String>,
         #[serde(default)]
         keep_world: bool,
     },
@@ -223,6 +229,8 @@ pub struct ObjectInspection<'a> {
     pub name: &'a str,
     pub collection: Option<&'a str>,
     pub parent: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bone: Option<&'a str>,
     pub local: SceneTransform,
     pub world: SceneTransform,
     pub asset: &'a str,
@@ -277,6 +285,7 @@ impl Scene {
                 name: "Mesh".into(),
                 collection: None,
                 parent: None,
+                bone: None,
                 local: SceneTransform::default(),
                 parked: None,
             }],
@@ -302,11 +311,50 @@ impl Scene {
             .filter_map(|object| object.parked.as_mut())
     }
 
-    fn worlds(&self) -> Result<BTreeMap<&str, SceneTransform>, String> {
+    /// The posed bone under each object that hangs from one, in the space of
+    /// its parent. The key is the id of the object.
+    fn bone_frames(
+        &self,
+        active: Option<&Sculpt>,
+        assets: &super::MeshPool,
+    ) -> Result<BTreeMap<String, SceneTransform>, String> {
+        let mut frames = BTreeMap::new();
+        let mut posed = BTreeMap::new();
+        for object in &self.objects {
+            let Some(bone) = &object.bone else { continue };
+            let failed = |error: &str| format!("Sculpt object {:?}: {error}", object.id);
+            let parent = object
+                .parent
+                .as_deref()
+                .ok_or_else(|| failed("a bone needs a parent object"))?;
+            if !posed.contains_key(parent) {
+                let state = self.objects[self.index(parent)?].parked.as_ref().or(active);
+                let state = state.ok_or("document has no Sculpt mesh")?;
+                let rig = state.rig.as_ref().ok_or_else(|| {
+                    failed(&format!(
+                        "its parent {parent:?} has no skeleton, but the object hangs from the bone {bone:?}"
+                    ))
+                })?;
+                let center = assets.get(&state.asset)?.summary.bounds.center();
+                posed.insert(parent, (placement(state, center), rig.posed_bones(assets)?));
+            }
+            let (placed, bones) = &posed[parent];
+            let frame = bones
+                .get(bone)
+                .ok_or_else(|| failed(&format!("its parent {parent:?} has no bone {bone:?}")))?;
+            frames.insert(object.id.clone(), placed.compose(*frame));
+        }
+        Ok(frames)
+    }
+
+    fn worlds(
+        &self,
+        frames: &BTreeMap<String, SceneTransform>,
+    ) -> Result<BTreeMap<&str, SceneTransform>, String> {
         let mut worlds = BTreeMap::new();
         let mut visiting = BTreeSet::new();
         for object in &self.objects {
-            self.world_for(&object.id, &mut worlds, &mut visiting)?;
+            self.world_for(&object.id, frames, &mut worlds, &mut visiting)?;
         }
         Ok(worlds)
     }
@@ -314,6 +362,7 @@ impl Scene {
     fn world_for<'a>(
         &'a self,
         id: &'a str,
+        frames: &BTreeMap<String, SceneTransform>,
         worlds: &mut BTreeMap<&'a str, SceneTransform>,
         visiting: &mut BTreeSet<&'a str>,
     ) -> Result<SceneTransform, String> {
@@ -326,9 +375,13 @@ impl Scene {
         let object = &self.objects[self.index(id)?];
         object.local.inverse()?;
         let world = match object.parent.as_deref() {
-            Some(parent) => self
-                .world_for(parent, worlds, visiting)?
-                .compose(object.local),
+            Some(parent) => {
+                let mut above = self.world_for(parent, frames, worlds, visiting)?;
+                if let Some(frame) = frames.get(id) {
+                    above = above.compose(*frame);
+                }
+                above.compose(object.local)
+            }
             None => object.local,
         };
         world.inverse()?;
@@ -359,7 +412,7 @@ impl Scene {
                 check_label(collection)?;
             }
         }
-        self.worlds()?;
+        self.worlds(&BTreeMap::new())?;
         Ok(())
     }
 
@@ -451,21 +504,41 @@ impl Scene {
             SceneOperation::Reparent {
                 id,
                 parent,
+                bone,
                 keep_world,
             } => {
                 let index = self.index(&id)?;
-                if let Some(parent) = &parent {
-                    self.index(parent)?;
-                }
-                if keep_world {
-                    let worlds = self.worlds()?;
-                    let world = worlds[id.as_str()];
-                    self.objects[index].local = match parent.as_deref() {
-                        Some(parent) => worlds[parent].inverse()?.compose(world),
-                        None => world,
-                    };
-                }
+                let holder = parent.as_deref().map(|id| self.index(id)).transpose()?;
+                let bone = match (bone, holder) {
+                    (None, _) => None,
+                    (Some(_), None) => {
+                        return Err("Name the parent object that has the bone".into());
+                    }
+                    (Some(bone), Some(holder)) => {
+                        let state = self.objects[holder].parked.as_ref().or(active.as_ref());
+                        let rig = state.and_then(|state| state.rig.as_ref()).ok_or_else(|| {
+                            format!(
+                                "Sculpt object {:?} has no skeleton",
+                                self.objects[holder].id
+                            )
+                        })?;
+                        Some(rig.bone_id(&bone)?.to_owned())
+                    }
+                };
+                let world = if keep_world {
+                    let frames = self.bone_frames(active.as_ref(), mesh_assets)?;
+                    Some(self.worlds(&frames)?[id.as_str()])
+                } else {
+                    None
+                };
                 self.objects[index].parent = parent;
+                self.objects[index].bone = bone;
+                if let Some(world) = world {
+                    self.objects[index].local = SceneTransform::default();
+                    let frames = self.bone_frames(active.as_ref(), mesh_assets)?;
+                    let above = self.worlds(&frames)?[id.as_str()];
+                    self.objects[index].local = above.inverse()?.compose(world);
+                }
             }
             SceneOperation::Remove { id } => self.remove(&id, active)?,
         }
@@ -495,10 +568,33 @@ impl Scene {
             name,
             collection: None,
             parent: None,
+            bone: None,
             local,
             parked,
         });
     }
+}
+
+/// The matrix from the mesh of an object to the object, without its scene transform.
+fn placement(sculpt: &Sculpt, center: Point) -> SceneTransform {
+    if sculpt.transform == super::MeshTransform::default() {
+        return SceneTransform::default();
+    }
+    let evaluation = sculpt.transform.evaluation(center);
+    let translation = evaluation.position([0.0; 3]);
+    let basis: [Point; 3] = std::array::from_fn(|axis| {
+        let mut vector = [0.0; 3];
+        vector[axis] = sculpt.transform.scale;
+        evaluation.normal(vector)
+    });
+    SceneTransform(std::array::from_fn(|row| {
+        [
+            basis[0][row],
+            basis[1][row],
+            basis[2][row],
+            translation[row],
+        ]
+    }))
 }
 
 fn check_label(label: &str) -> Result<(), String> {
@@ -584,6 +680,7 @@ impl<'a> ObjectGeometry<'a> {
             name,
             collection: object.and_then(|o| o.collection.as_deref()),
             parent: object.and_then(|o| o.parent.as_deref()),
+            bone: object.and_then(|o| o.bone.as_deref()),
             local: object.map_or_else(SceneTransform::default, |o| o.local),
             world: self.world,
             asset,
@@ -609,6 +706,7 @@ pub(super) struct ImportedSceneMesh {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) parent: Option<String>,
+    pub(super) bone: Option<String>,
     pub(super) local: SceneTransform,
     pub(super) sculpt: Sculpt,
 }
@@ -627,7 +725,9 @@ impl Document {
                 object.sculpt,
                 &mut self.sculpt,
             );
-            scene.objects.last_mut().expect("just pushed").parent = object.parent;
+            let added = scene.objects.last_mut().expect("just pushed");
+            added.parent = object.parent;
+            added.bone = object.bone;
         }
         self.sculpt_scene = Some(Arc::new(scene));
         self.validate_sculpt_scene()
@@ -736,7 +836,7 @@ impl Document {
             });
         };
         if let Some(scene) = &self.sculpt_scene {
-            let worlds = scene.worlds()?;
+            let worlds = scene.worlds(&self.sculpt_bone_frames()?)?;
             let mut objects = Vec::with_capacity(scene.objects.len());
             for object in &scene.objects {
                 let sculpt = object.parked.as_ref().unwrap_or(active);
@@ -771,7 +871,7 @@ impl Document {
         let Some(scene) = &self.sculpt_scene else {
             return Ok(vec![(active, self.evaluated_mesh()?)]);
         };
-        let worlds = scene.worlds()?;
+        let worlds = scene.worlds(&self.sculpt_bone_frames()?)?;
         scene
             .objects
             .iter()
@@ -861,26 +961,39 @@ impl Document {
     pub(super) fn sculpt_object_space(&self, id: &str) -> Result<SceneTransform, String> {
         let sculpt = self.sculpt_object_state(id)?;
         let center = self.mesh_assets.get(&sculpt.asset)?.summary.bounds.center();
-        let evaluation = sculpt.transform.evaluation(center);
-        let translation = evaluation.position([0.0; 3]);
-        let basis: [Point; 3] = std::array::from_fn(|axis| {
-            let mut vector = [0.0; 3];
-            vector[axis] = sculpt.transform.scale;
-            evaluation.normal(vector)
-        });
-        let local = SceneTransform(std::array::from_fn(|row| {
-            [
-                basis[0][row],
-                basis[1][row],
-                basis[2][row],
-                translation[row],
-            ]
-        }));
         let world = match &self.sculpt_scene {
-            Some(scene) => scene.worlds()?[id],
+            Some(scene) => scene.worlds(&self.sculpt_bone_frames()?)?[id],
             None => SceneTransform::default(),
         };
-        Ok(world.compose(local))
+        Ok(world.compose(placement(sculpt, center)))
+    }
+
+    fn sculpt_bone_frames(&self) -> Result<BTreeMap<String, SceneTransform>, String> {
+        match &self.sculpt_scene {
+            Some(scene) => scene.bone_frames(self.sculpt.as_ref(), &self.mesh_assets),
+            None => Ok(BTreeMap::new()),
+        }
+    }
+
+    /// Checks that each object on a bone still has it.
+    pub(super) fn validate_sculpt_attachments(&self) -> Result<(), String> {
+        self.sculpt_bone_frames().map(drop)
+    }
+
+    /// Turns the current bone positions into plain transforms of the objects on them.
+    pub(super) fn fix_sculpt_attachments(&mut self) -> Result<(), String> {
+        let frames = self.sculpt_bone_frames()?;
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let scene = Arc::make_mut(self.sculpt_scene.as_mut().expect("scene with attachments"));
+        for (id, frame) in frames {
+            let index = scene.index(&id)?;
+            let object = &mut scene.objects[index];
+            object.local = frame.compose(object.local);
+            object.bone = None;
+        }
+        Ok(())
     }
 
     pub fn sculpt_object_mesh(&self, id: &str) -> Result<ObjectMesh<'_>, String> {
@@ -1041,6 +1154,7 @@ impl Document {
             name,
             collection: None,
             parent: None,
+            bone: None,
             local: SceneTransform::default(),
             parked: None,
         });
@@ -1056,7 +1170,7 @@ impl Document {
     ) -> Result<super::physics::Target<'_>, String> {
         let state = self.sculpt_object_state(id)?;
         let (world, ancestors) = if let Some(scene) = &self.sculpt_scene {
-            let worlds = scene.worlds()?;
+            let worlds = scene.worlds(&self.sculpt_bone_frames()?)?;
             let object = &scene.objects[scene.index(id)?];
             let mut parent = object.parent.as_deref();
             let mut ancestors = vec![object.id.as_str()];
@@ -1101,11 +1215,15 @@ impl Document {
         }
         let (local, parent_inverse) = if let Some(scene) = &self.sculpt_scene {
             let object = &scene.objects[scene.index(id)?];
-            let world = scene.worlds()?;
+            let frames = self.sculpt_bone_frames()?;
+            let world = scene.worlds(&frames)?;
             let inverse = object
                 .parent
                 .as_deref()
-                .map(|parent| world[parent].inverse())
+                .map(|parent| match frames.get(id) {
+                    Some(frame) => world[parent].compose(*frame).inverse(),
+                    None => world[parent].inverse(),
+                })
                 .transpose()?
                 .unwrap_or_default();
             (object.local, inverse)

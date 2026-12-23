@@ -270,6 +270,9 @@ impl Document {
         fps: Option<f64>,
     ) -> Result<(Self, AnimatedGlbImportSummary), String> {
         let (root, bin, skipped) = read::read(bytes)?;
+        if root.nodes.iter().any(|node| node.skin.is_some()) {
+            return Err("The model has a skeleton. Open it with liris sculpt import, then show a moment of a clip with liris sculpt pose.".into());
+        }
         let [animation] = root.animations.as_slice() else {
             return Err("Animated GLB import requires exactly one transform animation clip".into());
         };

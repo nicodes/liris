@@ -12,6 +12,7 @@ use super::{
     density::{DENSE_MAX_TRIANGLES, DENSE_MAX_VERTICES},
     normalize,
     obj::material_name_valid,
+    rigging::data::RigData,
     sub, vertex_key,
 };
 
@@ -78,10 +79,14 @@ pub(crate) struct MeshRecord {
     mesh: String,
 }
 
+/// Meshes, and the skins and motion clips of their rigs, stored by digest.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct MeshPool(pub(super) BTreeMap<String, MeshAsset>);
+pub(crate) struct MeshPool(
+    pub(super) BTreeMap<String, MeshAsset>,
+    pub(super) BTreeMap<String, RigData>,
+);
 
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -100,11 +105,11 @@ impl Serialize for MeshPool {
             asset: &'a str,
             mesh: EncodedMesh<'a>,
         }
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for (asset, data) in &self.0 {
+        let mut seq = serializer.serialize_seq(Some(self.0.len() + self.1.len()))?;
+        for (asset, bytes) in self.records() {
             seq.serialize_element(&Record {
                 asset,
-                mesh: EncodedMesh(&data.bytes),
+                mesh: EncodedMesh(bytes),
             })?;
         }
         seq.end()
@@ -112,14 +117,21 @@ impl Serialize for MeshPool {
 }
 
 impl MeshPool {
+    fn records(&self) -> impl Iterator<Item = (&String, &[u8])> {
+        let meshes = self.0.iter().map(|(id, data)| (id, &data.bytes[..]));
+        meshes.chain(self.1.iter().map(|(id, data)| (id, data.bytes())))
+    }
+
     pub(crate) fn from_records(records: Vec<MeshRecord>) -> Result<Self, String> {
         let mut assets = BTreeMap::new();
+        let mut rigs = BTreeMap::new();
         for MeshRecord { asset, mesh } in records {
             if asset.len() != 64
                 || !asset
                     .bytes()
                     .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
                 || assets.contains_key(&asset)
+                || rigs.contains_key(&asset)
             {
                 return Err(format!("invalid or duplicate mesh asset {asset:?}"));
             }
@@ -132,9 +144,20 @@ impl MeshPool {
             if digest(&bytes) != asset {
                 return Err(format!("mesh asset {asset:?} does not match its digest"));
             }
-            assets.insert(asset, MeshAsset::load(bytes)?);
+            if bytes.starts_with(MAGIC) {
+                assets.insert(asset, MeshAsset::load(bytes)?);
+            } else {
+                let data = RigData::load(bytes)?.ok_or(INVALID)?;
+                rigs.insert(asset, data);
+            }
         }
-        Ok(Self(assets))
+        Ok(Self(assets, rigs))
+    }
+
+    pub(super) fn rig_data(&self, id: &str) -> Result<&RigData, String> {
+        self.1
+            .get(id)
+            .ok_or_else(|| format!("missing rig asset {id:?}"))
     }
 
     pub(super) fn get(&self, id: &str) -> Result<&MeshAsset, String> {
@@ -148,7 +171,11 @@ impl MeshPool {
         sculpt: impl IntoIterator<Item = &'a Sculpt>,
     ) -> Result<Self, String> {
         let mut references = BTreeMap::new();
+        let mut rigs = BTreeMap::new();
         for sculpt in sculpt {
+            for id in sculpt.rig.iter().flat_map(|rig| rig.assets()) {
+                rigs.insert(id.to_owned(), self.rig_data(id)?.clone());
+            }
             references.insert(sculpt.asset.clone(), self.get(&sculpt.asset)?.clone());
             if let Some(source) = &sculpt.bake_source {
                 references.insert(source.asset().into(), self.get(source.asset())?.clone());
@@ -157,7 +184,7 @@ impl MeshPool {
                 references.insert(recipe.asset().into(), self.get(recipe.asset())?.clone());
             }
         }
-        Ok(Self(references))
+        Ok(Self(references, rigs))
     }
 
     pub(crate) fn validate_loaded_state(&self, sculpt: &mut Sculpt) -> Result<(), String> {
@@ -174,7 +201,7 @@ impl MeshPool {
             if rig.bound() && sculpt.organic_enabled() {
                 return Err("A bound skin cannot carry unbaked brush strokes".into());
             }
-            rig.validate(&sculpt.asset, &asset.mesh)?;
+            rig.validate(&sculpt.asset, &asset.mesh, self)?;
         }
         let mut summary = (*asset.summary).clone();
         if sculpt.transform != MeshTransform::default() {
@@ -223,24 +250,26 @@ impl MeshPool {
         for (id, data) in &other.0 {
             self.0.entry(id.clone()).or_insert_with(|| data.clone());
         }
+        for (id, data) in &other.1 {
+            self.1.entry(id.clone()).or_insert_with(|| data.clone());
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_empty() && self.1.is_empty()
     }
 
     pub(crate) fn field_bytes(&self) -> usize {
         if self.is_empty() {
             return 0;
         }
-        b",\"mesh_assets\":[]".len() + self.0.len() - 1
+        b",\"mesh_assets\":[]".len() + self.0.len() + self.1.len() - 1
             + self
-                .0
-                .iter()
-                .map(|(id, data)| {
+                .records()
+                .map(|(id, bytes)| {
                     b"{\"asset\":\"\",\"mesh\":\"\"}".len()
                         + id.len()
-                        + base64::encoded_len(data.bytes.len(), true).expect("bounded mesh")
+                        + base64::encoded_len(bytes.len(), true).expect("bounded mesh")
                 })
                 .sum::<usize>()
     }
@@ -277,22 +306,26 @@ fn encode(mesh: &Mesh) -> Vec<u8> {
 }
 
 const INVALID: &str = "invalid embedded mesh geometry";
-struct Reader<'a>(&'a [u8]);
+pub(super) struct Reader<'a>(pub(super) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, count: usize) -> Result<&'a [u8], String> {
+    pub(super) fn take(&mut self, count: usize) -> Result<&'a [u8], String> {
         let (value, remaining) = self.0.split_at_checked(count).ok_or(INVALID)?;
         self.0 = remaining;
         Ok(value)
     }
 
-    fn u32(&mut self) -> Result<u32, String> {
+    pub(super) fn f32(&mut self) -> Result<f32, String> {
+        self.u32().map(f32::from_bits)
+    }
+
+    pub(super) fn u32(&mut self) -> Result<u32, String> {
         Ok(u32::from_le_bytes(
             self.take(4)?.try_into().expect("four bytes"),
         ))
     }
 
-    fn vector<const N: usize>(&mut self) -> Result<[f64; N], String> {
+    pub(super) fn vector<const N: usize>(&mut self) -> Result<[f64; N], String> {
         let mut result = [0.0; N];
         for value in &mut result {
             *value = f64::from_le_bytes(self.take(8)?.try_into().expect("eight bytes"));

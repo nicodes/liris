@@ -6642,6 +6642,28 @@ liris sculpt read-rig reed.json --object stem --if-revision 2
 liris sculpt render reed.json bent.png --width 240 --height 320
 ```
 
+### Pose a character from a GLB
+
+Open a character that a modelling program exported, and choose a moment of one of its animation clips. All meshes on one skeleton become one object. Its bones, skin weights and clips come with it.
+
+```text
+liris sculpt import hero.json hero.glb
+liris sculpt add-clips hero.json sword-moves.glb
+liris sculpt pose hero.json
+liris sculpt pose hero.json --clip Slash --at 40%
+liris sculpt place hero.json sword.glb
+liris sculpt attach hero.json sword --bone hand.R
+liris sculpt render hero.json slash.png --width 1200 --height 1200
+```
+
+`add-clips` takes clips from a separate file, which needs no mesh. Tracks and bones match by name. The answer lists the clips, the names without a bone, and the clips that move no bone. A clip with a known name replaces the old one.
+
+`pose` without options lists the clips and their lengths in seconds. `--at` takes seconds or a part of the clip, such as `40%`. `pose hero.json --at 0.3` moves inside the clip that is shown, and `--rest` returns to the rest pose. Bone poses from `edit-rig` are added to the clip. Renders and exports show the character in its pose.
+
+`attach` hangs an object on a bone. The object follows every pose, and its transform counts from the bone. A mesh below a bone in the file, such as a sword in a hand, is attached already. Take an object off with the `reparent` action of `edit-scene` and a null parent.
+
+A skeleton can have up to 255 bones, and a character up to 256 clips. Four bones can move one vertex. Bones with a skew or a negative scale are refused. Each command makes one revision with Undo. Several characters in one scene need `--object ID`.
+
 ### Capture a sculpt brush stroke for review
 
 Choose **Sculpt brushes…** in the project menu, select a brush and set its radius. Use a pointer gesture or **Try brush at center**. Inspect the preview before saving. Local refinement adds triangles near the stroke. Draw, grab, smooth and mask strokes remain individually editable until you bake the stack.
@@ -6885,7 +6907,7 @@ liris sculpt undo gallery.json
 
 The CLI recognizes binary glTF from the file header, including on standard input. Use a self-contained GLB 2.0 file up to 32 MiB. Each mesh in the file becomes one object, up to 128. Its id comes from its name in the file: `Front Door` becomes `front-door`. Parents stay. A node without a mesh only moves its children. **Place mesh** adds the objects to the scene, and an id that is already in use gets a number.
 
-Read the `report` in the answer of `import`. It lists the objects, their sizes, the materials and the clips in the file. `skipped` names each part of the file that Liris does not show, where it is, and what the effect is. Optional glTF extensions, cameras, lights, emission, vertex colors and custom attributes are skipped. The import refuses only what it cannot show correctly: external files, mesh compression, other extensions that the file marks as required, and meshes with a skeleton. The error names the part of the file and what to do.
+Read the `report` in the answer of `import`. It lists the objects, their sizes, the materials and the clips in the file. `skipped` names each part of the file that Liris does not show, where it is, and what the effect is. Optional glTF extensions, cameras, lights, emission, vertex colors and custom attributes are skipped. The import refuses only what it cannot show correctly: external files, mesh compression, other extensions that the file marks as required, and bones with a skew or a negative scale. [Pose a character from a GLB](#pose-a-character-from-a-glb) shows what to do with a skeleton. The error names the part of the file and what to do.
 
 Embedded PNG and JPEG base-color textures become editable textures on tile 1001, up to 4096 pixels per side. A metallic-roughness texture restores both scalar channels on the base layer, resized to the color texture if necessary. Materials without a texture keep their color, roughness and metallic values. Texture repeats, single-sided materials and alpha cutouts also stay. A blended material becomes a cutout, because Sculpt has no partial transparency. Normal and occlusion textures are omitted. All textures together hold up to 33,554,432 pixels. Materials that share a picture without layers count it once. A packed material texture costs four times its pixel count.
 
