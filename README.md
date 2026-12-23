@@ -44,7 +44,7 @@ liris draw inspect lake.json
 liris draw export lake.json lake.svg --if-revision 5
 ```
 
-A command that writes a file refuses to replace an existing one. Add `--overwrite true` to change, render and look again with the same name. The new file is complete before it replaces the old one. Liris never replaces a project or a file that the same command reads, and a sequence of frames needs a new directory. While a command changes a project, a `.liris-lock` file is beside it. The command removes that file at the end.
+A command that writes a file refuses to replace an existing one. Add `--overwrite true` to change, render and look again with the same name. The new file is complete before it replaces the old one. Liris never replaces a project, a file that the same command reads, or a recording, a sound or a picture that the project links to. A sequence of frames needs a new directory. While a command changes a project, a `.liris-lock` file is beside it. The command removes that file at the end.
 
 To work alongside another editor, use the `revision` returned by `inspect` or the last successful edit. Append `--if-revision N` to a project read, export or edit to require that snapshot. Without the option, a command works on the revision that the project has now. The example creates five revisions before exporting. If the saved revision has changed, the CLI reports a conflict before writing output. Inspect the latest state before retrying. A long export uses the snapshot it read at the start.
 

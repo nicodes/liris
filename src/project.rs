@@ -77,7 +77,7 @@ pub struct Snapshot {
 }
 
 /// Writes a complete export to a new path, or replaces the file there if
-/// `allow_replacing_exports` was called.
+/// `set_export_command` allowed it.
 pub fn write_export(path: &Path, bytes: &[u8]) -> Result<(), ProjectError> {
     store(path, bytes, false)
 }

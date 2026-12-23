@@ -147,7 +147,7 @@ use openraster::OpenRasterInfo;
 pub use otio::OTIO_MAX_BYTES;
 mod action_recipe;
 pub mod photo_action;
-pub use export_file::allow_replacing_exports;
+pub use export_file::set_export_command;
 pub use project::write_export;
 pub use raster::{
     MASK_REFINE_MAX_PIXELS, MASK_REFINE_MAX_RADIUS, MASK_REFINE_MAX_ROUND_RADIUS, MaskRefinement,

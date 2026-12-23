@@ -1,7 +1,8 @@
 //! One rule for each file that Liris exports: an existing file stays as it is,
 //! unless the caller of the program allowed its replacement.
 //!
-//! A project is never an export target. Its history cannot be made again.
+//! Some files are never replaced, because nobody can make them again: a project, a file that the
+//! same command reads, and a recording or a picture that a project of the command links to.
 
 use std::{
     fs::{self, File},
@@ -11,13 +12,186 @@ use std::{
 };
 
 use serde::{Deserialize, de::IgnoredAny};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
-/// The existing files that the command names, one entry for each mention.
-static NAMED: OnceLock<Vec<PathBuf>> = OnceLock::new();
+/// Linked pictures are smaller than this.
+const MAX_PICTURE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Allows exports of this process to replace existing files. `words` are the words of its command.
-pub fn allow_replacing_exports(words: &[String]) {
-    let _ = NAMED.set(named_files(words));
+static COMMAND: OnceLock<Command> = OnceLock::new();
+
+struct Command {
+    /// The existing files and folders that the command names, one entry for each mention.
+    named: Vec<PathBuf>,
+    replaces_exports: bool,
+    links: OnceLock<Vec<ProjectLinks>>,
+}
+
+/// The files outside a project that it needs.
+struct ProjectLinks {
+    project: PathBuf,
+    links: Vec<Link>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Link {
+    /// The path starts at a media folder.
+    Recording {
+        path: String,
+        sha256: String,
+        bytes: u64,
+    },
+    /// The project does not know the folder of the picture.
+    Picture { name: String, sha256: String },
+}
+
+/// Tells the exports of this process the words of its command, and if they can replace files.
+pub fn set_export_command(words: &[String], replaces_exports: bool) {
+    let _ = COMMAND.set(Command::new(named_files(words), replaces_exports));
+}
+
+impl Command {
+    fn new(named: Vec<PathBuf>, replaces_exports: bool) -> Self {
+        Self {
+            named,
+            replaces_exports,
+            links: OnceLock::new(),
+        }
+    }
+
+    /// Whether the command names this file as its output and also as something to read.
+    fn reads(&self, path: &Path) -> bool {
+        fs::canonicalize(path)
+            .is_ok_and(|path| self.named.iter().filter(|named| **named == path).count() > 1)
+    }
+
+    /// The project of this command that links to the file.
+    fn linked_by(&self, path: &Path) -> io::Result<Option<&Path>> {
+        let path = fs::canonicalize(path)?;
+        let projects = self.links.get_or_init(|| {
+            let projects = self.named.iter().filter_map(|project| {
+                let project = project.clone();
+                let links = project_links(&project)?;
+                Some(ProjectLinks { project, links })
+            });
+            projects.collect()
+        });
+        let mut digest = None;
+        for ProjectLinks { project, links } in projects {
+            let media_root = std::env::var_os("LIRIS_MEDIA_ROOT").map(PathBuf::from);
+            let folders: Vec<_> = self
+                .named
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(media_root.as_deref())
+                .chain(project.parent())
+                .collect();
+            for link in links {
+                if link.names(&path, &folders)
+                    || link.can_equal(fs::metadata(&path)?.len())
+                        && link.sha256() == file_digest(&path, &mut digest)?
+                {
+                    return Ok(Some(project));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn protects(&self, path: &Path) -> io::Result<bool> {
+        Ok(self.reads(path) || self.linked_by(path)?.is_some())
+    }
+}
+
+impl Link {
+    fn names(&self, file: &Path, folders: &[&Path]) -> bool {
+        match self {
+            Self::Recording { path, .. } => folders
+                .iter()
+                .any(|folder| fs::canonicalize(folder.join(path)).is_ok_and(|path| path == file)),
+            Self::Picture { name, .. } => {
+                file.file_name().is_some_and(|file| file == name.as_str())
+            }
+        }
+    }
+
+    fn can_equal(&self, length: u64) -> bool {
+        match self {
+            Self::Recording { bytes, .. } => *bytes == length,
+            Self::Picture { .. } => length <= MAX_PICTURE_BYTES,
+        }
+    }
+
+    fn sha256(&self) -> &str {
+        match self {
+            Self::Recording { sha256, .. } | Self::Picture { sha256, .. } => sha256,
+        }
+    }
+}
+
+fn file_digest<'a>(path: &Path, digest: &'a mut Option<String>) -> io::Result<&'a str> {
+    if digest.is_none() {
+        let mut hash = Sha256::new();
+        io::copy(&mut File::open(path)?, &mut hash)?;
+        *digest = Some(format!("{:x}", hash.finalize()));
+    }
+    Ok(digest.as_deref().expect("the digest is ready"))
+}
+
+/// Everything that a project, its saved versions and its Undo steps link to.
+fn project_links(path: &Path) -> Option<Vec<Link>> {
+    if !path.is_file() || !is_project(path).ok()? {
+        return None;
+    }
+    let project: Value = serde_json::from_reader(BufReader::new(File::open(path).ok()?)).ok()?;
+    let mut links = Vec::new();
+    collect_links(&project, &mut links);
+    Some(links)
+}
+
+fn collect_links(value: &Value, links: &mut Vec<Link>) {
+    match value {
+        Value::Array(values) => values.iter().for_each(|value| collect_links(value, links)),
+        Value::Object(fields) => {
+            let text = |name: &str| fields.get(name)?.as_str().map(str::to_owned);
+            let link = text("sha256").and_then(|sha256| {
+                if let (Some(path), Some(bytes)) = (
+                    text("path"),
+                    fields.get("byte_length").and_then(Value::as_u64),
+                ) {
+                    return Some(Link::Recording {
+                        path,
+                        sha256,
+                        bytes,
+                    });
+                }
+                text("source_id")?;
+                Some(Link::Picture {
+                    name: text("name")?,
+                    sha256,
+                })
+            });
+            if let Some(link) = link
+                && !links.contains(&link)
+            {
+                links.push(link);
+            }
+            fields
+                .values()
+                .for_each(|value| collect_links(value, links));
+        }
+        _ => {}
+    }
+}
+
+/// Whether the file is in a folder where Liris keeps the sounds or the renders of a project.
+fn in_project_folder(path: &Path) -> bool {
+    fs::canonicalize(path).is_ok_and(|path| {
+        path.ancestors()
+            .skip(1)
+            .filter_map(Path::extension)
+            .any(|extension| extension == "liris-media" || extension == "liris-episodes")
+    })
 }
 
 fn named_files(words: &[String]) -> Vec<PathBuf> {
@@ -28,22 +202,30 @@ fn named_files(words: &[String]) -> Vec<PathBuf> {
 }
 
 pub(crate) fn is_allowed() -> bool {
-    NAMED.get().is_some()
-}
-
-/// Whether the command names this file as its output and also as something to read.
-fn is_source(path: &Path, named: &[PathBuf]) -> bool {
-    fs::canonicalize(path)
-        .is_ok_and(|path| named.iter().filter(|named| **named == path).count() > 1)
+    COMMAND
+        .get()
+        .is_some_and(|command| command.replaces_exports)
 }
 
 pub(crate) fn exists_message(path: &Path) -> String {
     let name = path.display();
     if is_project(path).unwrap_or(false) {
         format!("{name} is a Liris project, and an export cannot replace it. Choose another name")
-    } else if NAMED.get().is_some_and(|named| is_source(path, named)) {
+    } else if COMMAND.get().is_some_and(|command| command.reads(path)) {
         format!(
             "{name} is a source of this command, and its export cannot replace it. Choose another name"
+        )
+    } else if let Some(project) = COMMAND
+        .get()
+        .and_then(|command| command.linked_by(path).ok()?)
+    {
+        format!(
+            "The project {} links to the file {name}, and an export cannot replace it. Choose another name",
+            project.display()
+        )
+    } else if in_project_folder(path) {
+        format!(
+            "{name} belongs to a Liris project, and an export cannot replace it. Choose another name"
         )
     } else if !is_allowed() && path.is_file() {
         format!("{name} already exists. Add --overwrite true to replace it")
@@ -55,8 +237,11 @@ pub(crate) fn exists_message(path: &Path) -> String {
 fn may_replace(path: &Path, allowed: bool) -> io::Result<bool> {
     Ok(allowed
         && fs::symlink_metadata(path)?.is_file()
-        && !NAMED.get().is_some_and(|named| is_source(path, named))
-        && !is_project(path)?)
+        && !in_project_folder(path)
+        && !is_project(path)?
+        && !COMMAND
+            .get()
+            .map_or(Ok(false), |command| command.protects(path))?)
 }
 
 fn is_project(path: &Path) -> io::Result<bool> {
@@ -130,10 +315,11 @@ mod tests {
             named_files(&paths.collect::<Vec<_>>())
         };
         fs::create_dir(at("sub")).unwrap();
-        let once = words(&["absent.wav", "mix.wav"]);
-        let twice = words(&["mix.wav", "sub/../mix.wav"]);
-        assert!(!is_source(&at("mix.wav"), &once));
-        assert!(is_source(&at("mix.wav"), &twice));
+        let command = |names: &[&str]| Command::new(words(names), true);
+        let once = command(&["absent.wav", "mix.wav"]);
+        assert!(!once.protects(&at("mix.wav")).unwrap());
+        let twice = command(&["mix.wav", "sub/../mix.wav"]);
+        assert!(twice.protects(&at("mix.wav")).unwrap());
 
         fs::write(at("new"), "third").unwrap();
         let project = r#"{"format":1,"revision":4,"document":{"width":8}}"#;
@@ -145,5 +331,68 @@ mod tests {
         assert!(!is_taken_unless(&at("cues.json"), true).unwrap());
         assert!(publish_unless(&at("new"), &at("song.json"), true).is_err());
         assert_eq!(fs::read(at("song.json")).unwrap(), project.as_bytes());
+    }
+
+    #[test]
+    fn an_export_never_replaces_a_file_that_its_project_links_to() {
+        let folder = crate::project::tests::TestDirectory::new();
+        let at = |name: &str| folder.0.join(name);
+        for name in ["work", "media", "other", "work/film.json.liris-media"] {
+            fs::create_dir(at(name)).unwrap();
+        }
+        let files = [
+            "media/take.mp4",
+            "other/copy.mp4",
+            "other/take.mp4",
+            "work/logo.png",
+            "other/logo-copy.png",
+            "work/new.mp4",
+            "work/film.json.liris-media/sound.wav",
+        ];
+        for name in files {
+            fs::write(at(name), name).unwrap();
+        }
+        fs::write(at("other/copy.mp4"), "media/take.mp4").unwrap();
+        fs::write(at("other/logo-copy.png"), "work/logo.png").unwrap();
+        let digest = |text: &str| format!("{:x}", Sha256::digest(text));
+        let recording = serde_json::json!({
+            "id":"take", "path":"take.mp4", "sha256":digest("media/take.mp4"), "byte_length":14
+        });
+        let picture = serde_json::json!({
+            "source_id":"logo", "name":"logo.png", "sha256":digest("work/logo.png"), "kind":"png"
+        });
+        // An Undo step needs its files too.
+        let project = serde_json::json!({
+            "format":1, "revision":2, "document":{"recordings":[recording]},
+            "past":[{"layers":[{"link":picture}]}]
+        });
+        fs::write(at("work/film.json"), project.to_string()).unwrap();
+
+        let protects = |words: &[&str], name: &str| {
+            let words: Vec<_> = words
+                .iter()
+                .map(|word| at(word).display().to_string())
+                .collect();
+            Command::new(named_files(&words), true)
+                .protects(&at(name))
+                .unwrap()
+        };
+        let film = ["work/film.json", "media"];
+        assert!(protects(&film, "media/take.mp4"));
+        // Without the media folder, the content says that it is the same file.
+        assert!(protects(&film[..1], "media/take.mp4"));
+        assert!(protects(&film, "other/copy.mp4"));
+        assert!(protects(&film, "work/logo.png"));
+        assert!(protects(&film, "other/logo-copy.png"));
+        assert!(!protects(&film, "other/take.mp4"));
+        assert!(!protects(&film, "work/new.mp4"));
+        assert!(!protects(&["media"], "media/take.mp4"));
+
+        // A recording that changed after it was linked is still the source of the project.
+        fs::write(at("media/take.mp4"), "a newer take").unwrap();
+        assert!(protects(&film, "media/take.mp4"));
+
+        assert!(is_taken_unless(&at("work/film.json.liris-media/sound.wav"), true).unwrap());
+        assert!(!is_taken_unless(&at("work/new.mp4"), true).unwrap());
     }
 }
