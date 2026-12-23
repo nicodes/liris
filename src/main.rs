@@ -5933,6 +5933,9 @@ fn run() -> Result<Option<Value>> {
         ["help" | "--help" | "-h", ..] => {
             // `liris help draw create` reads as `liris draw help create`.
             input.remove(0);
+            if input[0].starts_with('-') {
+                return Err(discovery_cli::search_hint(&input));
+            }
             input.insert(1.min(input.len()), "help".into());
         }
         ["--version"] => {

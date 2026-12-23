@@ -732,7 +732,7 @@ pub(crate) fn find(args: &[String]) -> Result<Value> {
                 "command": format!("{} {verb}", workspace.name()),
                 "summary": description["summary"],
                 "syntax": description["syntax"],
-                "example": description["examples"][0],
+                "example": best_example(&description["examples"], &query),
             });
             if !also.is_empty() {
                 row["also_in"] = json!(also);
@@ -747,6 +747,44 @@ pub(crate) fn find(args: &[String]) -> Result<Value> {
         );
     }
     Ok(result)
+}
+
+/// The search that a person wanted, who gave options to `liris help`.
+pub(crate) fn search_hint(args: &[String]) -> String {
+    let words: Vec<_> = args
+        .iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .map(String::as_str)
+        .collect();
+    let words = if words.is_empty() {
+        "WORDS...".into()
+    } else {
+        words.join(" ")
+    };
+    format!("liris help has no options. To search, run liris find {words}")
+}
+
+/// The example that has the most words of the query, or the first one.
+fn best_example<'a>(examples: &'a Value, query: &str) -> Option<&'a Value> {
+    let words: Vec<_> = command_search::words(query)
+        .map(str::to_lowercase)
+        .collect();
+    let score = |example: &Value| {
+        let example = example.as_str().unwrap_or_default();
+        let found: BTreeSet<_> = command_search::words(example).collect();
+        words
+            .iter()
+            .filter(|word| found.contains(word.as_str()))
+            .count()
+    };
+    let mut best = None;
+    for example in examples.as_array()? {
+        let score = score(example);
+        if best.is_none_or(|(highest, _)| score > highest) {
+            best = Some((score, example));
+        }
+    }
+    best.map(|(_, example)| example)
 }
 
 /// What to run instead of a verb that does not exist.
@@ -1040,6 +1078,13 @@ mod tests {
         ("find words in a transcript", "video search-transcript"),
         ("add background music", "audio place"),
         ("fade out music", "audio fade-clip"),
+        ("loudness of a song", "audio set-clip"),
+        ("vertical video", "video new"),
+        ("put footage under graphics", "video place-mov"),
+        ("make a glow", "draw add-live-effect"),
+        ("remove background", "photo add-mask"),
+        ("flip a picture horizontally", "draw transform"),
+        ("black and white photo", "photo adjust"),
         ("make a sound louder", "audio set-clip"),
         ("lower the music under the voice", "audio write-mix-range"),
         ("change the tempo", "audio set-tempo"),
