@@ -27,7 +27,7 @@ use crate::{
         AnimationPlan,
         draw::{Scene, draw_frames, stepped},
     },
-    audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
+    audio::{WavDepth, WavPlacement, WavePool, WaveRecord, WaveRecords},
     docs::SheetImport,
     mov_import::MovPlacement,
     raster::{
@@ -2496,8 +2496,8 @@ struct StoredProjectView<'a> {
     future: Vec<DocumentView<'a>>,
     #[serde(skip_serializing_if = "Assets::is_empty")]
     assets: &'a Assets,
-    #[serde(skip_serializing_if = "WavePool::is_empty")]
-    audio_assets: &'a WavePool,
+    #[serde(skip_serializing_if = "WaveRecords::is_empty")]
+    audio_assets: WaveRecords<'a>,
     #[serde(skip_serializing_if = "MeshPool::is_empty")]
     mesh_assets: &'a MeshPool,
     #[serde(skip_serializing_if = "FontPool::is_empty")]
@@ -2549,8 +2549,18 @@ fn load_transcripts(
     Ok(pool)
 }
 
+/// The bytes of a project file and the sounds that are not inside them.
+struct EncodedProject {
+    bytes: Vec<u8>,
+    sounds: Option<WavePool>,
+}
+
 impl StoredProjectData {
     fn load(self) -> Result<StoredProject, ProjectError> {
+        self.load_with_sounds(None)
+    }
+
+    fn load_with_sounds(self, sounds: Option<&Path>) -> Result<StoredProject, ProjectError> {
         if self.format != FORMAT {
             return Err(ProjectError::UnsupportedFormat);
         }
@@ -2562,8 +2572,8 @@ impl StoredProjectData {
             handoff::validate_handoff(note).map_err(ProjectError::InvalidDocument)?;
         }
         let assets = Assets::from_records(self.assets).map_err(ProjectError::InvalidDocument)?;
-        let audio_assets =
-            WavePool::from_records(self.audio_assets).map_err(ProjectError::InvalidDocument)?;
+        let audio_assets = WavePool::from_records(self.audio_assets, sounds)
+            .map_err(ProjectError::InvalidDocument)?;
         let mesh_assets =
             MeshPool::from_records(self.mesh_assets).map_err(ProjectError::InvalidDocument)?;
         let font_assets =
@@ -3143,7 +3153,7 @@ impl ProjectFile {
     ) -> Result<crate::PastedSelection, ProjectError> {
         let _lock = self.lock()?;
         let (plan, encoded) = prepare_selection_paste(self.load()?, expected, bytes, offset)?;
-        store(&self.path, &encoded, true)?;
+        self.publish(&encoded, true)?;
         Ok(plan)
     }
 
@@ -3170,10 +3180,10 @@ impl ProjectFile {
             past: VecDeque::new(),
             future: VecDeque::new(),
         };
-        let bytes = project.encode(MAX_FILE_BYTES as usize)?;
+        let encoded = project.encode_file(MAX_FILE_BYTES as usize)?;
         let _lock = self.lock()?;
         self.check_new_destination()?;
-        match store(&self.path, &bytes, false) {
+        match self.publish(&encoded, false) {
             Err(ProjectError::Storage {
                 action: "write",
                 source,
@@ -5070,7 +5080,7 @@ impl ProjectFile {
                 };
                 (past, project.future.len())
             });
-        let bytes = project.encode(limit)?;
+        let encoded = project.encode_file(limit)?;
         if let Some((past, future)) = retained_history
             && (project.past.len() != past || project.future.len() != future)
         {
@@ -5084,13 +5094,60 @@ impl ProjectFile {
         {
             return Err(ProjectError::OutputTooLarge);
         }
-        store_tracked_limit_cancellable(&self.path, &bytes, true, MAX_FILE_BYTES, cancelled)?;
+        self.publish_cancellable(&encoded, true, cancelled)?;
         Ok(project.into_snapshot())
     }
 
     fn load(&self) -> Result<StoredProject, ProjectError> {
-        let (file, _) = self.open_snapshot_file()?;
+        let (file, metadata) = self.open_snapshot_file()?;
+        let loaded = self.load_snapshot_file(&file);
+        if loaded.is_ok() {
+            return loaded;
+        }
+        // A commit between the two reads can remove a sound of the older revision.
+        let (file, current) = self.open_snapshot_file()?;
+        if current.modified().ok() == metadata.modified().ok() && current.len() == metadata.len() {
+            return loaded;
+        }
         self.load_snapshot_file(&file)
+    }
+
+    /// The folder of the sounds that are too large for the project file.
+    fn sound_folder(&self) -> Result<PathBuf, ProjectError> {
+        sibling(&self.path, ".liris-media")
+    }
+
+    /// Writes the project after its new sounds, so the file never names a sound
+    /// that is not there. The caller holds the project lock.
+    fn publish(&self, encoded: &EncodedProject, replace: bool) -> Result<(), ProjectError> {
+        self.publish_cancellable(encoded, replace, &mut || false)
+    }
+
+    fn publish_cancellable(
+        &self,
+        encoded: &EncodedProject,
+        replace: bool,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<(), ProjectError> {
+        let folder = self.sound_folder()?;
+        if let Some(sounds) = &encoded.sounds {
+            ensure_edit_active(cancelled)?;
+            sounds
+                .save_files(&folder)
+                .map_err(ProjectError::InvalidDocument)?;
+        }
+        store_tracked_limit_cancellable(
+            &self.path,
+            &encoded.bytes,
+            replace,
+            MAX_FILE_BYTES,
+            cancelled,
+        )?;
+        match &encoded.sounds {
+            Some(sounds) => sounds.remove_other_files(&folder),
+            None => WavePool::default().remove_other_files(&folder),
+        }
+        Ok(())
     }
 
     fn open_snapshot_file(&self) -> Result<(File, Metadata), ProjectError> {
@@ -5120,7 +5177,9 @@ impl ProjectFile {
         if bytes.len() as u64 > MAX_FILE_BYTES {
             return Err(ProjectError::InputTooLarge);
         }
-        decode_project(&bytes)
+        let project: StoredProjectData =
+            serde_json::from_slice(&bytes).map_err(ProjectError::InvalidProject)?;
+        project.load_with_sounds(Some(&self.sound_folder()?))
     }
 
     pub(crate) fn lock(&self) -> Result<File, ProjectError> {
@@ -5288,7 +5347,7 @@ impl StoredProject {
             past: self.past.iter().map(Document::project_view).collect(),
             future: self.future.iter().map(Document::project_view).collect(),
             assets: stores.assets,
-            audio_assets: stores.audio_assets,
+            audio_assets: stores.audio_assets.records(false),
             mesh_assets: stores.mesh_assets,
             font_assets: stores.font_assets,
             raw_assets: stores.raw_assets,
@@ -5317,7 +5376,21 @@ impl StoredProject {
         Ok(size.0 + b"\"review\":,".len())
     }
 
+    /// The project in one piece, with all its sounds.
     fn encode(&mut self, limit: usize) -> Result<Vec<u8>, ProjectError> {
+        self.encode_as(limit, false).map(|encoded| encoded.bytes)
+    }
+
+    /// The project for a `ProjectFile`, which can hold large sounds next to it.
+    fn encode_file(&mut self, limit: usize) -> Result<EncodedProject, ProjectError> {
+        self.encode_as(limit, true)
+    }
+
+    fn encode_as(
+        &mut self,
+        limit: usize,
+        allow_files: bool,
+    ) -> Result<EncodedProject, ProjectError> {
         while self.past.len() > HISTORY {
             self.past.pop_front();
             self.drop_revision(true);
@@ -5344,6 +5417,7 @@ impl StoredProject {
         loop {
             let assets = self.collect_assets();
             let audio_assets = self.collect_audio_assets();
+            let in_files = allow_files && audio_assets.needs_files();
             let mesh_assets = self.collect_mesh_assets();
             let font_assets = self.collect_font_assets();
             let raw_assets = self.collect_raw_assets();
@@ -5384,7 +5458,7 @@ impl StoredProject {
                     <= MAX_LAYOUT_WORK
                 && size.0
                     + assets.field_bytes()
-                    + audio_assets.field_bytes()
+                    + audio_assets.record_bytes(in_files)
                     + mesh_assets.field_bytes()
                     + font_assets.field_bytes()
                     + raw_assets.field_bytes()
@@ -5399,20 +5473,23 @@ impl StoredProject {
                 if let Some(review) = &self.review {
                     review.validate(self.revision, self.past.len(), self.future.len())?;
                 }
-                return serde_json::to_vec(&self.view(
-                    &AssetStores {
-                        assets: &assets,
-                        audio_assets: &audio_assets,
-                        mesh_assets: &mesh_assets,
-                        font_assets: &font_assets,
-                        raw_assets: &raw_assets,
-                        smart_assets: &smart_assets,
-                        pdf_assets: &pdf_assets,
-                    },
-                    &transcripts,
-                    &brand_logos,
-                ))
-                .map_err(ProjectError::InvalidProject);
+                let stores = AssetStores {
+                    assets: &assets,
+                    audio_assets: &audio_assets,
+                    mesh_assets: &mesh_assets,
+                    font_assets: &font_assets,
+                    raw_assets: &raw_assets,
+                    smart_assets: &smart_assets,
+                    pdf_assets: &pdf_assets,
+                };
+                let mut view = self.view(&stores, &transcripts, &brand_logos);
+                view.audio_assets = audio_assets.records(in_files);
+                let bytes = serde_json::to_vec(&view).map_err(ProjectError::InvalidProject)?;
+                drop(view);
+                return Ok(EncodedProject {
+                    bytes,
+                    sounds: in_files.then_some(audio_assets),
+                });
             }
 
             // Compact JSON removes the entry and, when another entry remains, a comma.
@@ -5575,12 +5652,17 @@ pub(crate) fn store(path: &Path, bytes: &[u8], replace: bool) -> Result<(), Proj
     store_tracked(path, bytes, replace).map(|_| ())
 }
 
+/// Writes one sound of a project under the name of its digest.
+pub(crate) fn store_sound(path: &Path, bytes: &[u8]) -> Result<(), ProjectError> {
+    store_tracked_limit(path, bytes, true, u64::MAX).map(|_| ())
+}
+
 fn prepare_selection_paste(
     mut project: StoredProject,
     expected: u64,
     bytes: &[u8],
     offset: [f64; 2],
-) -> Result<(crate::PastedSelection, Vec<u8>), ProjectError> {
+) -> Result<(crate::PastedSelection, EncodedProject), ProjectError> {
     if project.revision != expected {
         return Err(ProjectError::Conflict {
             current_revision: project.revision,
@@ -5597,7 +5679,7 @@ fn prepare_selection_paste(
     let keep_past = (project.past.len() + 1).min(HISTORY);
     project.commit_document(document, next);
     project.revision = next;
-    let encoded = project.encode(MAX_FILE_BYTES as usize)?;
+    let encoded = project.encode_file(MAX_FILE_BYTES as usize)?;
     if project.past.len() != keep_past {
         return Err(ProjectError::OutputTooLarge);
     }
@@ -7905,6 +7987,89 @@ pub(crate) mod tests {
         file.update(Some(2), ProjectEdit::Undo).unwrap();
         let restored = file.update(Some(3), ProjectEdit::Redo).unwrap();
         assert_eq!(restored.document.inspect(), state);
+    }
+
+    #[test]
+    fn large_sounds_are_files_next_to_the_project() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("song.json");
+        let folder = workspace.0.join("song.json.liris-media");
+        let file = ProjectFile::new(&path);
+        let small = crate::audio::tests::tone(2, 48_000, 96);
+        file.create(Document::from_wav(&small, "count").unwrap())
+            .unwrap();
+        assert!(!folder.exists(), "small sounds stay in the project");
+
+        let mix = |document: &Document| document.bounce_wav(None, None).unwrap();
+        let sounds = || fs::read_dir(&folder).map_or(0, |files| files.count());
+        let large = crate::audio::tests::tone(2, 48_000, 1_200_000);
+        let placed = file
+            .update(
+                Some(0),
+                ProjectEdit::place_wav(&large, "drums", 96).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(sounds(), 2);
+        assert!(fs::metadata(&path).unwrap().len() < 10_000);
+        let read = file.read().unwrap();
+        assert_eq!(read.document.inspect(), placed.document.inspect());
+        assert_eq!(mix(&read.document), mix(&placed.document));
+
+        // Undo removes the sound from the picture, and Redo still needs it.
+        file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(sounds(), 2);
+        let restored = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(mix(&restored.document), mix(&placed.document));
+
+        // A render job keeps its own copy.
+        let job = workspace.0.join("job");
+        let snapshot = restored.document.to_snapshot(&job).unwrap();
+        assert!(snapshot.len() < 10_000);
+        let copy = Document::from_snapshot(&snapshot, &job).unwrap();
+
+        // A new edit drops the sound that no step of the history uses.
+        file.update(Some(3), ProjectEdit::Undo).unwrap();
+        file.update(
+            Some(4),
+            batch(vec![json!({"op":"set_clip","id":"count","gain_db":-3})]),
+        )
+        .unwrap();
+        assert!(!folder.exists());
+        assert_eq!(mix(&copy), mix(&placed.document));
+    }
+
+    #[test]
+    fn a_missing_or_changed_sound_file_is_named_in_the_error() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("song.json");
+        let file = ProjectFile::new(&path);
+        let wave = crate::audio::tests::tone(2, 48_000, 1_200_000);
+        file.create(Document::from_wav(&wave, "drums").unwrap())
+            .unwrap();
+        let moved = workspace.0.join("moved.json");
+        fs::copy(&path, &moved).unwrap();
+        let error = ProjectFile::new(&moved).read().unwrap_err().to_string();
+        assert!(error.contains("moved.json.liris-media"), "{error}");
+
+        let sound = fs::read_dir(workspace.0.join("song.json.liris-media"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut bytes = fs::read(&sound).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&sound, &bytes).unwrap();
+        let error = file
+            .read()
+            .unwrap()
+            .document
+            .bounce_wav(None, None)
+            .unwrap_err();
+        assert!(error.contains("is damaged"), "{error}");
+        fs::write(&sound, &bytes[..bytes.len() - 4]).unwrap();
+        let error = file.read().unwrap_err().to_string();
+        assert!(error.contains("is not a sound that Liris wrote"), "{error}");
     }
 
     #[test]

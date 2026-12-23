@@ -285,7 +285,7 @@ pub use audio::{
     SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, SamplePlayback, StemsGroup,
     StemsOptions, TEMPO_MAX_POINTS, WAV_IMPORT_MAX_BYTES, WavDepth, mixer_effect_catalog,
 };
-use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
+use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord, WaveRecords};
 use boolean::BooleanMode;
 pub use bounds::{Bounds, ViewBounds};
 pub use clipboard::{MAX_SELECTION_BYTES, PastedSelection};
@@ -697,9 +697,30 @@ struct AssetStores<'a> {
 impl TryFrom<DocumentData> for Document {
     type Error = String;
 
-    fn try_from(mut data: DocumentData) -> Result<Self, Self::Error> {
+    fn try_from(data: DocumentData) -> Result<Self, Self::Error> {
+        Self::from_data(data, None)
+    }
+}
+
+impl Document {
+    /// Writes a copy that a later process renders. Large sounds go to `folder`.
+    pub(crate) fn to_snapshot(&self, folder: &std::path::Path) -> Result<Vec<u8>, String> {
+        let mut view = self.view(true);
+        if self.audio_assets.needs_files() {
+            self.audio_assets.save_files(folder)?;
+            view.audio_assets = Some(self.audio_assets.records(true));
+        }
+        serde_json::to_vec(&view).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn from_snapshot(bytes: &[u8], folder: &std::path::Path) -> Result<Self, String> {
+        let data = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        Self::from_data(data, Some(folder))
+    }
+
+    fn from_data(mut data: DocumentData, sounds: Option<&std::path::Path>) -> Result<Self, String> {
         let assets = Assets::from_records(std::mem::take(&mut data.assets))?;
-        let audio_assets = WavePool::from_records(std::mem::take(&mut data.audio_assets))?;
+        let audio_assets = WavePool::from_records(std::mem::take(&mut data.audio_assets), sounds)?;
         let mesh_assets = MeshPool::from_records(std::mem::take(&mut data.mesh_assets))?;
         let font_assets = FontPool::from_records(std::mem::take(&mut data.font_assets))?;
         let raw_assets = raster::RawPool::from_records(std::mem::take(&mut data.raw_assets))?;
@@ -994,7 +1015,7 @@ struct DocumentView<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     audio: Option<&'a Audio>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    audio_assets: Option<&'a WavePool>,
+    audio_assets: Option<WaveRecords<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     docs: Option<&'a Docs>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3166,7 +3187,7 @@ impl Document {
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
             audio: self.audio.as_ref(),
             audio_assets: (include_assets && !self.audio_assets.is_empty())
-                .then_some(&self.audio_assets),
+                .then(|| self.audio_assets.records(false)),
             docs: self.docs.as_ref(),
             pdf: self.pdf.as_deref(),
             pdf_assets: (include_assets && !self.pdf_assets.is_empty()).then_some(&self.pdf_assets),

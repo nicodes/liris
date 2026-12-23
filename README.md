@@ -4129,13 +4129,13 @@ liris audio place scene.json voice source.wav --start 0
 
 Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the end of the longest clip or pattern arrangement, including silence. Use `-` for WAV, BWF, AIFF or FLAC input on standard input or bounce output on standard output. GIFs and animated PNGs are silent.
 
-Use mono or stereo WAV, BWF, AIFF or FLAC files up to 16 MiB, all at the same rate of 44.1 or 48 kHz. You can mix signed 16-bit PCM, signed 24-bit PCM and 32-bit IEEE float clips. Float samples must be finite. Extensible WAV input requires matching valid and container bit counts and a standard mono or stereo channel mask or an unspecified mask.
+Use mono or stereo WAV, BWF, AIFF or FLAC files up to 1 GiB, all at the same rate of 44.1 or 48 kHz. You can mix signed 16-bit PCM, signed 24-bit PCM and 32-bit IEEE float clips. Float samples must be finite. Extensible WAV input requires matching valid and container bit counts and a standard mono or stereo channel mask or an unspecified mask.
 
-Projects embed audio and accept up to 128 clips within the 32 MiB project limit. The last clip or bounce must end by sample frame 8,388,597.
+A project accepts up to 128 clips. Up to 4 MiB of sound stays inside the project file. Larger sounds are WAV files in a folder next to it: `song.json` has the folder `song.json.liris-media`. Move or copy the two together. Liris removes a sound from the folder when no clip and no Undo step uses it. The last clip or bounce must end by sample frame 8,388,597.
 
 Liris detects the file format from its contents. It reads PCM from AIFF and accepts AIFF-C with a version chunk and these encodings. Use `NONE` for big-endian PCM, `sowt` for little-endian PCM, or `fl32` and `FL32` for float. Liris embeds the original sample values as WAV. Broadcast Wave metadata stays on the clip.
 
-Use native FLAC for lossless 16-bit or 24-bit integer audio. Liris checks frame integrity and the audio checksum when present. The decoded WAV asset must fit within 16 MiB. Ogg FLAC, cover art and tags are outside this import workflow. A mono 24-bit WAV may omit the final padding byte if its declared size and all samples are intact.
+Use native FLAC for lossless 16-bit or 24-bit integer audio. Liris checks frame integrity and the audio checksum when present. The decoded WAV asset must fit within 1 GiB. Ogg FLAC, cover art and tags are outside this import workflow. A mono 24-bit WAV may omit the final padding byte if its declared size and all samples are intact.
 
 ### Record a take
 

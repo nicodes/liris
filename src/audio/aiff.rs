@@ -94,7 +94,7 @@ fn common(bytes: &[u8], compressed: bool) -> Result<(Format, bool), String> {
 
 fn parse(bytes: &[u8]) -> Result<(Format, &[u8], bool), String> {
     if bytes.len() > AIFF_IMPORT_MAX_BYTES {
-        return Err("AIFF input exceeds the 16 MiB limit".into());
+        return Err("AIFF input exceeds the 1 GiB limit".into());
     }
     if bytes.len() < 12
         || !bytes.starts_with(b"FORM")

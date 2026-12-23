@@ -442,6 +442,7 @@ fn clip_sources<'a>(
         } else {
             &mut stereo
         };
+        wave.check()?;
         sources.push((clip, wave, 10_f64.powf(db / 20.0)));
     }
     Ok((stereo, mono, work))

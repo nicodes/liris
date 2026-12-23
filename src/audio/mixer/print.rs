@@ -124,7 +124,7 @@ impl Document {
         if format.frames as usize * format.stride() + format.depth.header_bytes()
             > WAV_IMPORT_MAX_BYTES
         {
-            return Err("printed WAV exceeds the 16 MiB source limit".into());
+            return Err("printed WAV exceeds the 1 GiB source limit".into());
         }
         let split_mono = mono && channel.splits_mono();
         render::check_track_print_work(

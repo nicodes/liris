@@ -181,7 +181,7 @@ impl Document {
         let bytes = frames as usize * format.stride();
         let mut wav = header(format);
         if wav.len() + bytes > WAV_IMPORT_MAX_BYTES {
-            return Err("consolidated WAV exceeds the 16 MiB source limit".into());
+            return Err("consolidated WAV exceeds the 1 GiB source limit".into());
         }
         let data_start = wav.len();
         wav.try_reserve_exact(bytes)

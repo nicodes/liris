@@ -100,7 +100,7 @@ fn detects_bad_metadata_crc_declared_length_truncation_and_md5() {
         "before the final frame",
     );
     check(&|bytes| bytes[25] += 1, "frame count");
-    check(&|bytes| bytes[21] |= 0x0f, "16 MiB WAV asset");
+    check(&|bytes| bytes[21] |= 0x0f, "1 GiB WAV asset");
     let (info, frames) = framing::stream(&source).unwrap();
     let (_, second) = FrameDecoder::new(info)
         .unwrap()
@@ -159,7 +159,7 @@ fn streamed_mix_matches_wav_and_honors_bounds_at_both_depths() {
             output
         );
         assert_eq!(
-            normalize(&output).unwrap().bytes.as_slice(),
+            normalize(&output).unwrap().bytes[..],
             doc.bounce_wav_with_depth(start, end, depth).unwrap()
         );
         let limit = doc
