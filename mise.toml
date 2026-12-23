@@ -66,7 +66,26 @@ run = "akros recipe test"
 
 [tasks."test:lint"]
 description = "Check project configuration, workflows, formatting and Rust diagnostics"
-run = ["akros check", "actionlint", "shellcheck -x studio/desktop/package.sh studio/desktop/runtime.sh studio/desktop/setup.sh studio/desktop/task.sh tests/studio-desktop/smoke.sh tests/studio-keyboard/run.sh", "cargo fmt --all --check", "cargo clippy --locked --workspace --all-targets -- -D warnings"]
+run = ["akros check", "actionlint", "shellcheck -x studio/desktop/package.sh studio/desktop/runtime.sh studio/desktop/setup.sh studio/desktop/task.sh tests/studio-desktop/smoke.sh tests/studio-keyboard/run.sh", "cargo fmt --all --check", "mise run lint:rust"]
+
+[tasks."lint:rust"]
+description = "Run Clippy for this machine, or for the platforms in LIRIS_LINT_TARGETS"
+shell = "bash -euc"
+run = '''
+# Clippy does not link, so one machine can check every platform.
+# In CI the job Lint names all platforms, and the job Test sets "none" because Lint did the work.
+targets=${LIRIS_LINT_TARGETS:-host}
+case $targets in
+  none) echo "Clippy runs in the job Lint" ;;
+  host) cargo clippy --locked --workspace --all-targets -- -D warnings ;;
+  *)
+    for target in $targets; do
+      echo "Clippy for $target"
+      cargo clippy --locked --workspace --all-targets --target "$target" -- -D warnings
+    done
+    ;;
+esac
+'''
 
 [tasks."test:unit"]
 description = "Run Rust library, CLI and Studio tests"

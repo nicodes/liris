@@ -94,8 +94,69 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
           printf '%s\n' LIRIS_FFMPEG=/usr/bin/ffmpeg LIRIS_FFPROBE=/usr/bin/ffprobe >> "$GITHUB_ENV"
+      # The job Lint runs Clippy for all platforms.
       - name: Test
+        env:
+          LIRIS_LINT_TARGETS: none
         run: mise run test
+      - name: Validated tree ${{ steps.merge.outputs.tree }}
+        if: inputs.head != ''
+        env:
+          AKROS_TREE: ${{ steps.merge.outputs.tree }}
+        run: |
+          set -euo pipefail
+          test "$(git show -s --format=%T HEAD)" = "$AKROS_TREE"
+          git diff --quiet HEAD --
+
+  # Clippy does not link, so Linux checks the code of all platforms. This is much faster than one run on each.
+  lint:
+    name: ${{ github.event.pull_request.draft == true && 'Draft - ' || '' }}Lint (all platforms)
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ inputs.head != '' && '0' || '2' }}
+          persist-credentials: false
+      - name: Confirm pull request source
+        if: github.event_name == 'pull_request'
+        env:
+          AKROS_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD^2)" = "$AKROS_PR_HEAD"
+      - name: Confirm dispatched source
+        if: github.event_name == 'workflow_dispatch' && inputs.source != ''
+        env:
+          AKROS_EXPECTED_SOURCE: ${{ inputs.source }}
+        run: test "$(git rev-parse HEAD)" = "$AKROS_EXPECTED_SOURCE"
+      - name: Prepare proposed dependency merge
+        id: merge
+        if: inputs.head != ''
+        env:
+          AKROS_BASE: ${{ inputs.source }}
+          AKROS_HEAD: ${{ inputs.head }}
+          AKROS_PR: ${{ inputs.pr }}
+          AKROS_MERGE_BASE_DATE: 'true'
+        uses: ./.akros
+        with:
+          task: prepare-merge
+      - uses: ./.akros
+        with:
+          cache: cargo
+      - name: Setup
+        run: mise run setup
+      - name: Lint
+        env:
+          LIRIS_LINT_TARGETS: x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc
+        run: |
+          read -ra targets <<< "$LIRIS_LINT_TARGETS"
+          mise exec -- rustup target add "${targets[@]}"
+          mise run test:lint
       - name: Validated tree ${{ steps.merge.outputs.tree }}
         if: inputs.head != ''
         env:
