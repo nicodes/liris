@@ -403,7 +403,7 @@ mod tests {
         let apng = doc
             .render_apng(
                 AnimationOptions {
-                    scale: 2,
+                    scale: 2.0,
                     ..Default::default()
                 },
                 0,

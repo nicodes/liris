@@ -27,7 +27,16 @@ fn compressed_exports_keep_fractional_cut_and_audible_sample_boundaries() {
         ..AnimationOptions::default()
     };
     let (mp4, summary) = tools
-        .render_mp4(&document, options, 95, true, None, || false)
+        .render_mp4(
+            &document,
+            options,
+            Mp4Options {
+                quality: 95,
+                include_audio: true,
+                captions: None,
+            },
+            || false,
+        )
         .unwrap();
     assert_eq!((summary.from, summary.to, summary.frames), (3, 7, 5));
     let reopened = tools.read_movie(&mp4, "take", true).unwrap();

@@ -2,7 +2,10 @@ use std::path::Path;
 
 use liris::{
     recordings::RecordingRoot,
-    render_queue::episode::{EpisodeMasteringOptions, EpisodeRenderQueue},
+    render_queue::{
+        JobState,
+        episode::{EpisodeMasteringOptions, EpisodeRenderQueue},
+    },
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -213,7 +216,15 @@ pub(crate) fn execute(
             } else {
                 queue.run(&id, &root)?
             };
-            json!({"job":job})
+            let mut result = json!({"job":job});
+            if matches!(job.status, JobState::Failed | JobState::Cancelled) {
+                result["next"] = json!(format!(
+                    "Remove the cause, then run liris video run-episode-render {} {}. It continues after the last finished part.",
+                    path.display(),
+                    job.id
+                ));
+            }
+            result
         }
         Request::Cancel { id } => json!({"job":queue.cancel(&id)?}),
         Request::Inspect { id } => json!({"job":queue.inspect(&id)?}),
