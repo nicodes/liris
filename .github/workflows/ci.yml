@@ -82,7 +82,10 @@ jobs:
           cache: cargo
       - name: Setup
         run: mise run setup
+      # Linux checks the release build. On macOS it needs 15 minutes more, and desktop.yml makes it there.
       - name: Build
+        env:
+          LIRIS_BUILD_PROFILE: ${{ runner.os == 'Linux' && 'release' || 'debug' }}
         run: mise run build
       # Without FFmpeg, the tests of recordings and movies pass without a check.
       - name: Install FFmpeg
