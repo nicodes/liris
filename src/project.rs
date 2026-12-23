@@ -2932,10 +2932,7 @@ impl ProjectFile {
     /// Reads a complete snapshot while allowing concurrent atomic commits.
     pub fn read(&self) -> Result<Snapshot, ProjectError> {
         let mut snapshot = self.load().map(StoredProject::into_snapshot)?;
-        if snapshot.document.has_footage() {
-            let folders = self.media_folders(&snapshot.document);
-            snapshot.document.set_media_folders(folders);
-        }
+        self.connect_media(&mut snapshot.document, None);
         Ok(snapshot)
     }
 

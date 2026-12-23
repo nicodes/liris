@@ -6,8 +6,11 @@
 //! recordings after it or they moved.
 use std::path::{Component, Path, PathBuf};
 
-use super::{RecordingRoot, RecordingSource};
-use crate::{Document, ProjectFile, episode::EpisodePlan};
+use super::{RecordingRoot, RecordingSource, RecordingStatus};
+use crate::{
+    Document, ProjectFile,
+    episode::{EpisodePlan, graphics::SceneFile},
+};
 
 const MAX_LENGTH: usize = 4096;
 
@@ -91,6 +94,55 @@ impl ProjectFile {
             }
         }
         folders
+    }
+
+    /// Lets the layers and the scenes of a document find their recordings. `given` is the
+    /// folder that a command names.
+    pub fn connect_media(&self, document: &mut Document, given: Option<&RecordingRoot>) {
+        if !document.has_footage() && !document.has_scene_footage() {
+            return;
+        }
+        let mut folders = self.media_folders(document);
+        if let Some(root) = given {
+            folders.insert(0, root.selected().to_path_buf());
+        }
+        document.set_project_media(folders, self.folder());
+    }
+
+    /// Reads a drawing that becomes a scene of this project, and finds its recordings.
+    /// They stay where they are: the scene keeps their folder, relative to this project.
+    pub(crate) fn scene_file(&self, path: &Path, bytes: Vec<u8>) -> Result<SceneFile, String> {
+        let document = crate::project::read_embedded_scene(&bytes)?;
+        let shown = document.shown_recordings();
+        if shown.is_empty() {
+            return Ok(SceneFile::new(bytes));
+        }
+        let root = ProjectFile::new(path).recording_root(&document, None)?;
+        for id in shown {
+            let source = document.recording(id)?;
+            let status = root.status(source);
+            if status != RecordingStatus::Available {
+                let folder = root.selected().display();
+                let problem = match status {
+                    RecordingStatus::Missing => format!("is not in {folder}"),
+                    RecordingStatus::Changed => format!(
+                        "changed in {folder} after the drawing linked it. Remove the layer and the recording from the drawing, and place the new file"
+                    ),
+                    _ => format!("cannot be read in {folder}"),
+                };
+                return Err(format!("Its recording {id:?} ({}) {problem}", source.path));
+            }
+        }
+        let folder = self.relative_media_root(root.selected()).ok_or_else(|| {
+            format!(
+                "Its recordings are in {}, which has no path relative to the project of the episode",
+                root.selected().display()
+            )
+        })?;
+        Ok(SceneFile {
+            bytes,
+            media_root: Some(folder),
+        })
     }
 
     /// The media folder of an episode plan. `folder` holds the plan. If the plan and the

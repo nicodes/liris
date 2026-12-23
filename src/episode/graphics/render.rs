@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    sync::Arc,
+};
 
 use serde_json::{Value, json};
 
@@ -8,6 +11,7 @@ use super::{
 };
 use crate::{
     Document, Layer,
+    codecs::footage::FootageMedia,
     png_render::{PngPlan, encode_png},
     recordings::RecordingRational,
 };
@@ -84,13 +88,20 @@ enum Art {
 
 struct SceneArt {
     document: Document,
+    /// Finds the recordings that the scene shows.
+    media: Option<FootageMedia>,
     scale: f64,
     x: f64,
     y: f64,
 }
 
 impl SceneArt {
-    fn new(document: Document, board: Option<&str>, rect: Rect) -> Result<Self, String> {
+    fn new(
+        document: Document,
+        media: Option<FootageMedia>,
+        board: Option<&str>,
+        rect: Rect,
+    ) -> Result<Self, String> {
         let boards = document.artboards();
         let board = boards
             .iter()
@@ -102,6 +113,7 @@ impl SceneArt {
         drop(boards);
         Ok(Self {
             document,
+            media,
             scale,
             x,
             y,
@@ -124,6 +136,8 @@ pub(crate) struct Pose {
 #[derive(Default)]
 pub(crate) struct Painter<'a> {
     plans: BTreeMap<usize, PngPlan<'a>>,
+    /// The open decoders of the scenes that show recordings.
+    media: BTreeMap<usize, Arc<FootageMedia>>,
     last: Option<(Vec<Pose>, Vec<u8>)>,
 }
 
@@ -260,7 +274,14 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
                         .scenes;
                     let document = scene.resolved(library)?;
                     let rect = Rect::placed(item.placement, width, height);
-                    let scene = SceneArt::new(document, scene.artboard.as_deref(), rect)?;
+                    let media = document
+                        .has_footage()
+                        .then(|| {
+                            let media = self.document.media.as_ref();
+                            media.map(|media| media.of_scene(document.media_root()))
+                        })
+                        .flatten();
+                    let scene = SceneArt::new(document, media, scene.artboard.as_deref(), rect)?;
                     art.push(Art::Scene(Box::new(scene)));
                     continue;
                 }
@@ -371,9 +392,14 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
                         }
                     };
                     let pixels = if art.document.timeline.is_some() {
-                        art.document
-                            .at_frame(pose.step)
-                            .and_then(|frame| plan.render_pixels(&frame, None))
+                        art.document.at_frame(pose.step).and_then(|mut frame| {
+                            if let Some(media) = &art.media {
+                                let own = painter.media.entry(pose.item);
+                                let own = own.or_insert_with(|| Arc::new(media.in_order()));
+                                frame.media = Some(Arc::clone(own));
+                            }
+                            plan.render_pixels(&frame, None)
+                        })
                     } else {
                         plan.render_pixels(&art.document, None)
                     };

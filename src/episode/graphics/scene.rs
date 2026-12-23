@@ -48,6 +48,23 @@ pub enum ScenePlayback {
     Loop,
 }
 
+/// The project of a scene as it is on the disk.
+#[derive(Clone, Debug)]
+pub struct SceneFile {
+    pub(crate) bytes: Vec<u8>,
+    /// Folder of the recordings that the scene shows, relative to the project of the episode.
+    pub(crate) media_root: Option<String>,
+}
+
+impl SceneFile {
+    pub(crate) fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            media_root: None,
+        }
+    }
+}
+
 struct Scene {
     packed: String,
     document: Document,
@@ -122,23 +139,28 @@ impl SceneLibrary {
     }
 
     /// The digest that `embed` gives to a project.
-    pub(in crate::episode) fn digest(bytes: &[u8]) -> Result<String, String> {
-        Self::default().embed(bytes)
+    pub(in crate::episode) fn digest(file: &SceneFile) -> Result<String, String> {
+        Self::default().embed(file)
     }
 
-    /// Embeds a project without its history, sound and episode. Returns its digest.
-    pub(super) fn embed(&mut self, bytes: &[u8]) -> Result<String, String> {
-        let mut document = project::read_embedded_scene(bytes)?;
-        // The copy keeps no links to recordings, so such a layer would make the
-        // project of the episode unreadable.
-        if let Some((layer, recording)) = document.first_footage() {
-            return Err(format!(
-                "The scene shows the recording {recording:?} in the layer {layer:?}. An episode cannot show a recording inside a scene. Put its pictures into the scene with place-sequence"
-            ));
-        }
+    /// Embeds a project without its history, sound and episode. It keeps the links of the
+    /// recordings that it shows, but not the recordings. Returns its digest.
+    pub(super) fn embed(&mut self, file: &SceneFile) -> Result<String, String> {
+        let mut document = project::read_embedded_scene(&file.bytes)?;
         document.episode = None;
         document.audio = None;
-        document.recordings = Default::default();
+        document.keep_shown_recordings();
+        document.media_root = None;
+        if let Some(recording) = document.recordings.first() {
+            // Without the folder, no later command could find the recording.
+            let folder = file.media_root.clone().ok_or_else(|| {
+                format!(
+                    "The scene shows the recording {:?}, but its folder is not known. Save the graphic with build-episode or edit-episode-graphics",
+                    recording.id
+                )
+            })?;
+            document.media_root = Some(folder);
+        }
         document.selection = None;
         document.reconcile_saved_tracks()?;
         document.refresh_raster_assets()?;
@@ -163,6 +185,10 @@ impl SceneLibrary {
                 .insert(id.clone(), Arc::new(Scene { packed, document }));
         }
         Ok(id)
+    }
+
+    pub(crate) fn show_recordings(&self) -> bool {
+        self.0.values().any(|scene| scene.document.has_footage())
     }
 
     pub(super) fn keep(&mut self, used: &BTreeSet<&str>) {

@@ -44,7 +44,11 @@ pub(crate) type Picture = Arc<Vec<u8>>;
 /// Finds linked recordings and keeps their decoders open.
 pub(crate) struct FootageMedia {
     roots: Vec<PathBuf>,
-    sources: Mutex<Vec<Arc<Source>>>,
+    /// The folder of the project. The media folders of scenes are relative to it.
+    home: Option<PathBuf>,
+    /// Pictures decoded ahead of the first request.
+    lead: u32,
+    sources: Arc<Mutex<Vec<Arc<Source>>>>,
     streams: Mutex<Vec<Arc<Slot>>>,
 }
 
@@ -101,10 +105,34 @@ fn guard<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl FootageMedia {
     /// Recordings are looked up in each folder, in order.
-    pub(crate) fn new(roots: Vec<PathBuf>) -> Self {
+    pub(crate) fn new(roots: Vec<PathBuf>, home: Option<PathBuf>) -> Self {
         Self {
             roots,
-            sources: Mutex::default(),
+            home,
+            lead: LEAD_IN,
+            sources: Arc::default(),
+            streams: Mutex::default(),
+        }
+    }
+
+    /// The media of a scene inside this project. Its own folder comes first.
+    pub(crate) fn of_scene(&self, folder: Option<&str>) -> Self {
+        let mut roots = Vec::new();
+        if let (Some(home), Some(folder)) = (&self.home, folder) {
+            roots.push(home.join(folder));
+        }
+        roots.extend(self.roots.iter().cloned());
+        Self::new(roots, None)
+    }
+
+    /// Own decoders for one thread that asks for rising frames. The recordings are
+    /// checked one time for all threads.
+    pub(crate) fn in_order(&self) -> Self {
+        Self {
+            roots: self.roots.clone(),
+            home: self.home.clone(),
+            lead: 0,
+            sources: Arc::clone(&self.sources),
             streams: Mutex::default(),
         }
     }
@@ -160,7 +188,7 @@ impl FootageMedia {
             let lead = if footage.reverse {
                 BACKWARD_LEAD
             } else {
-                LEAD_IN
+                self.lead
             };
             let start = index.saturating_sub(lead);
             let mut stream = source.open(footage, start, (width, height))?;

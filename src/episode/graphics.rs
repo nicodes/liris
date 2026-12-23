@@ -7,7 +7,7 @@ pub use product::{PreparedProduct, ProductEdit, ProductInsert, ProductPlacement,
 pub use render::EpisodeGraphicsCompositor;
 pub(crate) use render::{Painter, Pose};
 pub(crate) use scene::SceneLibrary;
-pub use scene::{SCENE_MAX_BYTES, SceneInsert, ScenePlayback};
+pub use scene::{SCENE_MAX_BYTES, SceneFile, SceneInsert, ScenePlayback};
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -174,9 +174,9 @@ pub enum GraphicEdit {
         spec: Box<GraphicSpec>,
         #[serde(default)]
         replace: bool,
-        /// The bytes of the project that a scene names.
+        /// The project that a scene names.
         #[serde(skip)]
-        scene: Option<Vec<u8>>,
+        scene: Option<SceneFile>,
     },
     Pin {
         id: String,
@@ -199,16 +199,18 @@ pub struct GraphicStatus {
 }
 
 impl GraphicEdit {
-    /// Reads the file of a scene. Call it before the edit goes to the project.
+    /// Reads the file of a scene. Call it before the edit goes to `project`.
     pub fn read_scene(
         &mut self,
+        project: &crate::ProjectFile,
         read: &mut crate::raster::batch_place::ReadFile<'_>,
     ) -> Result<(), String> {
         if let Self::Set { spec, scene, .. } = self
             && let GraphicContent::Scene(insert) = &spec.content
         {
-            let bytes = read(&insert.file, SCENE_MAX_BYTES);
-            *scene = Some(bytes.map_err(|error| format!("{}: {error}", insert.file))?);
+            let file = read(&insert.file, SCENE_MAX_BYTES)
+                .and_then(|bytes| project.scene_file(insert.file.as_ref(), bytes));
+            *scene = Some(file.map_err(|error| format!("{}: {error}", insert.file))?);
         }
         Ok(())
     }
@@ -741,6 +743,13 @@ impl Document {
             .ok_or("Apply an approved episode first")?
             .scenes
             .document(scene)
+    }
+
+    /// Whether a scene of the episode shows a recording.
+    pub(crate) fn has_scene_footage(&self) -> bool {
+        self.episode
+            .as_deref()
+            .is_some_and(|episode| episode.scenes.show_recordings())
     }
 
     pub fn episode_graphics(&self) -> &[EpisodeGraphic] {
