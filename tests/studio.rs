@@ -2864,7 +2864,7 @@ fn studio_rejects_malformed_wav_requests_and_preserves_revision_and_locked_audio
     ), &wav).assert_status(403);
     studio.raw(&format!(
         "POST /import-wav HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\n\r\n",
-        16 * 1024 * 1024 + 1
+        1024 * 1024 * 1024 + 1
     ), b"").assert_status(400);
     studio.raw(&format!(
         "POST /import-wav HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",

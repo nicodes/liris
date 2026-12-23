@@ -100,7 +100,7 @@ fn detects_bad_metadata_crc_declared_length_truncation_and_md5() {
         "before the final frame",
     );
     check(&|bytes| bytes[25] += 1, "frame count");
-    check(&|bytes| bytes[21] |= 0x0f, "16 MiB WAV asset");
+    check(&|bytes| bytes[21] |= 0x0f, "1 GiB WAV asset");
     let (info, frames) = framing::stream(&source).unwrap();
     let (_, second) = FrameDecoder::new(info)
         .unwrap()
