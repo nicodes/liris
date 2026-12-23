@@ -10328,9 +10328,12 @@ fn studio_glb_upload_reuses_guarded_mesh_placement() {
     assert!(studio.get("/state").json().get("sculpt").is_none());
     upload("/place-glb?revision=0", media, &export.stdout).assert_status(200);
     assert_eq!(studio.get("/mesh.json?revision=1").json(), source);
-    upload("/place-glb?revision=1", media, &export.stdout).assert_status(422);
+    upload("/place-glb?revision=1", media, &export.stdout).assert_status(200);
     studio
-        .post("/undo", json!({"revision":1}))
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    studio
+        .post("/undo", json!({"revision":3}))
         .assert_status(200);
     assert!(studio.get("/state").json().get("sculpt").is_none());
 }

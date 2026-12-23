@@ -6,6 +6,7 @@ const SCANLINES: u32 = 512;
 const MAX_EVENTS: usize = 1_000_000;
 const MAX_TILE_CHECKS: usize = 1_000_000;
 const MAX_TILES: usize = 4096;
+const MAX_TILE_ROWS: u32 = 1_000_000;
 const UV_AREA_EPSILON: f64 = 1e-14;
 
 pub(super) struct Stats {
@@ -40,6 +41,10 @@ pub(super) fn inspect(mesh: &Mesh) -> Result<Stats, String> {
         }
         if area2(corners[0], corners[1], corners[2]).abs() <= UV_AREA_EPSILON {
             stats.zero += 1;
+            // A palette texture can color a whole triangle from one point.
+            if let Some(tile) = tile_of(corners[0]) {
+                occupied.insert(tile);
+            }
             continue;
         }
         positive.push(corners);
@@ -87,6 +92,13 @@ pub(super) fn inspect(mesh: &Mesh) -> Result<Stats, String> {
         .collect();
     stats.overlap = projected_overlap(&positive);
     Ok(stats)
+}
+
+/// The tile of one point. An upper edge belongs to the tile below it.
+fn tile_of(uv: Uv) -> Option<u32> {
+    let [u, v] = uv.map(|value| (value.ceil() - 1.0).max(0.0));
+    (uv.iter().all(|&value| value >= 0.0) && u < 10.0 && v < f64::from(MAX_TILE_ROWS))
+        .then(|| 1001 + u as u32 + 10 * v as u32)
 }
 
 fn area2([ax, ay]: Uv, [bx, by]: Uv, [cx, cy]: Uv) -> f64 {

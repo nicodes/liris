@@ -372,6 +372,11 @@ fn face_normal(points: &[Point]) -> Result<Point, String> {
     Ok(normal)
 }
 
+/// Texture coordinates for a mesh that has none: one column for each main axis.
+pub(super) fn projected_uv(position: Point, bounds: Bounds, axis: usize) -> Uv {
+    project(position, bounds, axis, [true; 3], 3.0)
+}
+
 fn project(position: Point, bounds: Bounds, axis: usize, projections: [bool; 3], count: f64) -> Uv {
     let [u, v] = match axis {
         0 => [1, 2],

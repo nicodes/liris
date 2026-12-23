@@ -1998,7 +1998,7 @@ pub enum ProjectEdit {
     SculptDense(Box<crate::sculpt_density::PreparedDenseMesh>),
     SculptModifiers(Box<crate::sculpt_modifiers::ModifierEdit>),
     SculptOrganic(Box<crate::sculpt_organic::OrganicEdit>),
-    PlaceGlb(GlbPlacement),
+    PlaceGlb(Box<GlbPlacement>),
     SetTexture(TexturePlacement),
     SetMeshMap(crate::MeshMapPlacement),
     ImportSheet(SheetImport),
@@ -2115,10 +2115,10 @@ impl ProjectEdit {
             .map_err(ProjectError::InvalidEdit)
     }
 
-    /// Prepares one binary glTF for placement without replacing an existing mesh.
+    /// Prepares a binary glTF model. Its objects join the scene of the project.
     pub fn place_glb(bytes: &[u8]) -> Result<Self, ProjectError> {
         GlbPlacement::new(bytes)
-            .map(Self::PlaceGlb)
+            .map(|model| Self::PlaceGlb(Box::new(model)))
             .map_err(ProjectError::InvalidEdit)
     }
 
@@ -4849,7 +4849,7 @@ impl ProjectFile {
                     .edit_document(revision, |edited| edited.set_sculpt_detail_source(source))?;
             }
             ProjectEdit::PlaceGlb(placement) => {
-                project.edit_document(revision, |edited| edited.apply_glb(placement))?;
+                project.edit_document(revision, |edited| edited.apply_glb(*placement))?;
             }
             ProjectEdit::SetTexture(placement) => {
                 project.edit_document(revision, |edited| edited.apply_texture(placement))?;

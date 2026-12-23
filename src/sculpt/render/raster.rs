@@ -137,6 +137,11 @@ impl Triangle {
         Some((depth, weights))
     }
 
+    /// Whether the camera sees the back of the triangle.
+    pub(super) fn faces_away(&self) -> bool {
+        self.facing < 0.0
+    }
+
     pub(super) fn surface_hit(&self, point: ScreenPoint) -> Option<(f64, Point, ScreenPoint)> {
         let (depth, weights) = self.coverage(point)?;
         Some((depth, weights, interpolated_uv(self.vertices, weights)))
@@ -188,6 +193,9 @@ impl RasterPrimitive for Triangle {
             } else {
                 [-1.0; 2]
             };
+            if textures.is_hole(self.material, uv) {
+                return;
+            }
             let rgb = match view {
                 View::Roughness | View::Metallic => [textures.scalar(self.material, uv, view); 3],
                 View::Material => {

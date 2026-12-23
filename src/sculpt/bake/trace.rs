@@ -225,18 +225,22 @@ impl Bvh {
             minimum: (EPSILON * 0.1).next_up(),
             cull_backfaces: false,
         };
-        self.trace(&ray, limit, false, cancelled).map(|hit| {
-            hit.filter(|hit| hit.distance < limit)
-                .map(|hit| hit.distance)
-        })
+        self.trace(&ray, limit, false, &|_| false, cancelled)
+            .map(|hit| {
+                hit.filter(|hit| hit.distance < limit)
+                    .map(|hit| hit.distance)
+            })
     }
 
+    /// The nearest triangle that the ray does not pass through. `open` tells for
+    /// a hit whether the triangle lets the ray through at that point.
     pub(in crate::sculpt) fn surface_hit(
         &mut self,
         origin: Point,
         direction: Point,
         limit: f64,
         ignored: u32,
+        open: &impl Fn(&Hit) -> bool,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Option<Hit>, String> {
         let ray = Ray {
@@ -247,7 +251,7 @@ impl Bvh {
             minimum: EPSILON * 0.1,
             cull_backfaces: false,
         };
-        self.trace(&ray, limit, false, cancelled)
+        self.trace(&ray, limit, false, open, cancelled)
             .map(|hit| hit.filter(|hit| hit.distance < limit))
             .map_err(|error| error.replace("Sculpt bake", "Sculpt path render"))
     }
@@ -258,6 +262,7 @@ impl Bvh {
         direction: Point,
         limit: f64,
         ignored: u32,
+        open: &impl Fn(&Hit) -> bool,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<bool, String> {
         let ray = Ray {
@@ -268,7 +273,7 @@ impl Bvh {
             minimum: EPSILON * 0.1,
             cull_backfaces: false,
         };
-        self.trace(&ray, limit, true, cancelled)
+        self.trace(&ray, limit, true, open, cancelled)
             .map(|hit| hit.is_some())
             .map_err(|error| error.replace("Sculpt bake", "Sculpt path render"))
     }
@@ -301,7 +306,13 @@ impl Bvh {
             minimum: -projection.frontal - tolerance,
             cull_backfaces: true,
         };
-        self.trace(&ray, projection.rear + tolerance, false, cancelled)
+        self.trace(
+            &ray,
+            projection.rear + tolerance,
+            false,
+            &|_| false,
+            cancelled,
+        )
     }
 
     fn trace(
@@ -309,6 +320,7 @@ impl Bvh {
         ray: &Ray,
         limit: f64,
         any_hit: bool,
+        open: &impl Fn(&Hit) -> bool,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Option<Hit>, String> {
         let mut closest = Hit {
@@ -322,7 +334,7 @@ impl Bvh {
             .enter(ray, closest.distance)
             .is_some()
         {
-            self.visit(self.root, ray, &mut closest, any_hit)?;
+            self.visit(self.root, ray, &mut closest, any_hit, open)?;
         }
         if self.remaining == 0 {
             return Err(work_error());
@@ -340,6 +352,7 @@ impl Bvh {
         ray: &Ray,
         closest: &mut Hit,
         any_hit: bool,
+        open: &impl Fn(&Hit) -> bool,
     ) -> Result<(), String> {
         match self.nodes[index].kind {
             NodeKind::Leaf { start, len } => {
@@ -359,6 +372,7 @@ impl Bvh {
                             || (!any_hit
                                 && hit.distance == closest.distance
                                 && hit.triangle < closest.triangle))
+                        && !open(&hit)
                     {
                         *closest = hit;
                         if any_hit {
@@ -382,7 +396,7 @@ impl Bvh {
                 }
                 for (near, child) in children.into_iter().flatten() {
                     if near <= closest.distance {
-                        self.visit(child, ray, closest, any_hit)?;
+                        self.visit(child, ray, closest, any_hit, open)?;
                         if any_hit && closest.triangle != u32::MAX {
                             return Ok(());
                         }

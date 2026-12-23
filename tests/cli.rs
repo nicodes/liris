@@ -7378,7 +7378,7 @@ fn sculpt_texture_slots_render_and_round_trip_with_history() {
     let texture_name = "--if-revision";
     assert_eq!(
         sculpt(&["describe", "set-texture"])["limits"]["maximum_textures"],
-        16
+        64
     );
     assert_eq!(
         sculpt(&["describe", "remove-texture"])["batch_example"][0]["op"],
@@ -20252,13 +20252,28 @@ fn sculpt_scene_glb_cli_uses_guarded_export_and_opens_named_objects() {
     assert_eq!(fs::read(&path).unwrap(), expected);
     assert!(!workspace.0.join("stale.glb").exists());
     assert!(!workspace.0.join("unavailable.glb").exists());
-    sculpt(&["import-scene-glb", "opened.json", "scene.glb"]);
+    let opened = sculpt(&["import", "opened.json", "scene.glb"]);
+    assert_eq!(opened["report"]["object_count"], 2);
+    assert!(opened["report"].get("skipped").is_none());
     let scene = sculpt(&["read-scene", "opened.json"]);
     assert_eq!(scene["objects"][0]["name"], "Body");
     assert_eq!(scene["objects"][1]["name"], "Cap");
     assert_eq!(scene["objects"][1]["parent"], scene["objects"][0]["id"]);
     assert_eq!(scene["objects"][1]["world"][1][3], 3.0);
-    reject(&["import-scene-glb", "opened.json", "scene.glb"]);
+    fs::copy(
+        workspace.0.join("opened.json"),
+        workspace.0.join("placed.json"),
+    )
+    .unwrap();
+    let placed = sculpt(&["place", "placed.json", "scene.glb"]);
+    assert_eq!(
+        placed["objects"],
+        json!([
+            {"id":"body-2","name":"Body","parent":null},
+            {"id":"cap-2","name":"Cap","parent":"body-2"}
+        ])
+    );
+    reject(&["import", "opened.json", "scene.glb"]);
     assert_eq!(sculpt(&["read-scene", "opened.json"]), scene);
 }
 
@@ -20311,7 +20326,10 @@ fn sculpt_glb_import_reopens_mesh_and_places_stdin_atomically() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert_eq!(sculpt(&["mesh", PROJECT]), mesh);
-    workspace.workspace_fails("sculpt", &["place", PROJECT, "asset.GLB"]);
+    let second = sculpt(&["place", PROJECT, "asset.GLB"]);
+    assert_eq!(second["objects"][0]["id"], "object-2");
+    sculpt(&["undo", PROJECT]);
+    assert_eq!(sculpt(&["mesh", PROJECT]), mesh);
     sculpt(&["undo", PROJECT]);
     assert!(workspace.inspect().get("sculpt").is_none());
 }

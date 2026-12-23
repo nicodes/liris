@@ -860,29 +860,6 @@ fn decode_pixels(
     Ok((width, height, rgba))
 }
 
-pub(super) fn decode_linear_texture_png(
-    bytes: &[u8],
-    dimensions: impl FnOnce(u32, u32) -> Result<(), String>,
-) -> Result<(u32, u32, Vec<u8>), String> {
-    check_chunks(bytes, false)?;
-    let mut decoder = png::Decoder::new_with_limits(
-        BufReader::new(Cursor::new(bytes)),
-        png::Limits {
-            bytes: 16 * 1024 * 1024,
-        },
-    );
-    decoder.set_ignore_text_chunk(true);
-    let info = decoder.read_header_info().map_err(decode_error)?;
-    validate_texture_dimensions(info.width, info.height)?;
-    dimensions(info.width, info.height)?;
-    if info.bit_depth != BitDepth::Eight
-        || !matches!(info.color_type, ColorType::Rgb | ColorType::Rgba)
-    {
-        return Err("GLB metallic-roughness PNG must use 8-bit RGB or RGBA pixels".into());
-    }
-    decode_pixels(decoder.read_info().map_err(decode_error)?)
-}
-
 pub(super) fn normalize_texture_png(bytes: &[u8]) -> Result<Image, String> {
     normalize_texture_png_checked(bytes, |_, _| Ok(()))
 }

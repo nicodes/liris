@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs::File,
     io::{self, Read},
     path::Path,
@@ -182,7 +182,6 @@ pub(super) const VERBS: &[&str] = &[
     "read-scene",
     "export-scene-glb",
     "export-animated-scene-glb",
-    "import-scene-glb",
     "import-animated-scene-glb",
     "edit-scene",
     "object-mesh",
@@ -258,13 +257,12 @@ pub(super) const TRANSFORM_OPTIONS: &[(&str, &str)] = &[
     ("rotate-z", "rotate_z"),
 ];
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"set_mesh","x":3,"scale":2,"rotate_z":90}]"#;
-pub(super) const SCOPE: &str = "One mesh per project. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. GLB interchange supports evaluated geometry, material groups, and embedded base-color, roughness, and metallic textures. USDZ exports the same mesh and maps in an editable USD scene.";
+pub(super) const SCOPE: &str = "A project holds one or more mesh objects. OBJ interchange preserves triangulated geometry, UVs, normals, and material names. Use embedded PNG textures for base color. GLB interchange supports evaluated geometry, material groups, and embedded base-color, roughness, and metallic textures. USDZ exports the same mesh and maps in an editable USD scene.";
 
 #[derive(Clone, Copy)]
 pub(crate) enum MeshInput {
     Obj,
     Glb,
-    SceneGlb,
     AnimatedSceneGlb(Option<f64>),
 }
 
@@ -272,14 +270,14 @@ impl MeshInput {
     pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Obj => ".obj",
-            Self::Glb | Self::SceneGlb | Self::AnimatedSceneGlb(_) => ".glb",
+            Self::Glb | Self::AnimatedSceneGlb(_) => ".glb",
         }
     }
 
     pub(crate) fn maximum(self) -> usize {
         match self {
             Self::Obj => OBJ_IMPORT_MAX_BYTES,
-            Self::Glb | Self::SceneGlb | Self::AnimatedSceneGlb(_) => liris::GLB_MAX_BYTES,
+            Self::Glb | Self::AnimatedSceneGlb(_) => liris::GLB_MAX_BYTES,
         }
     }
 
@@ -287,7 +285,6 @@ impl MeshInput {
         match self {
             Self::Obj => Document::from_obj(bytes),
             Self::Glb => Document::from_glb(bytes),
-            Self::SceneGlb => Document::from_scene_glb(bytes),
             Self::AnimatedSceneGlb(fps) => {
                 Document::from_animated_scene_glb(bytes, fps).map(|(doc, _)| doc)
             }
@@ -301,7 +298,7 @@ impl MeshInput {
         match self {
             Self::Obj => ProjectEdit::place_obj(bytes),
             Self::Glb => ProjectEdit::place_glb(bytes),
-            Self::SceneGlb | Self::AnimatedSceneGlb(_) => Err(liris::ProjectError::InvalidEdit(
+            Self::AnimatedSceneGlb(_) => Err(liris::ProjectError::InvalidEdit(
                 "A scene GLB opens as a new Sculpt project".into(),
             )),
         }
@@ -312,7 +309,9 @@ pub(super) fn mesh_import_help() -> Value {
     json!({
         "formats":["obj","glb"],
         "detection":"CLI detects binary glTF by its glTF magic bytes. Other input is parsed as OBJ.",
-        "glb_scope":"Static binary glTF 2.0 with one identity mesh node and triangle primitives. Embedded PNG maps on UV0 import as tile 1001. Base-color and metallic-roughness PNGs must match dimensions when both are present. A standalone metallic-roughness PNG uses the base color factor for a uniform base. Metallic-roughness factors are applied when a map is present. Factors alone do not create editable scalar channels. Its green channel restores editable roughness, blue restores editable metallic. Normal, occlusion and emissive maps are omitted. External resources are refused.",
+        "glb_scope":"Binary glTF 2.0 with embedded data, up to 128 meshes. Each mesh becomes one object with an id made from its name, and the parents stay. A node without a mesh only moves its children. PNG and JPEG textures, texture repeats, cutouts, factors, single-sided materials, sparse and quantized data are kept. A metallic-roughness texture becomes editable roughness and metallic channels. The answer has a report: objects, sizes, clips, and in skipped each optional part that Liris does not show. An error names the part of the file and what to do.",
+        "glb_refused":"External files, mesh compression, other extensions that the file marks as required, and meshes with a skeleton.",
+        "glb_place_behavior":"place adds the objects of the model to the scene. An id that is already in use gets a number. The answer lists the added objects.",
         "maximum_obj_bytes":OBJ_IMPORT_MAX_BYTES,"maximum_glb_bytes":liris::GLB_MAX_BYTES,
         "texture_pixel_budget":liris::SCULPT_TEXTURE_MAX_PIXELS,
         "glb_media_type":GLB_MEDIA_TYPE,
@@ -321,7 +320,8 @@ pub(super) fn mesh_import_help() -> Value {
     })
 }
 
-pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document> {
+/// Opens a new project. A GLB also gives a report of what the file holds.
+pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<(Document, Option<Value>)> {
     let [source] = args else {
         return Err("Expected liris sculpt import PROJECT SOURCE.obj|SOURCE.glb|-".into());
     };
@@ -329,21 +329,11 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
         .check_new_destination()
         .map_err(|error| error.to_string())?;
     let (format, bytes) = read_mesh(source)?;
-    format.open(&bytes)
-}
-
-pub(super) fn import_scene_glb(project: &ProjectFile, args: &[String]) -> Result<Document> {
-    let [source] = args else {
-        return Err("Expected liris sculpt import-scene-glb PROJECT SOURCE.glb|-".into());
-    };
-    project
-        .check_new_destination()
-        .map_err(|error| error.to_string())?;
-    let (format, bytes) = read_mesh(source)?;
-    if !matches!(format, MeshInput::Glb) {
-        return Err("Expected a binary glTF 2.0 scene file".into());
+    if matches!(format, MeshInput::Glb) {
+        let (document, report) = Document::from_glb_with_report(&bytes)?;
+        return Ok((document, Some(json!(report))));
     }
-    Document::from_scene_glb(&bytes)
+    Ok((format.open(&bytes)?, None))
 }
 
 pub(crate) fn animated_glb_import_rate(text: &str) -> Result<f64> {
@@ -395,6 +385,17 @@ pub(super) fn animated_glb_import_help() -> Value {
     })
 }
 
+/// Object ids before an edit, to find the ones that it adds.
+pub(super) fn object_ids(project: &ProjectFile) -> Result<BTreeSet<String>> {
+    let document = project.read().map_err(|error| error.to_string())?.document;
+    let scene = document.inspect_sculpt_scene()?;
+    Ok(scene
+        .objects
+        .iter()
+        .map(|object| object.id.to_owned())
+        .collect())
+}
+
 pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
     let [source] = args else {
         return Err(
@@ -426,7 +427,7 @@ fn read_mesh(source: &str) -> Result<(MeshInput, Vec<u8>)> {
         if bytes.len() > maximum {
             return Err(match format {
                 MeshInput::Obj => "OBJ input exceeds 8 MiB".into(),
-                MeshInput::Glb | MeshInput::SceneGlb | MeshInput::AnimatedSceneGlb(_) => {
+                MeshInput::Glb | MeshInput::AnimatedSceneGlb(_) => {
                     format!("GLB input exceeds {maximum} bytes")
                 }
             });
@@ -479,7 +480,7 @@ pub(super) fn glb_help() -> Value {
         "route":"GET [PROJECT_PREFIX]/export.glb?revision=N",
         "media_type":GLB_MEDIA_TYPE,
         "maximum_output_bytes":liris::GLB_MAX_BYTES,
-        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":16_777_216,"includes_all_maps":true},
+        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
         "file_response":["revision","output","bytes","format"],
         "scope":"Exports transformed mesh geometry with material groups and embedded PNG atlases. Base-color alpha is baked over the fallback material color for opaque output. Roughness and metallic are exported as linear data in the green and blue channels of a packed PNG when a scalar channel is present.",
         "formats":"A .glb filename selects binary glTF. Raw stdout defaults to OBJ. Use --format glb with - for binary glTF on stdout. Existing destinations are protected."
@@ -489,12 +490,11 @@ pub(super) fn glb_help() -> Value {
 pub(super) fn scene_glb_help() -> Value {
     json!({
         "route":"GET [PROJECT_PREFIX]/export-scene.glb?revision=N[&frame=N]",
-        "import_route":"POST /import-scene-glb",
-        "import_scope":"Opens one embedded static scene of up to 128 named or generated triangle mesh nodes as editable objects. Hierarchy and node transforms are retained. Transform-only nodes, external files, cameras, skinning, morphs, animation, unsupported material maps, and nondefault scalar factors without a packed map are refused.",
+        "import":"Use liris sculpt import. It opens a scene with one or more objects.",
         "media_type":GLB_MEDIA_TYPE,
         "maximum_output_bytes":liris::GLB_MAX_BYTES,
         "maximum_metadata_bytes":2 * 1024 * 1024,
-        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":16_777_216},
+        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432},
         "file_response":["revision","output","bytes","format","scene"],
         "scope":"Exports visible objects and their hierarchy as static Y-up geometry in meters. Object modifiers and rig deformation are baked. Use --frame to bake one exact animation frame. Hidden evaluator operands are excluded from geometry. Embedded textures include composited base color and packed roughness and metallic. The scene summary counts omitted tangent normal and ambient occlusion maps. Cameras, lighting, animation tracks and editable texture layers stay in the native project."
     })
@@ -582,7 +582,7 @@ pub(super) fn usd_help() -> Value {
         "studio_media_type":USD_ZIP_MEDIA_TYPE,
         "encodings":{"usd":"usda","usda":"usda"},
         "maximum_output_bytes":liris::USD_MAX_BYTES,
-        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":16_777_216,"includes_all_maps":true},
+        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
         "file_response":["revision","output","bytes","format","assets"],
         "scope":"Writes an editable standalone USDA scene with evaluated Y-up mesh geometry, normals, UVs, material bindings, opaque base color, roughness, metallic and assigned tangent normals and occlusion. PNG textures are saved in a relative companion directory when present. The normal and occlusion atlases retain 16-bit linear samples.",
         "formats":"Use a .usd or .usda destination. Use --format usd with - for a mesh that has no texture assets. Studio downloads a ZIP of model.usd and any companion textures. Extract it before opening the layer. Existing destinations are protected."
@@ -594,7 +594,7 @@ pub(super) fn usdz_help() -> Value {
         "route":"GET [PROJECT_PREFIX]/export.usdz?revision=N",
         "media_type":USDZ_MEDIA_TYPE,
         "maximum_output_bytes":liris::USDZ_MAX_BYTES,
-        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":16_777_216,"includes_all_maps":true},
+        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
         "file_response":["revision","output","bytes","format"],
         "scope":"Exports a portable USDZ with a USDA root layer, evaluated Y-up mesh geometry, indexed triangles, normals, UVs, material bindings, and embedded PNG atlas textures. Base color is opaque. Optional roughness and metallic are sampled from green and blue channels of a linear PNG. Assigned normal and occlusion maps are omitted.",
         "formats":"A .usdz filename selects USDZ. Use --format usdz with - for USDZ on stdout. Existing destinations are protected."
