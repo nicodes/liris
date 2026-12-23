@@ -715,6 +715,10 @@ impl Snapshot {
         to: u32,
         options: &SculptRenderOptions,
     ) -> Result<u64, ProjectError> {
+        let _textures = self
+            .document
+            .hold_sculpt_textures()
+            .map_err(ProjectError::InvalidDocument)?;
         let mut directory = SequenceDirectory::create(path)?;
         let mut size = 0;
         let mut failure = None;
@@ -770,6 +774,10 @@ impl Snapshot {
             fps: f64::from(clock.numerator) / f64::from(clock.denominator),
             bytes: 0,
         };
+        let _textures = self
+            .document
+            .hold_sculpt_textures()
+            .map_err(ProjectError::InvalidDocument)?;
         crate::CodecTools::discover()
             .and_then(|tools| {
                 tools.write_transparent_prores(path, &mut summary, &|frame| {
