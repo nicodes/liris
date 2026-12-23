@@ -40,6 +40,7 @@ fn specimen(protected: bool, dissolve: bool) -> Document {
                 denominator: 1,
             },
             video_stream_index: 0,
+            matrix: None,
             audio: None,
             transcript: None,
             speaker_aliases: Default::default(),

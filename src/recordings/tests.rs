@@ -76,6 +76,7 @@ fn fixture_source(bytes: &[u8]) -> RecordingSource {
         speaker_aliases: Default::default(),
         slate: Default::default(),
         video_stream_index: 0,
+        matrix: None,
         audio: Some(RecordingAudio {
             stream_index: 1,
             sample_rate: 48_000,
@@ -133,8 +134,11 @@ fn recording_edits_require_guards_and_preserve_exact_history() {
     let project = ProjectFile::new(scratch.0.join("edit.json"));
     let initial = project.create(Document::new(32, 32).unwrap()).unwrap();
     let source = fixture_source(&movie);
-    let attach =
-        || ProjectEdit::Recording(RecordingEdit::Attach(PreparedRecording(source.clone())));
+    let attach = || {
+        ProjectEdit::Recording(RecordingEdit::Attach(PreparedRecording::known(
+            source.clone(),
+        )))
+    };
     assert!(project.update(None, attach()).is_err());
     let saved = project.update(Some(initial.revision), attach()).unwrap();
     assert!(matches!(
@@ -147,7 +151,7 @@ fn recording_edits_require_guards_and_preserve_exact_history() {
         project
             .update(
                 Some(saved.revision),
-                ProjectEdit::Recording(RecordingEdit::Attach(PreparedRecording(duplicate))),
+                ProjectEdit::Recording(RecordingEdit::Attach(PreparedRecording::known(duplicate))),
             )
             .is_err()
     );
@@ -518,7 +522,9 @@ fn transcript_review_preserves_stable_speaker_identity_timing_and_history() {
     let attached = project
         .update(
             Some(initial.revision),
-            ProjectEdit::Recording(RecordingEdit::Attach(PreparedRecording(source.clone()))),
+            ProjectEdit::Recording(RecordingEdit::Attach(PreparedRecording::known(
+                source.clone(),
+            ))),
         )
         .unwrap();
     let initial = project

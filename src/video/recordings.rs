@@ -2,12 +2,14 @@ use std::path::Path;
 
 use liris::{
     ProjectEdit, ProjectError, ProjectFile,
-    recordings::{RecordingEdit, RecordingRoot},
+    recordings::{ColorMatrix, RecordingEdit, RecordingRoot},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{Result, argument, option};
+
+const MATRIX: &str = super::footage::MATRIX;
 
 pub(crate) const VERBS: &[&str] = &[
     "browse-recordings",
@@ -17,20 +19,44 @@ pub(crate) const VERBS: &[&str] = &[
     "recording-status",
     "preview-relink-recording",
     "relink-recording",
+    "set-recording-matrix",
     "remove-recording",
 ];
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
-    Browse { path: String },
-    Probe { path: String },
-    Attach { path: String, id: Option<String> },
+    Browse {
+        path: String,
+    },
+    Probe {
+        path: String,
+    },
+    Attach {
+        path: String,
+        id: Option<String>,
+        #[serde(default)]
+        matrix: Option<String>,
+    },
     List,
-    Status { id: String },
-    PreviewRelink { id: String, path: String },
-    Relink { id: String, path: String },
-    Remove { id: String },
+    Status {
+        id: String,
+    },
+    PreviewRelink {
+        id: String,
+        path: String,
+    },
+    Relink {
+        id: String,
+        path: String,
+    },
+    SetMatrix {
+        id: String,
+        matrix: String,
+    },
+    Remove {
+        id: String,
+    },
 }
 
 struct Command {
@@ -86,6 +112,12 @@ fn command(verb: &str) -> Option<Command> {
             true,
             "Relink to a byte-identical recording at a different path.",
         ),
+        "set-recording-matrix" => (
+            &["project", "id", "matrix"][..],
+            false,
+            true,
+            "Set the color matrix of a recording, if its colors are wrong. bt601 and bt709 win over the tag of the file. auto takes the tag, or bt601 if there is none: FFmpeg writes such files when it makes a video from pictures. It works for footage layers, scenes and episodes.",
+        ),
         "remove-recording" => (
             &["project", "id"][..],
             false,
@@ -113,6 +145,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "project" => ("project-file", true),
             "path" => ("root-relative-mov-or-mp4-path", true),
             "id" => ("recording-id", true),
+            "matrix" => (MATRIX, true),
             _ => ("root-relative-folder", false),
         };
         let upper = position.to_ascii_uppercase();
@@ -140,8 +173,9 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         ));
     }
     if verb == "attach-recording" {
-        syntax.push_str(" [--id ID]");
+        syntax.push_str(" [--id ID] [--matrix bt601|bt709|auto]");
         options.push(option("id", "recording-id", false));
+        options.push(option("matrix", MATRIX, false));
     }
     if spec.arguments.contains(&"project") {
         syntax.push_str(if spec.edit {
@@ -161,6 +195,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "relink-recording" => {
             "edit.json take day-one/take.mp4 --media-root ./footage --if-revision 1"
         }
+        "set-recording-matrix" => "edit.json take bt709 --if-revision 2",
         "remove-recording" => "edit.json take --if-revision 2",
         _ => unreachable!("recording verb"),
     };
@@ -190,6 +225,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let mut revision = None;
     let mut root = None;
     let mut id = None;
+    let mut matrix = None;
     for option in args[count..].chunks_exact(2) {
         match option[0].as_str() {
             "--if-revision" if project.is_some() && revision.is_none() => {
@@ -197,6 +233,9 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             }
             "--media-root" if spec.root && root.is_none() => root = Some(Path::new(&option[1])),
             "--id" if verb == "attach-recording" && id.is_none() => id = Some(option[1].clone()),
+            "--matrix" if verb == "attach-recording" && matrix.is_none() => {
+                matrix = Some(option[1].clone());
+            }
             _ => return Err(invalid()),
         }
     }
@@ -213,6 +252,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         "attach-recording" => Operation::Attach {
             path: args[1].clone(),
             id,
+            matrix,
         },
         "list-recordings" => Operation::List,
         "recording-status" => Operation::Status {
@@ -225,6 +265,10 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         "relink-recording" => Operation::Relink {
             id: args[1].clone(),
             path: args[2].clone(),
+        },
+        "set-recording-matrix" => Operation::SetMatrix {
+            id: args[1].clone(),
+            matrix: args[2].clone(),
         },
         "remove-recording" => Operation::Remove {
             id: args[1].clone(),
@@ -268,8 +312,12 @@ pub(crate) fn execute(
             return Ok(json!({"path":path,"entries":entries}));
         }
         Operation::Probe { path } => {
-            let source = root()?.probe(&path).map_err(invalid)?;
-            return Ok(json!({"source":source}));
+            let prepared = root()?.prepare(&path).map_err(invalid)?;
+            let mut result = json!({"source":prepared.source()});
+            if let Some(warning) = prepared.matrix_warning() {
+                result["warning"] = json!(warning);
+            }
+            return Ok(result);
         }
         _ => {}
     }
@@ -289,6 +337,7 @@ pub(crate) fn execute(
             .map(liris::recordings::RecordingSource::summary)
             .collect::<Vec<_>>()
     };
+    let mut warning = None;
     let edit = match operation {
         Operation::List => {
             return Ok(json!({
@@ -306,7 +355,9 @@ pub(crate) fn execute(
             let preview = new_path()?.preview_relink(source(&id)?, &path);
             return Ok(json!({"revision":snapshot.revision,"preview":preview}));
         }
-        Operation::Attach { path, id } => {
+        Operation::Attach { path, id, matrix } => {
+            let matrix = matrix.as_deref().unwrap_or("auto");
+            let matrix = ColorMatrix::parse(matrix).map_err(invalid)?;
             let root = new_path()?;
             let prepared = match id {
                 Some(id) => {
@@ -317,16 +368,26 @@ pub(crate) fn execute(
                 }
                 None => root.prepare(&path),
             };
-            RecordingEdit::Attach(prepared.map_err(invalid)?)
+            let prepared = prepared.map_err(invalid)?.with_matrix(matrix);
+            warning = prepared.matrix_warning();
+            RecordingEdit::Attach(prepared)
         }
         Operation::Relink { id, path } => RecordingEdit::Relink(
             new_path()?
                 .prepare_relink(source(&id)?, &path)
                 .map_err(invalid)?,
         ),
+        Operation::SetMatrix { id, matrix } => RecordingEdit::SetMatrix {
+            id,
+            matrix: ColorMatrix::parse(&matrix).map_err(invalid)?,
+        },
         Operation::Remove { id } => RecordingEdit::Remove(id),
         _ => unreachable!(),
     };
     let saved = project.update(expected_revision, ProjectEdit::Recording(edit))?;
-    Ok(json!({"revision":saved.revision,"recordings":summaries(&saved.document)}))
+    let mut result = json!({"revision":saved.revision,"recordings":summaries(&saved.document)});
+    if let Some(warning) = warning {
+        result["warning"] = json!(warning);
+    }
+    Ok(result)
 }

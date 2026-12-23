@@ -72,6 +72,11 @@ impl DissolvePicture {
         Ok(Self::new(&source.path, probed))
     }
 
+    /// Whether the recording does not say its color matrix.
+    pub(crate) fn no_matrix(&self) -> bool {
+        self.color.no_matrix()
+    }
+
     /// Checks that the recording has a picture for each frame of the dissolve.
     fn check_handles(
         &self,
@@ -739,7 +744,7 @@ fn episode_picture_filters(
     };
     // Repeat the exact first picture after normal phase sampling. Keep the continuing
     // program clock after this point for fades, overlay frames and the output stream.
-    let picture_filter = episode_picture_filter(size[0], size[1]);
+    let picture_filter = episode_picture_filter(&source.saved, size[0], size[1]);
     let filter = format!(
         "trim=end_pts={stop_pts},{phase},fps=fps={}/{}:start_time=0:round=near{hold},tpad=stop_mode=clone:stop={length},{picture_filter}",
         clock.numerator, clock.denominator,
@@ -747,10 +752,11 @@ fn episode_picture_filters(
     Ok((seek, filter))
 }
 
-fn episode_picture_filter(width: u32, height: u32) -> String {
+fn episode_picture_filter(recording: &RecordingSource, width: u32, height: u32) -> String {
     let size = super::fit_scale(&width.to_string(), &height.to_string(), 2);
     format!(
-        "scale={size}:{EPISODE_COLOR_SCALE},setsar=1,format=yuv420p,pad=w={width}:h={height}:x=(ow-iw)/2:y=(oh-ih)/2:color=black,setparams=range=limited:colorspace=bt709"
+        "{}scale={size}:{EPISODE_COLOR_SCALE},setsar=1,format=yuv420p,pad=w={width}:h={height}:x=(ow-iw)/2:y=(oh-ih)/2:color=black,setparams=range=limited:colorspace=bt709",
+        recording.matrix_filter()
     )
 }
 
@@ -851,6 +857,11 @@ mod tests {
         let Some(ffmpeg) = crate::test_ffmpeg::ffmpeg() else {
             return;
         };
+        let recording: crate::recordings::RecordingSource = serde_json::from_value(serde_json::json!({
+            "id":"take","path":"take.mp4","sha256":"0","byte_length":1,"duration_us":1,"width":96,"height":48,
+            "rotation":0,"time_base":{"numerator":1,"denominator":24},"fps":{"numerator":24,"denominator":1},"video_stream_index":0
+        }))
+        .unwrap();
         let source = "nullsrc=s=96x48:r=24,geq=lum='if(lt(X,24),29,if(lt(X,48),225,if(lt(X,72),94,141)))':cb='if(lt(X,24),128,if(lt(X,36),99,155))':cr='if(lt(X,24),128,if(lt(X,36),182,74))'";
         let render = |filter: &str| {
             let output = Command::new(&ffmpeg)
@@ -888,7 +899,10 @@ mod tests {
         for range in ["limited", "full"] {
             let tag = format!("setparams=range={range}");
             let preview = render(&tag);
-            let normalized = render(&format!("{tag},{}", episode_picture_filter(96, 48)));
+            let normalized = render(&format!(
+                "{tag},{}",
+                episode_picture_filter(&recording, 96, 48)
+            ));
             for channel in 0..3 {
                 let mut error = 0;
                 for (x, y) in [(12, 24), (36, 24), (60, 24), (84, 24)] {

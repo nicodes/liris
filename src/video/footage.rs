@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use liris::{
     Document, FootagePlacement, ProjectEdit, ProjectFile,
-    recordings::{PreparedRecording, RecordingRoot},
+    recordings::{ColorMatrix, PreparedRecording, RecordingRoot},
 };
 use serde_json::{Value, json};
 
@@ -10,8 +10,11 @@ use crate::{Result, argument, option};
 
 pub(crate) const VERB: &str = "place-recording";
 pub(crate) const CROP: &str = "crop-recording";
+/// What `--matrix` accepts.
+pub(super) const MATRIX: &str =
+    "bt601, bt709 or auto (the tag of the file, or bt601 without a tag)";
 const CROP_SYNTAX: &str = "PROJECT LAYER X,Y,WIDTH,HEIGHT|none [--if-revision N]";
-const SYNTAX: &str = "PROJECT LAYER RECORDING [--start FRAME] [--from FRAME] [--to FRAME | --frames N] [--rate PERCENT] [--reverse BOOL] [--crop X,Y,WIDTH,HEIGHT] [--x X] [--y Y] [--width W] [--height H] [--media-root DIR] [--if-revision N]";
+const SYNTAX: &str = "PROJECT LAYER RECORDING [--start FRAME] [--from FRAME] [--to FRAME | --frames N] [--rate PERCENT] [--reverse BOOL] [--crop X,Y,WIDTH,HEIGHT] [--x X] [--y Y] [--width W] [--height H] [--matrix bt601|bt709|auto] [--media-root DIR] [--if-revision N]";
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
     if verb == CROP {
@@ -48,6 +51,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 option("crop","x,y,width,height in pixels of the recording",false),
                 option("x","number",false),option("y","number",false),
                 option("width","positive-number",false),option("height","positive-number",false),
+                option("matrix",MATRIX,false),
                 option("media-root",crate::video::MEDIA_ROOT,false),
                 option("if-revision","nonnegative-integer",false),
             ],
@@ -63,6 +67,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "batch":"liris video apply takes place_recording with the same names. There, recording is the ID of a linked recording: use attach-recording first.",
             "size":"Without a position and size, the picture fits inside the artboard and is centred. With only --width or --height, it keeps its proportions.",
             "crop":"--crop 420,0,1080,1080 uses only this part of the picture. The layer size is then the size of this part. Change it later with crop-recording.",
+            "matrix":"--matrix sets the color matrix of a recording that is new to the project. It wins over the tag of the file. A file without a tag is bt601, and the answer has a warning. Change it later with set-recording-matrix.",
             "sound":"The sound of the recording is not placed. Extract it to a WAV and use liris audio place.",
             "render":"Render commands find the recording in LIRIS_MEDIA_ROOT or in the folder of the project, check its digest and stream it through FFmpeg.",
             "limits":{"picture_pixels":liris::PNG_MAX_PIXELS,"recordings":liris::recordings::MAX_RECORDINGS},
@@ -82,7 +87,7 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         id: layer.clone(),
         ..Default::default()
     };
-    let (mut root, mut revision) = (None, None);
+    let (mut root, mut revision, mut matrix) = (None, None, None);
     let mut seen = std::collections::HashSet::new();
     for flag in flags.chunks_exact(2) {
         let (name, value) = (flag[0].as_str(), &flag[1]);
@@ -112,6 +117,7 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
             "--y" => placement.y = number()?,
             "--width" => placement.width = number()?,
             "--height" => placement.height = number()?,
+            "--matrix" => matrix = Some(ColorMatrix::parse(value)?),
             "--media-root" => root = Some(PathBuf::from(value)),
             "--if-revision" => {
                 revision = Some(
@@ -134,6 +140,19 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         placement.recording = id;
         source
     };
+    let new = match (new, matrix) {
+        (Some(link), Some(matrix)) => Some(link.with_matrix(matrix)),
+        (None, Some(matrix))
+            if before.document.recording(&placement.recording)?.matrix != matrix =>
+        {
+            return Err(format!(
+                "The project already has the recording {:?}. Change its matrix for each use with set-recording-matrix",
+                placement.recording
+            ));
+        }
+        (new, _) => new,
+    };
+    let warning = new.as_ref().and_then(PreparedRecording::matrix_warning);
     let saved = file
         .update(
             revision.or(Some(before.revision)),
@@ -146,6 +165,9 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         .as_object_mut()
         .expect("result object")
         .extend(placed.as_object().expect("footage report").clone());
+    if let Some(warning) = warning {
+        result["warning"] = json!(warning);
+    }
     Ok(Some(result))
 }
 

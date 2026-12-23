@@ -621,6 +621,7 @@ mod tests {
                 denominator: 1,
             },
             video_stream_index: 0,
+            matrix: None,
             audio: Some(RecordingAudio {
                 stream_index: 1,
                 sample_rate: 48_000,

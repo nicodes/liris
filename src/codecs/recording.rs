@@ -43,6 +43,11 @@ impl RecordingColor {
         absent(&self.primaries) || absent(&self.transfer)
     }
 
+    /// Whether the recording does not say its color matrix.
+    pub(crate) fn no_matrix(&self) -> bool {
+        absent(&self.matrix)
+    }
+
     /// The same color, with BT.709 in place of a tag that the recording does not have.
     pub(crate) fn or_bt709(&self) -> Self {
         let mut color = self.clone();

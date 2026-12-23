@@ -63,7 +63,6 @@ struct Source {
     root: RecordingRoot,
     identity: Metadata,
     tools: CodecTools,
-    untagged_hd: bool,
     alpha: bool,
 }
 
@@ -74,6 +73,8 @@ struct Clip {
     /// Bits of the source time between two project frames.
     step: u64,
     crop: Option<[u32; 4]>,
+    /// The part of the filter that sets the color matrix.
+    matrix: &'static str,
 }
 
 struct Slot {
@@ -123,6 +124,7 @@ impl FootageMedia {
             offset_us: footage.offset_us,
             step: footage.step_us().to_bits(),
             crop: footage.crop,
+            matrix: recording.matrix_filter(),
         };
         let slot = {
             let mut slots = guard(&self.streams);
@@ -163,7 +165,7 @@ impl FootageMedia {
                 LEAD_IN
             };
             let start = index.saturating_sub(lead);
-            let mut stream = source.open(footage, start, (width, height))?;
+            let mut stream = source.open(footage, start, (width, height), slot.clip.matrix)?;
             stream.waiting = waiting;
             *current = Some(stream);
         }
@@ -233,9 +235,6 @@ impl Source {
             ));
         }
         Ok(Self {
-            // FFmpeg reads untagged pictures as BT.601. Untagged HD video is BT.709.
-            untagged_hd: matches!(color.matrix.as_deref(), None | Some("unknown"))
-                && recording.width.max(recording.height) >= 1280,
             alpha: probe.alpha,
             recording: recording.clone(),
             root,
@@ -265,6 +264,7 @@ impl Source {
         footage: &Footage,
         first: u32,
         (width, height): (u32, u32),
+        matrix: &str,
     ) -> Result<Stream, String> {
         let scratch = Scratch::new()?;
         let shown = footage.time_us(first);
@@ -279,11 +279,8 @@ impl Source {
             format!("crop=w={w}:h={h}:x={x}:y={y}:exact=1,")
         });
         let mut filter = format!(
-            "settb=AVTB,setpts=(PTS-{origin})/{speed},fps=fps={rate}/{scale}:start_time=0:round=up,tpad=stop=-1:stop_mode=clone,{crop}scale=w={width}:h={height}"
+            "{matrix}settb=AVTB,setpts=(PTS-{origin})/{speed},fps=fps={rate}/{scale}:start_time=0:round=up,tpad=stop=-1:stop_mode=clone,{crop}scale=w={width}:h={height}"
         );
-        if self.untagged_hd {
-            filter.push_str(":in_color_matrix=bt709");
-        }
         let (format, channels) = if self.alpha {
             ("rgba", 4)
         } else {
