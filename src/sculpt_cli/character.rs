@@ -110,11 +110,18 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         _ => return None,
     };
     let arguments = [vec![argument("project", "project-file", true)], arguments].concat();
-    Some(json!({
+    // attach calls it --to, and the others --object.
+    let takes_object = syntax.contains("[--object ID]") || syntax.contains("[--to ID]");
+    let mut description = json!({
         "verb":verb,"syntax":format!("liris sculpt {verb} PROJECT {syntax}"),
         "arguments":arguments,"options":options,"behavior":behavior,"examples":examples,
-        "object_default":"Leave the object out if only one object in the scene has a skeleton. Objects that hang from another object, such as a lamp in a hand, do not count.",
-    }))
+    });
+    if takes_object {
+        description["object_default"] = json!(
+            "Leave the object out if only one object in the scene has a skeleton. Objects that hang from another object, such as a lamp in a hand, do not count."
+        );
+    }
+    Some(description)
 }
 
 struct Flags<'a> {
