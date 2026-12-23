@@ -480,10 +480,10 @@ mod tests {
             &usvg::Resolvers::default(),
         )
         .unwrap();
-        let Plan(nodes) =
-            Plan::with_adjustments(tree.root(), &HashMap::new(), &NativeRasterAssets::default())
-                .unwrap()
-                .unwrap();
+        let assets = NativeRasterAssets::default();
+        let Plan(nodes) = Plan::with_adjustments(tree.root(), &HashMap::new(), &assets)
+            .unwrap()
+            .unwrap();
         let mut target = sk::Pixmap::new(16, 16).unwrap();
         let mut work = MAX_COMPOSITED_PIXELS;
         assert!(render_nodes(&nodes, sk::Transform::identity(), &mut target, &mut work).is_err());
