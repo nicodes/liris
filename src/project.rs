@@ -76,9 +76,10 @@ pub struct Snapshot {
     pub document: Document,
 }
 
-/// Writes a rendered PNG atomically to a new path.
-pub fn write_new_png(path: &Path, png: &[u8]) -> Result<(), ProjectError> {
-    store(path, png, false)
+/// Writes a complete export to a new path, or replaces the file there if
+/// `allow_replacing_exports` was called.
+pub fn write_export(path: &Path, bytes: &[u8]) -> Result<(), ProjectError> {
+    store(path, bytes, false)
 }
 
 impl Snapshot {
@@ -112,10 +113,8 @@ impl Snapshot {
                 "Publication package output requires a new .zip file".into(),
             ));
         }
-        if optional_metadata(path)?.is_some() {
-            return Err(ProjectError::InvalidEdit(
-                "Publication package output already exists".into(),
-            ));
+        if export_exists(path)? {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, report) = self
             .export_publication_package(options, plan, || false)
@@ -306,7 +305,7 @@ impl Snapshot {
         options: &crate::LayerCompExportOptions,
         project_stem: &str,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -375,7 +374,7 @@ impl Snapshot {
         path: &Path,
         allow_loss: bool,
     ) -> Result<(usize, crate::SketchDesignReport), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, report) = self
@@ -402,7 +401,7 @@ impl Snapshot {
         path: &Path,
         format: crate::PhotoshopFormat,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -620,7 +619,7 @@ impl Snapshot {
 
     /// Writes an OpenRaster export without replacing an existing file.
     pub fn write_ora(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -697,7 +696,7 @@ impl Snapshot {
         path: &Path,
         options: &SculptRenderOptions,
     ) -> Result<(usize, &'static str), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, projection) = self
@@ -724,7 +723,7 @@ impl Snapshot {
         path: &Path,
         options: &crate::SculptBakeOptions,
     ) -> Result<(usize, Option<crate::SculptBakeCoverage>), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (png, coverage) = self
@@ -743,7 +742,7 @@ impl Snapshot {
         tile: u32,
         map: crate::SculptMeshMap,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let png = self
@@ -763,7 +762,7 @@ impl Snapshot {
         channel: &str,
         layer: Option<&str>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let png = self
@@ -782,7 +781,7 @@ impl Snapshot {
         tile: u32,
         layer: &str,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let png = self
@@ -795,7 +794,7 @@ impl Snapshot {
 
     /// Writes an embedded binary glTF export without replacing an existing file.
     pub fn write_glb(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -812,7 +811,7 @@ impl Snapshot {
         path: &Path,
         frame: Option<u32>,
     ) -> Result<(usize, crate::SceneGlbSummary), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let export = self
@@ -829,7 +828,7 @@ impl Snapshot {
         path: &Path,
         range: crate::AnimatedGlbRange,
     ) -> Result<(usize, crate::AnimatedSceneGlbSummary), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let export = self
@@ -842,7 +841,7 @@ impl Snapshot {
 
     /// Writes an embedded USDZ export without replacing an existing file.
     pub fn write_usdz(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -855,7 +854,7 @@ impl Snapshot {
 
     /// Writes a standalone USD layer and its relative textures without replacing files.
     pub fn write_usd(&self, path: &Path) -> Result<(usize, Vec<String>), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let filename = path
@@ -911,7 +910,7 @@ impl Snapshot {
         path: &Path,
         options: crate::PublicationProofOptions,
     ) -> Result<(usize, crate::PublicationProof), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, proof) = self
@@ -928,7 +927,7 @@ impl Snapshot {
         path: &Path,
         options: crate::PublicationBookletOptions,
     ) -> Result<(usize, crate::PublicationBooklet), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, report) = self
@@ -945,7 +944,7 @@ impl Snapshot {
         path: &Path,
         options: crate::SlidePdfOptions<'_>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -962,7 +961,7 @@ impl Snapshot {
         path: &Path,
         options: crate::SlideGifOptions<'_>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -979,7 +978,7 @@ impl Snapshot {
         path: &Path,
         options: crate::SlideImagesOptions<'_>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -998,7 +997,7 @@ impl Snapshot {
         scale: u32,
         format: crate::SlideImageFormat,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let image = self
@@ -1011,7 +1010,7 @@ impl Snapshot {
 
     /// Writes an editable PowerPoint presentation without replacing an existing file.
     pub fn write_pptx(&self, path: &Path, visible: bool) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         self.write_powerpoint(path, visible, crate::PowerPointFormat::Presentation)
@@ -1101,7 +1100,7 @@ impl Snapshot {
         format: Delimiter,
         sheet: Option<&str>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1119,7 +1118,7 @@ impl Snapshot {
         sheet: &str,
         id: &str,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1132,7 +1131,7 @@ impl Snapshot {
 
     /// Writes an editable workbook without replacing an existing file.
     pub fn write_xlsx(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1162,7 +1161,7 @@ impl Snapshot {
         to: Option<usize>,
         format: MergeFormat,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1212,7 +1211,7 @@ impl Snapshot {
         format: crate::ColorFormat,
         collection: &str,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1229,7 +1228,7 @@ impl Snapshot {
         path: &Path,
         start: Option<&str>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let html = self
@@ -1242,7 +1241,7 @@ impl Snapshot {
 
     /// Exports a saved view from this snapshot without overwriting an existing file.
     pub fn write_artwork_view(&self, path: &Path, name: &str) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1278,7 +1277,7 @@ impl Snapshot {
         background: Option<&str>,
         quality: u8,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1297,7 +1296,7 @@ impl Snapshot {
         format: crate::PhotoExportFormat,
         quality: Option<u8>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1314,7 +1313,7 @@ impl Snapshot {
         path: &Path,
         options: &crate::PhotoSlidesOptions,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1332,7 +1331,7 @@ impl Snapshot {
         options: &crate::PhotoContactSheetOptions,
         page: Option<usize>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = match page {
@@ -1350,7 +1349,7 @@ impl Snapshot {
         path: &Path,
         page: Option<u16>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = match page {
@@ -1381,7 +1380,7 @@ impl Snapshot {
         id: &str,
         frame: u32,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let svg = self
@@ -1399,7 +1398,7 @@ impl Snapshot {
         id: &str,
         frame: u32,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let svg = self
@@ -1417,7 +1416,7 @@ impl Snapshot {
         track: &str,
         format: crate::CaptionFormat,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let text = self
@@ -1430,7 +1429,7 @@ impl Snapshot {
 
     /// Writes a photo XMP sidecar without replacing an existing file.
     pub fn write_xmp(&self, path: &Path, id: &str) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1447,7 +1446,7 @@ impl Snapshot {
         path: &Path,
         edit: crate::PhotoDevelopmentEdit,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1465,7 +1464,7 @@ impl Snapshot {
         options: AnimationOptions<'_>,
         loops: u32,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (png, summary) = self
@@ -1484,7 +1483,7 @@ impl Snapshot {
         loops: u32,
         direction: crate::WebpDirection,
     ) -> Result<crate::WebpExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, summary) = self
@@ -1502,7 +1501,7 @@ impl Snapshot {
         options: AnimationOptions<'_>,
         loops: u32,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, summary) = self
@@ -1533,7 +1532,7 @@ impl Snapshot {
         include_audio: bool,
         track: Option<&str>,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, summary) = self
@@ -1553,7 +1552,7 @@ impl Snapshot {
         include_audio: bool,
         track: Option<&str>,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let export = crate::Mp4Options {
@@ -1574,7 +1573,7 @@ impl Snapshot {
         export: crate::ProResOptions,
         track: Option<&str>,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         crate::CodecTools::discover()
@@ -1591,7 +1590,7 @@ impl Snapshot {
         start: Option<u32>,
         end: Option<u32>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = crate::CodecTools::discover()
@@ -1609,7 +1608,7 @@ impl Snapshot {
         allow_loss: bool,
         linked_audio: bool,
     ) -> Result<serde_json::Value, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, mut report) = self
@@ -1624,7 +1623,7 @@ impl Snapshot {
 
     /// Writes a portable OpenTimelineIO ZIP without replacing an existing file.
     pub fn write_otio(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1637,7 +1636,7 @@ impl Snapshot {
 
     /// Writes a portable FCPXML ZIP without replacing an existing file.
     pub fn write_fcpxml(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1699,7 +1698,7 @@ impl Snapshot {
         path: &Path,
         options: ContactSheetOptions<'_>,
     ) -> Result<ContactSheet, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, sheet) = self
@@ -1716,7 +1715,7 @@ impl Snapshot {
         path: &Path,
         options: OnionOptions<'_>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1734,7 +1733,7 @@ impl Snapshot {
         options: AnimationOptions<'_>,
         mode: LottieMode,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, summary) = self
@@ -1762,7 +1761,7 @@ impl Snapshot {
         }
         let sidecar = path.with_extension("json");
         for output in [path, sidecar.as_path()] {
-            if optional_metadata(output)?.is_some() {
+            if export_exists(output)? {
                 return Err(ProjectError::AlreadyExists(output.to_owned()));
             }
         }
@@ -1802,7 +1801,7 @@ impl Snapshot {
             .ok_or(ProjectError::InvalidPath("Invalid sprite sheet filename"))?;
         let json = path.with_extension("json");
         for entry in [path, json.as_path()] {
-            if optional_metadata(entry)?.is_some() {
+            if export_exists(entry)? {
                 return Err(ProjectError::AlreadyExists(entry.to_owned()));
             }
         }
@@ -1820,7 +1819,7 @@ impl Snapshot {
         path: &Path,
         options: SpriteSheetOptions<'_>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1833,7 +1832,7 @@ impl Snapshot {
 
     /// Writes standard MIDI without replacing an existing file.
     pub fn write_midi(&self, path: &Path, options: MidiOptions<'_>) -> Result<usize, ProjectError> {
-        if project_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_path_buf()));
         }
         let bytes = self
@@ -1846,7 +1845,7 @@ impl Snapshot {
 
     /// Writes a ZIP of aligned WAV stems without replacing an existing file.
     pub fn write_stems(&self, path: &Path, options: StemsOptions) -> Result<usize, ProjectError> {
-        if project_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_path_buf()));
         }
         let bytes = self
@@ -1906,7 +1905,7 @@ impl Snapshot {
         depth: WavDepth,
         bwf_from: Option<&str>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1925,7 +1924,7 @@ impl Snapshot {
         end: Option<u32>,
         depth: WavDepth,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -2327,7 +2326,7 @@ impl fmt::Display for ProjectError {
                     "Revision conflict. Current revision is {current_revision}"
                 )
             }
-            Self::AlreadyExists(path) => write!(f, "Project already exists: {}", path.display()),
+            Self::AlreadyExists(path) => f.write_str(&crate::export_file::exists_message(path)),
             Self::Storage {
                 action,
                 path,
@@ -3148,7 +3147,7 @@ impl ProjectFile {
     /// Checks the destination before preparing input. Creation repeats this
     /// check with the project lock held.
     pub fn check_new_destination(&self) -> Result<(), ProjectError> {
-        if project_metadata(&self.path)?.is_some() {
+        if project_metadata(&self.path)?.is_some() && export_exists(&self.path)? {
             return Err(ProjectError::AlreadyExists(self.path.clone()));
         }
         Ok(())
@@ -3171,16 +3170,7 @@ impl ProjectFile {
         let bytes = project.encode(MAX_FILE_BYTES as usize)?;
         let _lock = self.lock()?;
         self.check_new_destination()?;
-        match store(&self.path, &bytes, false) {
-            Err(ProjectError::Storage {
-                action: "write",
-                source,
-                ..
-            }) if source.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(ProjectError::AlreadyExists(self.path.clone()));
-            }
-            result => result?,
-        }
+        store(&self.path, &bytes, false)?;
         Ok(project.into_snapshot())
     }
 
@@ -5541,6 +5531,11 @@ fn verify_lock_path(file: &File, path: &Path) -> Result<(), ProjectError> {
     Ok(())
 }
 
+/// Whether an export must stop, because it would replace something.
+fn export_exists(path: &Path) -> Result<bool, ProjectError> {
+    crate::export_file::is_taken(path).map_err(storage("inspect", path))
+}
+
 fn optional_metadata(path: &Path) -> Result<Option<Metadata>, ProjectError> {
     match path.symlink_metadata() {
         Ok(metadata) => Ok(Some(metadata)),
@@ -5699,7 +5694,13 @@ fn store_tracked_limit_cancellable(
         if replace {
             fs::rename(&temp, path).map_err(&write_error)?;
         } else {
-            fs::hard_link(&temp, path).map_err(&write_error)?;
+            crate::export_file::publish(&temp, path).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    ProjectError::AlreadyExists(path.to_owned())
+                } else {
+                    write_error(error)
+                }
+            })?;
         }
         Ok(metadata)
     })();

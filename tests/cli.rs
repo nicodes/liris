@@ -625,6 +625,48 @@ fn episode_package_exports_verified_pinned_public_assets_and_refuses_changed_inp
 }
 
 #[test]
+fn exports_replace_a_file_only_with_overwrite_and_never_a_project() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    workspace.create_dot();
+    let output = workspace.0.join("poster.png");
+    let export = |target: &str, flags: &[&str]| {
+        workspace
+            .workspace_command("draw", &[&["export", PROJECT, target], flags].concat())
+            .output()
+            .unwrap()
+    };
+    assert!(export("poster.png", &[]).status.success());
+    let picture = fs::read(&output).unwrap();
+    fs::write(&output, "old").unwrap();
+    let refused = export("poster.png", &[]);
+    assert!(!refused.status.success());
+    let error = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        error.contains("Add --overwrite true to replace it"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&output).unwrap(), b"old");
+    assert!(
+        export("poster.png", &["--overwrite", "true"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&output).unwrap(), picture);
+
+    let project = fs::read(workspace.0.join(PROJECT)).unwrap();
+    fs::copy(workspace.0.join(PROJECT), workspace.0.join("other.svg")).unwrap();
+    let refused = export("other.svg", &["--overwrite", "true"]);
+    assert!(!refused.status.success());
+    assert_eq!(fs::read(workspace.0.join("other.svg")).unwrap(), project);
+    workspace.workspace_fails("draw", &["inspect", PROJECT, "--overwrite", "true"]);
+
+    let described = workspace.workspace_ok("audio", &["describe", "bounce"]);
+    let options = described["options"].as_array().unwrap();
+    assert!(options.iter().any(|option| option["name"] == "--overwrite"));
+}
+
+#[test]
 fn episode_product_insert_reopens_and_refreshes_only_the_approved_transparent_view() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use liris::{ProjectFile, episode::graphics::EpisodeGraphicsCompositor};

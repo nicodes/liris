@@ -286,10 +286,57 @@ fn stroke_style_help() -> Value {
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     let mut description = describe_details(workspace, verb)?;
     if let Some(verb) = command_verbs(workspace).find(|name| *name == verb) {
+        if writes_file(&description) {
+            let options = &mut description["options"];
+            if !options.is_array() {
+                *options = json!([]);
+            }
+            options
+                .as_array_mut()
+                .expect("a list of options")
+                .push(json!({"name":"--overwrite","type":"boolean","default":false,"required":false,
+                    "behavior":"Replace an existing file. The new file is complete before it replaces the old one. A project is never replaced."}));
+        }
         description["summary"] = json!(discovery_cli::summary(workspace, verb).text);
         description["syntax"] = json!(discovery_cli::full_syntax(workspace, verb, &description));
     }
     Ok(description)
+}
+
+/// Whether a command writes a new file, which `--overwrite true` can replace.
+fn writes_file(description: &Value) -> bool {
+    let has = |text: &Value, words: &[&str]| {
+        text.as_str()
+            .is_some_and(|text| words.iter().any(|word| text.contains(word)))
+    };
+    let list = |name: &str| description[name].as_array().into_iter().flatten();
+    if list("options").any(|option| option["name"] == "--overwrite") {
+        return false;
+    }
+    description["verb"] == "queue-episode-render"
+        || list("arguments")
+            .any(|item| has(&item["name"], &["output"]) && !has(&item["type"], &["material"]))
+        || list("options").any(|item| {
+            has(&item["type"], &["new-", "native-png-file"])
+                && has(&item["type"], &["file", "path", "zip"])
+        })
+}
+
+/// Takes `--overwrite true` out of a command that writes a file.
+fn take_overwrite(workspace: Workspace, input: &mut Vec<String>) -> Result<()> {
+    let Some(index) = input.iter().skip(1).position(|arg| arg == "--overwrite") else {
+        return Ok(());
+    };
+    if !describe_details(workspace, &input[0]).is_ok_and(|description| writes_file(&description)) {
+        return Ok(());
+    }
+    match input.get(index + 2).map(String::as_str) {
+        Some("true") => liris::allow_replacing_exports(),
+        Some("false") => {}
+        _ => return Err("--overwrite expects true or false".into()),
+    }
+    input.drain(index + 1..index + 3);
+    Ok(())
 }
 
 fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
@@ -6001,6 +6048,7 @@ fn run() -> Result<Option<Value>> {
     {
         return print_text(&help_cli::workspace(workspace));
     }
+    take_overwrite(workspace, &mut input)?;
     match input.as_slice() {
         [verb, flag] if matches!(flag.as_str(), "--help" | "-h") => {
             return Ok(Some(describe(workspace, verb)?));

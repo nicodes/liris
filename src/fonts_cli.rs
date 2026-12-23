@@ -4,7 +4,7 @@ pub(crate) mod labels;
 use std::{
     collections::BTreeMap,
     fs::{self, File, Metadata, OpenOptions},
-    io::{self, Read, Write as _},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -87,11 +87,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     if target == "-" {
         return crate::write_binary_stdout(svg.as_bytes());
     }
-    let mut file =
-        File::create_new(target).map_err(|error| format!("Cannot create {target}: {error}"))?;
-    file.write_all(svg.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|error| format!("Cannot write {target}: {error}"))?;
+    liris::write_export(Path::new(target), svg.as_bytes()).map_err(|error| error.to_string())?;
     Ok(Some(
         json!({"output":target,"bytes":svg.len(),"format":"svg"}),
     ))

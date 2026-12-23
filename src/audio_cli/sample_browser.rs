@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, Metadata, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Component, Path},
 };
 
@@ -392,17 +392,7 @@ fn place(project: &str, source: &str, mut flags: BTreeMap<&str, &str>) -> Result
 }
 
 fn write_new(path: &str, bytes: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)
-        .map_err(io_error)?;
-    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(path);
-        return Err(io_error(error));
-    }
-    Ok(())
+    liris::write_export(Path::new(path), bytes).map_err(|error| error.to_string())
 }
 
 fn io_error(error: io::Error) -> String {

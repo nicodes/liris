@@ -250,8 +250,8 @@ impl Snapshot {
         progress: impl FnMut(u32, u32),
         cancelled: impl FnMut() -> bool,
     ) -> Result<SculptPathReport, String> {
-        if output.symlink_metadata().is_ok() {
-            return Err("Sculpt path output already exists".into());
+        if crate::export_file::is_taken(output).map_err(|error| error.to_string())? {
+            return Err(crate::export_file::exists_message(output));
         }
         let (png, report) = self.resume_sculpt_path_png(directory, options, progress, cancelled)?;
         store(output, &png, false).map_err(|_| "Sculpt path output could not be saved")?;

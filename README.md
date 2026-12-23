@@ -4869,7 +4869,7 @@ liris video render scene.json cut.mov --from 0 --to 2 --quality 90
 liris video render scene.json - --format mov --audio none --background '#183452' > silent.mov
 ```
 
-The first command saves three frames with the same audio range as `opening.wav`, encoded as 16-bit stereo PCM. The second streams the whole timeline without audio. Use a new filename for shell redirection, which can overwrite a file. The CLI protects existing files when you pass a destination directly.
+The first command saves three frames with the same audio range as `opening.wav`, encoded as 16-bit stereo PCM. The second streams the whole timeline without audio. Use a new filename for shell redirection, which can overwrite a file. The CLI protects existing files when you pass a destination directly. Add `--overwrite true` to replace the file.
 
 MOV stores each frame as a JPEG. Quality ranges from 1 to 100 and defaults to 90. Transparent areas use black unless you set a background color. Use `--scale` and `--board` to choose the output size and artboard. The animation work limits and WAV range limits apply. The entire movie must fit in 32 MiB.
 
@@ -6543,7 +6543,7 @@ liris sculpt export stripe.json painted.usdz --if-revision 3
 liris sculpt export stripe.json painted.usd --if-revision 3
 ```
 
-A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file.
+A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file, unless you add `--overwrite true`.
 
 For editable USD text choose **Download standalone USD** in Studio. Extract the ZIP and keep `model.usd` alongside its texture folder. In the CLI, use a new `.usd` or `.usda` path. Both select USDA text with Y-up geometry in metres. Companion textures go into a separate folder named for the destination. Move the scene and folder together. A standalone scene can include tangent-space normal and ambient occlusion maps. Streaming to `-` requires a scene with no texture files.
 
