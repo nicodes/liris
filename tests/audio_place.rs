@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 mod support;
 
 const LENGTH: u64 = support::PULSE_FRAMES as u64;
