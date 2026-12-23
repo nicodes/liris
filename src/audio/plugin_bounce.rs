@@ -309,7 +309,7 @@ impl PreparedPluginBounce {
 
     pub(crate) fn apply(self, document: &mut Document, revision: u64) -> Result<(), String> {
         self.check(document, revision)?;
-        document.apply_wav(self.placement)
+        document.place_audio_clip(self.placement)
     }
 
     fn check(&self, document: &Document, revision: u64) -> Result<(), String> {

@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{
-    MAX_RASTER_EDIT_PIXELS, decode_rgba, digest, encode_image, pixel_count, validate_dimensions,
-};
+use super::{batch_pixels, decode_rgba, digest, encode_image, pixel_count, validate_dimensions};
 use crate::Document;
 
 mod lens;
@@ -312,10 +310,7 @@ impl Document {
         } else {
             2 * pixel_count(size[0], size[1]) * (1 + u64::from(originals))
         };
-        let next = processed + cost;
-        if next > MAX_RASTER_EDIT_PIXELS {
-            return Err("Lens correction exceeds the raster-edit pixel budget".into());
-        }
+        let next = batch_pixels("Lens correction", processed, cost)?;
         Ok((report, next))
     }
 
@@ -353,10 +348,7 @@ impl Document {
         let cost = (pixel_count(width, height)
             + pixel_count(plan.report.width, plan.report.height))
             * (1 + u64::from(originals));
-        let next = processed + cost;
-        if next > MAX_RASTER_EDIT_PIXELS {
-            return Err("Perspective crop exceeds the raster-edit pixel budget".into());
-        }
+        let next = batch_pixels("Perspective crop", processed, cost)?;
         Ok((plan, next))
     }
 
@@ -386,10 +378,7 @@ impl Document {
         }
         let cost = (pixel_count(raster.width, raster.height) + pixel_count(new_width, new_height))
             * (1 + u64::from(raster.original.is_some()));
-        let next = *processed + cost;
-        if next > MAX_RASTER_EDIT_PIXELS {
-            return Err("Crop or resize exceeds the raster-edit pixel budget".into());
-        }
+        let next = batch_pixels("Crop or resize", *processed, cost)?;
         self.remap_photo_pixels(target, |pixels, stride| {
             Ok(sample_pixels(pixels, stride, crop, target))
         })?;

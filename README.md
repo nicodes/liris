@@ -2979,7 +2979,7 @@ liris photo apply montage.json page.json
 
 Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It applies EXIF orientation, including mirrored orientations, before placing the pixels. It stores a normalized PNG and discards the original metadata. If the file has an ICC profile, Liris converts the colors to sRGB. CMYK and YCCK are unsupported. To export edited pixels, choose PNG or JPEG, or use OpenRaster for editable layers.
 
-Use any static PNG. Liris stores it as 8-bit RGBA in sRGB. If the file declares another color space, such as Display P3 or linear light, Liris converts the colors. Frames that FFmpeg writes from ordinary video keep their pixels. A picture with HDR color (PQ or HLG) is refused, because it needs a tone curve first. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. The images that one frame shows can have up to 360 million source pixels, counting each placement. Liris draws an image that is much smaller than its source from a reduced copy, and skips images outside the frame, so large cut-outs do not make a film slow.
+Use any static PNG. Liris stores it as 8-bit RGBA in sRGB. If the file declares another color space, such as Display P3 or linear light, Liris converts the colors. Frames that FFmpeg writes from ordinary video keep their pixels. A picture with HDR color (PQ or HLG) is refused, because it needs a tone curve first. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. The images that one frame shows can have up to 360 million source pixels, counting each placement. Liris draws an image that is much smaller than its source from a reduced copy, and skips images outside the frame, so a few large cut-outs do not make a film slow. Many of them on one frame do: a frame with 28 cut-outs of 1324 × 2320 pixels needs several seconds. Save them near the size at which the film shows them.
 
 Liris embeds each distinct normalized PNG once across the project and its history. The asset pool allows up to 128 ordinary images and 1,024 additional PNGs used only for footage, with a combined limit of 312 million source pixels. The project size limit still applies. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
 
@@ -4309,6 +4309,21 @@ Liris detects the file format from its contents. It reads PCM from AIFF and acce
 
 Use native FLAC for lossless 16-bit or 24-bit integer audio. Liris checks frame integrity and the audio checksum when present. The decoded WAV asset must fit within 1 GiB. Ogg FLAC, cover art and tags are outside this import workflow. A mono 24-bit WAV may omit the final padding byte if its declared size and all samples are intact.
 
+### Place a clip on a track
+
+`place` puts a sound at a sample, and one command can give the clip its track, part, level and fades. The answer names the track.
+
+```sh
+liris audio new beat.json
+liris audio place beat.json low kick.wav --start 0 --track drums
+liris audio place beat.json low-2 kick.wav --start 24000 --track drums --to 9600 --gain-db -3 --fade-out 480
+liris audio set-mix-track beat.json audio:drums --gain-db -6
+```
+
+The first `place` answers `{"action":"place","clip":"low","length":12000,"revision":1,"start":0,"track":"drums"}`. If the track does not exist, `place` creates it. Two clips cannot overlap on one track. `--from` and `--to` choose the part of the file, in its sample frames.
+
+Without `--track`, each clip gets a new track: `audio-1`, `audio-2` and so on. An earlier edit of the mixer does not change this. In a project with a video timeline, the clip goes to the first track that is free at its time. In a batch, `place_clip` takes the same settings as `track`, `from`, `to`, `gain_db`, `fade_in`, `fade_out` and `muted`, and the answer lists the new clips in `clips`.
+
 ### Record a take
 
 In **Audio**, use **Record** to capture a microphone or MIDI input at the playhead. **Start recording** asks for device access. Stop to preview the take, save a separate WAV or MIDI event log, keep it as a single edit or discard it. The first press of **Review latest** after a concurrent save lets you check the new revision. **Keep take** saves to that revision.
@@ -4467,7 +4482,7 @@ liris audio bounce recording.json cue.bwf --bwf-from take --start 120 --bit-dept
 
 ### Choose the output format and bit depth
 
-In Audio, **Export audio** offers WAV, BWF, AIFF and FLAC mixes, MIDI and WAV stems. For the CLI, use `.bwf` for Broadcast Wave, an `.aif`, `.aiff` or `.aifc` extension for AIFF or `.flac` for FLAC. Other filenames and standard output default to WAV. Pass `--format wav`, `--format bwf`, `--format aiff` or `--format flac` to override this choice. AIFF exports use AIFF-C for float and standard AIFF for integer samples. Video audio export uses WAV.
+In Audio, **Export audio** offers WAV, BWF, AIFF and FLAC mixes, MIDI and WAV stems. For the CLI, use `.bwf` for Broadcast Wave, an `.aif`, `.aiff` or `.aifc` extension for AIFF or `.flac` for FLAC. A name without an ending and standard output give WAV. An ending that Liris does not know, such as `.mp3`, is an error. Pass `--format wav`, `--format bwf`, `--format aiff` or `--format flac` to override this choice. AIFF exports use AIFF-C for float and standard AIFF for integer samples. Video audio export uses WAV.
 
 Choose **Bit depth** in **Export audio** in Audio or **Export WAV** in Video. The CLI accepts the same choices with `--bit-depth`. The default is 16-bit PCM. The mixer keeps the source precision until export. Integer formats round and clip peaks at full scale without dithering. Choose float to preserve peaks above full scale for further editing.
 
@@ -6757,7 +6772,7 @@ liris video place-recording film.json hero slash.mov
 liris video render film.json film.mp4
 ```
 
-A clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with `--repeat`. `--from` starts inside the clip, and `--speed 0.5` is slow motion. `--blend 0.2` moves the character over from the clip before in 0.2 seconds, while both clips run. Without it, the character jumps if the two clips do not meet in the same pose. If the project has no timeline, `play` makes one of 30 frames per second that is as long as the clip. For more clips, make it longer with `set-timeline`. `--stop` takes all clips of the character off the timeline. The pose of the project itself does not change.
+A clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with `--repeat`. `--from` starts inside the clip, and `--speed 0.5` is slow motion. `--blend 0.2` moves the character over from the clip before in 0.2 seconds, while both clips run. Without it, the character jumps if the two clips do not meet in the same pose. If the project has no timeline, `play` makes one of 30 frames per second that is as long as the clip. Each later clip makes it longer. If you give it another length with `set-timeline`, it keeps that length, and `play` refuses a `--frame` after its end. `--stop` takes all clips of the character off the timeline. The pose of the project itself does not change.
 
 `render-frames` takes the options of `render`, and `--first` and `--last` for a part of the timeline. A name that ends in `.mov` gives a ProRes 4444 movie with alpha, of any length. Any other name gives a new directory with one PNG for each frame. `place-recording` links the movie and shows what lies under its transparent parts. `place-sequence` stores the PNG files inside the project, so use it only for short clips. A camera with keys moves as in `render --frame`.
 

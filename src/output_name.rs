@@ -17,6 +17,7 @@ pub(crate) fn check(target: &str, format: &str, command: &str) -> Result<()> {
         "svg" => "liris draw export",
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "apng" => "liris draw render",
         "mp4" | "mov" => "liris video render",
+        "wav" | "aif" | "aiff" | "aifc" | "flac" | "bwf" | "m4a" => "liris audio bounce",
         "pdf" | "ai" => "liris draw export-vector-pdf",
         "sketch" => "liris canvas export-sketch",
         "penpot" => "liris canvas export-penpot",
