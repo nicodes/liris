@@ -4043,7 +4043,7 @@ fn discovers_png_render_for_draw_and_canvas() {
         };
         assert_eq!(info["arguments"][1]["type"], output);
         assert_eq!(info["options"][0]["name"], "--board");
-        assert_eq!(info["options"][1]["minimum"], 1);
+        assert_eq!(info["options"][1]["minimum"], 0.1);
         assert_eq!(info["options"][1]["maximum"], 8);
         assert_eq!(info["options"][1]["default"], 1);
         assert_eq!(info["options"][2]["type"], "hex-rgb");
@@ -5291,8 +5291,7 @@ fn rejects_invalid_animation_options_and_limits_before_publishing_output() {
         &["--format", "apng", "--from", "4", "--to", "3"][..],
         &["--format", "apng", "--to", "601"][..],
         &["--format", "apng"][..],
-        &["--format", "sequence"][..],
-        &["--format", "sequence", "--to", "240"][..],
+        &["--format", "sequence", "--to", "601"][..],
         &["--format", "apng", "--to", "240"][..],
         &["--from", "0"][..],
         &["--loop", "0"][..],

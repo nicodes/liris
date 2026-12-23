@@ -5293,6 +5293,7 @@ fn render_scale(value: &str) -> Result<f64> {
     value
         .parse::<f64>()
         .ok()
+        .filter(|_| value.starts_with(|first: char| first.is_ascii_digit()))
         .filter(|scale| (liris::PNG_MIN_SCALE..=f64::from(PNG_MAX_SCALE)).contains(scale))
         .ok_or_else(|| {
             format!(
