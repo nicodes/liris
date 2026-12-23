@@ -138,7 +138,7 @@ fn a_named_track_holds_clips_and_is_created_when_it_is_new() {
         .concat();
         folder.fails(&args)
     };
-    let error = fails(&["--track", "drums"]);
+    let error = fails(&["--track", "audio:drums"]);
     assert!(
         error.contains(&format!("\"low\" from 0 to {LENGTH}")),
         "{error}"

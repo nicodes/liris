@@ -663,6 +663,8 @@ impl Document {
         clip: &str,
         track: Option<&str>,
     ) -> Result<(), String> {
+        // The mixer calls the same track audio:ID.
+        let track = track.map(|id| id.strip_prefix("audio:").unwrap_or(id));
         // On a timeline the automatic layout packs clips too, as the saved layout does.
         if self.tracks.is_none() || (track.is_none() && self.timeline.is_some()) {
             return Ok(());
