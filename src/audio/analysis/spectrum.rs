@@ -172,7 +172,7 @@ impl Pitch {
 }
 
 /// Separate tones in a passage, from low to high. Noise has no such peaks.
-pub(super) fn tones(frames: &[[f32; 2]], rate: u32) -> Vec<Pitch> {
+pub(super) fn tones(frames: &[[f32; 2]], rate: u32, highest_hz: f64) -> Vec<Pitch> {
     const RANGE_DB: f64 = 40.0;
     const PROMINENCE: f64 = 16.0;
     let mut spectrum = Spectrum::new(PITCH_WINDOW);
@@ -205,7 +205,7 @@ pub(super) fn tones(frames: &[[f32; 2]], rate: u32) -> Vec<Pitch> {
     }
     let floor = strongest * 10.0_f64.powf(-RANGE_DB / 10.0);
     let mut found = Vec::new();
-    for bin in limit(30.0).max(3)..limit(5_000.0) {
+    for bin in limit(30.0).max(3)..limit(highest_hz) {
         let peak = weighted[bin];
         if peak < floor || (bin - 3..=bin + 3).any(|other| other != bin && weighted[other] >= peak)
         {
@@ -299,7 +299,7 @@ mod tests {
         for (sum, add) in mix.iter_mut().zip(sine(234.97, 0.05, 96_000)) {
             *sum = [sum[0] + add[0], sum[1] + add[1]];
         }
-        let tones = tones(&mix, 48_000);
+        let tones = tones(&mix, 48_000, 5_000.0);
         let kept = fundamentals(&tones, 6);
         assert!(tones.len() >= 5, "{tones:?}");
         assert!((kept[0].key() - 40.0).abs() < 0.04, "{kept:?}");

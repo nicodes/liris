@@ -7,10 +7,12 @@ use super::{
 };
 
 mod events;
+mod note;
 mod picture;
 mod report;
 mod spectrum;
 use events::{ClickFinder, Onset};
+pub use note::{NoteTest, TestedNote};
 use spectrum::{BandTrack, Pitch, THIRDS, Thirds};
 
 /// Longest measured range. Samples stay in memory for the pitch measurement.
@@ -420,7 +422,7 @@ impl Analysis {
     }
 
     fn tones(&self, section: Section) -> Vec<Pitch> {
-        spectrum::tones(&self.frames[section.from..section.to], self.rate)
+        spectrum::tones(&self.frames[section.from..section.to], self.rate, 5_000.0)
     }
 
     /// Written notes without a tone at their pitch or at the next two overtones.

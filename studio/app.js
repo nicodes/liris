@@ -17880,6 +17880,9 @@ const audioTime = frame => {
 
 const BEATS_BAR = 384, BEATS_STEP = 24
 const beatVoices = {kick:'Kick', snare:'Snare', hat:'Hat', bass:'Bass', keys:'Keys'}
+const beatVoiceName = voice => beatVoices[voice] ?? escape(voice)
+const beatNamedVoices = () => Object.keys(sequenceState().instruments || {}).filter(voice => !beatVoices[voice])
+const beatAllVoices = () => [...Object.keys(beatVoices), ...beatNamedVoices()]
 const beatPitchNames = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B']
 let audioView = 'clips', beatPatternId, beatNoteId, beatPlacementId, beatArrangementId
 let beatBar = 0, beatVoice = 'keys', beatOctave = 4, beatFocus = {}, beatMessage = ''
@@ -18048,7 +18051,7 @@ function beatGrid(pattern, piano) {
   return `<div class="beat-grid-scroll"><div class="beat-grid" id="beats-${grid}" role="group" aria-label="${piano ? 'Piano roll' : 'Drum step sequencer'}">
     <div class="beat-grid-row beat-ruler" aria-hidden="true"><span>${piano ? 'Pitch' : 'Step'}</span>${Array.from({length:16},(_,i)=>`<span>${i+1}</span>`).join('')}</div>
     ${rows.map(([voice,key], row) => {
-      const label = piano ? beatPitch(key) : beatVoices[voice]
+      const label = piano ? beatPitch(key) : beatVoiceName(voice)
       return `<div class="beat-grid-row ${piano && [1,3,6,8,10].includes(key % 12) ? 'beat-black-key' : ''}"><span>${label}</span>
         ${Array.from({length:16},(_,step) => {
           const id = `beats-${grid}-${row}-${step}`, note = noteCells.get((piano ? voice + key : voice) + ':' + step)
@@ -18071,11 +18074,11 @@ function beatNoteInspector(pattern) {
   if (note && !notes.includes(note)) notes.unshift(note)
   const picker = notes.length ? `<label class="beat-note-picker">Note<select id="beats-note-select">
     <option value="">Select a note</option>${notes.map(item => `<option value="${escape(item.id)}" ${item.id===note?.id?'selected':''}>
-      ${beatVoices[item.voice]}${['keys','bass'].includes(item.voice)?' '+beatPitch(item.key):''} · tick ${item.start} · ${escape(item.id)}</option>`).join('')}</select></label>` : ''
+      ${beatVoiceName(item.voice)}${!['kick','snare','hat'].includes(item.voice)?' '+beatPitch(item.key):''} · tick ${item.start} · ${escape(item.id)}</option>`).join('')}</select></label>` : ''
   if (!note) return picker + '<p class="beat-hint">Click a step to add a note. Select a note to change its timing, pitch or velocity.</p>'
   const id = beatDraftKey(pattern.id, note.id), values = {...note, velocity:note.velocity * 100, ...beatDraft('note', id)?.values}
-  return picker + beatControls('note', id, `${beatVoices[note.voice]} note`,
-    `<label>Voice<select name="voice">${Object.entries(beatVoices).map(([key,label])=>`<option value="${key}" ${key===values.voice?'selected':''}>${label}</option>`).join('')}</select></label>` +
+  return picker + beatControls('note', id, `${beatVoiceName(note.voice)} note`,
+    `<label>Voice<select name="voice">${beatAllVoices().map(key=>`<option value="${escape(key)}" ${key===values.voice?'selected':''}>${beatVoiceName(key)}</option>`).join('')}</select></label>` +
     beatInput('start','Start tick',values.start,0,beatPatternTicks(pattern)-1) +
     beatInput('length','Length (ticks)',values.length,1,beatPatternTicks(pattern)) +
     beatInput('key','MIDI key',values.key,0,127) +
@@ -18186,7 +18189,7 @@ function renderBeats() {
       ${beatGrid(pattern,false)}
       <div class="beat-section-title beat-piano-controls"><h3>Piano roll</h3>
         <button type="button" data-beats="note-tool" aria-haspopup="dialog" ${pattern.notes.some(note=>note.voice===beatVoice)?'':'disabled'}>Note tools…</button>
-        <label>Sound<select id="beats-voice"><option value="keys" ${beatVoice==='keys'?'selected':''}>Keys</option><option value="bass" ${beatVoice==='bass'?'selected':''}>Bass</option></select></label>
+        <label>Sound<select id="beats-voice">${['keys','bass',...beatNamedVoices()].map(voice=>`<option value="${escape(voice)}" ${beatVoice===voice?'selected':''}>${beatVoiceName(voice)}</option>`).join('')}</select></label>
         <label>Octave<select id="beats-octave">${Array.from({length:11},(_,i)=>`<option value="${i-1}" ${i-1===beatOctave?'selected':''}>${i-1}</option>`).join('')}</select></label></div>
       ${beatGrid(pattern,true)}
       ${beatNoteInspector(pattern)}
@@ -18767,7 +18770,7 @@ function loadBeatNoteToolSelection(session,selected) {
   const notes=(pattern?.notes ?? []).filter(note=>note.voice===session.voice)
     .sort((a,b)=>a.start-b.start || a.key-b.key || a.id.localeCompare(b.id))
   const label=$('#beats-note-tool-voice')
-  label.textContent=`${beatVoices[session.voice]} notes in ${pattern?.name ?? session.pattern}`
+  label.textContent=`${beatVoices[session.voice] ?? session.voice} notes in ${pattern?.name ?? session.pattern}`
   $('#beats-note-tool-form').elements.notes.replaceChildren(...notes.map(note=>
     new Option(`${beatPitch(note.key)} · tick ${note.start} · ${note.id}`,note.id,false,selected.includes(note.id))))
 }

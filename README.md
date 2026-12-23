@@ -4678,7 +4678,7 @@ liris audio bounce groove.json groove.wav
 
 Note and placement positions count ticks from zero. A quarter note lasts 96 ticks, a sixteenth lasts 24 and a bar of 4/4 lasts 384. The example produces four seconds at 120 BPM. Swing delays the second sixteenth of each pair by up to eight ticks. At 50% the hat moves from tick 24 to tick 28 in each bar. Only exact offbeats move. Notes must fit in their pattern before swing. A delayed note can ring across a placement boundary until the arrangement ends.
 
-Tempo accepts 10 to 522 BPM. CLI swing and velocity run from 0 to 1. Studio shows percentages. Pan ranges from −1 on the left to 1 on the right. Keys and bass use MIDI pitches 0 to 127, with 69 for A at 440 Hz. The three drum sounds have fixed timbres. All five voices are synthesized locally. Note IDs belong to their pattern. Inspect `audio.sequence` for the saved patterns, notes and placements.
+Tempo accepts 10 to 522 BPM. CLI swing and velocity run from 0 to 1. Studio shows percentages. Pan ranges from −1 on the left to 1 on the right. Keys and bass use MIDI pitches 0 to 127, with 69 for A at 440 Hz. The three drum sounds have fixed timbres. All five voices are synthesized locally. Define more voices with names of your own, as “Design an instrument and test one note” shows. Note IDs belong to their pattern. Inspect `audio.sequence` for the saved patterns, notes and placements.
 
 Without placements, the first pattern plays. Once you place a pattern, all unmuted placements play alongside recorded clips. Overlapping sounds mix together. Use `set-placement` to move or mute one occurrence. CLI tracks 0 through 15 correspond to tracks 1 through 16 in Studio. Remove placements before removing a pattern. A new sequence uses the existing project sample rate or starts at 48 kHz.
 
@@ -4851,6 +4851,50 @@ The default `--split voice` writes a type 1 file with a tempo track and a track 
 Stems cover the same sample range as the stereo bounce. Start is inclusive and end is exclusive. Each recorded clip has its own stereo WAV. Sequenced notes are grouped by instrument voice or, with `--group track`, by playlist track. Without placements the first pattern uses track 0. Track filenames use the one-based numbers shown in Studio. The ZIP includes `manifest.json` with the sample rate, depth, common range and filenames mapped to clip IDs, voice names or zero-based tracks.
 
 Line up all files at the same start. Muted sources contribute silence. Stems include gain, pan and fades. Use the default `32f` to preserve headroom when recombining. Integer stems at 16 or 24 bits round and clip independently. Each WAV can be up to 32 MiB, all WAVs together up to 128 MiB and the compressed ZIP up to 64 MiB. Shorten the range to export longer projects in parts. Use `-` for binary MIDI or ZIP on standard output.
+
+### Design an instrument and test one note
+
+A note names its voice. `kick`, `snare`, `hat`, `bass` and `keys` always have a sound. Any other name works after you define its instrument, and a project can hold 64 of them. An instrument is one JSON value: up to 32 layers of waves and noise that share an envelope, a filter, a pitch fall and a vibrato.
+
+Save this bell as `bell.json`:
+
+```json
+{
+  "gain_db": -14,
+  "layers": [
+    {"wave": "sine", "ratio": 0.5, "db": -8, "t60": 7},
+    {"wave": "sine", "t60": 4},
+    {"wave": "sine", "ratio": 1.2, "db": -4, "t60": 2.6, "cents": 3},
+    {"wave": "sine", "ratio": 2, "db": -3, "t60": 1.8},
+    {"wave": "sine", "ratio": 2.7, "db": -9, "t60": 0.9},
+    {"wave": "noise", "db": -20, "t60": 0.03, "band_hz": [3000, 9000]}
+  ],
+  "amp": {"attack_ms": 0, "ring": true}
+}
+```
+
+Test one note before you write a song with it. Then give the instrument a name and play it.
+
+```sh
+liris audio test-instrument bell.json --key 69
+liris audio new chimes.json
+liris audio set-instrument chimes.json bell bell.json
+liris audio add-pattern chimes.json loop --bars 2
+liris audio add-note chimes.json loop first --voice bell --start 0 --key 69
+liris audio add-note chimes.json loop second --voice bell --start 192 --key 64 --velocity 0.5
+liris audio test-instrument chimes.json bell --key 64 --velocity 0.5 --wav bell.wav
+liris audio analyze chimes.json
+```
+
+`test-instrument` answers with the level, the time to half of the peak, the time of a 60 dB fall, the brightness in `center_hz`, the level of each octave, and up to 12 separate tones. Each tone has its pitch, its ratio to the note, its level and its fall. Change the JSON and test again until the numbers are right.
+
+- `t60`, `decay_ms` and `release_ms` are all the time of a 60 dB fall. A layer without `t60` holds its level.
+- `ratio` follows the note, and `hz` stays at one frequency. A struck bell or a metal plate has ratios that are not whole numbers.
+- `amp.ring` lets a note sound until its layers are silent, whatever its length. Without it, the note falls in `release_ms` after its end. Both can sound past the end of a placed pattern, up to the end of the arrangement. Add an empty bar for the last tail.
+- `pitch` starts the note higher and lets it fall, as a drum does. `filter.semitones` does the same with the cutoff.
+- `soft_db` on a layer and `soft_semitones` on the filter make soft notes dull. That sounds more natural than a change of level alone.
+
+A full-scale wave has 0 dB, so an instrument with many layers needs a negative `gain_db`. `liris audio describe set-instrument` lists every field with examples of a bell, a deep drum, strings and a pluck. The result is always the same for the same project. Noise depends on the note ID, so two hits with different IDs differ a little. Studio plays named voices and shows them in the piano roll. Edit their layers with the CLI. MIDI export gives each named voice its own track and leaves out its sound.
 
 ### Change tempo and instrument sounds
 

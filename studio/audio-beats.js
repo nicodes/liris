@@ -1,4 +1,4 @@
-/* global $, mode, doc, busy, projectPrefix, beatVoices, sequenceState, audioPosition, roundedBeatTick,
+/* global $, mode, doc, busy, projectPrefix, beatVoices, beatAllVoices, beatVoiceName, sequenceState, audioPosition, roundedBeatTick,
           request, apply, reloadState, focusControl, say, escape */
 const BeatSettings = (() => {
   let session
@@ -7,7 +7,7 @@ const BeatSettings = (() => {
   const dialog = () => element('dialog')
   const active = () => session && dialog()?.open
   const chosen = () => current().instruments?.[element('voice').value] || {kind:'builtin'}
-  const choices = ['builtin','synth','sample']
+  const choices = ['builtin','synth','sample','layers']
   const report = text => { element('error').textContent = text || '' }
 
   function sync() {
@@ -71,16 +71,19 @@ const BeatSettings = (() => {
     element('attack').value = config.attack_ms ?? 4
     element('release').value = config.release_ms ?? 15
     element('gain').value = config.gain ?? 0.5
-    element('name').value = sample?.name ?? beatVoices[element('voice').value]
+    element('name').value = sample?.name ?? beatVoices[element('voice').value] ?? element('voice').value
     element('root').value = sample?.root_key ?? 60
     element('playback').value = sample?.playback ?? 'gate'
     element('file').value = ''
     element('origin').textContent = sample ? `Embedded sample: ${sample.name}` : ''
+    // Only the command line writes layers. Studio keeps them until another kind replaces them.
+    element('kind').querySelector('[value=layers]').disabled = saved.kind !== 'layers'
     showKind()
   }
 
   function voiceText(saved) {
     return saved.kind === 'sample' ? `sample ${saved.source.name}, root ${saved.source.root_key}, ${saved.source.playback}`
+      : saved.kind === 'layers' ? `${saved.layers.layers.length} layers`
       : saved.kind === 'synth' ? `${saved.synth.waveform} synth, gain ${saved.synth.gain}` : 'built-in instrument'
   }
 
@@ -96,6 +99,7 @@ const BeatSettings = (() => {
       element('base').textContent = `${current().bpm} BPM before the first point.`
       tempoRows(current().tempo_points || [])
     } else {
+      element('voice').innerHTML = beatAllVoices().map(voice => `<option value="${escape(voice)}">${beatVoiceName(voice)}</option>`).join('')
       element('voice').value = 'keys'
       loadVoice()
     }
@@ -139,6 +143,7 @@ const BeatSettings = (() => {
       } else {
         const voice = element('voice').value
         const kind = element('kind').value
+        if (kind === 'layers') throw Error('Change the layers of an instrument with liris audio set-instrument.')
         if (kind === 'builtin') change = {op:'reset_beat_instrument', voice}
         if (kind === 'synth') change = {
           op:'set_beat_synth', voice, synth:{
@@ -201,9 +206,9 @@ const BeatSettings = (() => {
             </fieldset>
             <fieldset id="beat-settings-instrument" hidden>
               <legend>Voice settings</legend>
-              <label>Voice <select id="beat-settings-voice">${Object.entries(beatVoices).map(([voice,label]) => `<option value="${voice}">${label}</option>`).join('')}</select></label>
+              <label>Voice <select id="beat-settings-voice"></select></label>
               <label>Instrument <select id="beat-settings-kind">
-                ${choices.map((kind, index) => `<option value="${kind}">${['Built-in','Synth','Sample'][index]}</option>`).join('')}
+                ${choices.map((kind, index) => `<option value="${kind}">${['Built-in','Synth','Sample','Layers'][index]}</option>`).join('')}
               </select></label>
               <fieldset id="beat-settings-synth" hidden>
                 <legend>Synth</legend>

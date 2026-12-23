@@ -44,7 +44,9 @@ pub use video_guides::{
     VideoGuideAxis, VideoGuideEdit, VideoGuideSettings, VideoGuideUnit,
 };
 mod audio;
-pub use audio::analysis::{ANALYSIS_MAX_SECONDS, Analysis, AnalysisOptions, TimePoint};
+pub use audio::analysis::{
+    ANALYSIS_MAX_SECONDS, Analysis, AnalysisOptions, NoteTest, TestedNote, TimePoint,
+};
 pub use audio::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
 pub use audio::{
     audition_sample, consolidate, plugin_bounce, punch, roundtrip, stereo_review, strip_silence,
@@ -271,18 +273,19 @@ pub use artboards::Artboard;
 use artboards::BoardPatch;
 pub use audio::{
     AIFF_IMPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB,
-    BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, FLAC_IMPORT_MAX_BYTES, MAX_MIX_BUSES,
-    MAX_MIX_SENDS, MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES,
-    MIDI_MAX_BYTES, MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ,
-    MIXER_MAX_RENDER_WORK, MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport,
-    MidiImportGroup, MidiImportSummary, MidiOptions, MidiRecording, MidiSplit, MidiSplitMode,
-    MidiTiming, MonitorFilterPlan, MonitorMeter, MonitorOptions, PCM_CAPTURE_FORMATS,
-    PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE, PCM_CAPTURE_MIN_RATE, PcmCapture,
-    RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES,
-    SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES,
-    SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
-    SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, SamplePlayback, StemsGroup,
-    StemsOptions, TEMPO_MAX_POINTS, WAV_IMPORT_MAX_BYTES, WavDepth, mixer_effect_catalog,
+    BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, FLAC_IMPORT_MAX_BYTES,
+    INSTRUMENT_MAX_LAYERS, MAX_MIX_BUSES, MAX_MIX_SENDS, MIDI_CAPTURE_MAX_BYTES,
+    MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES, MIXER_MAX_ECHO_MS,
+    MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ, MIXER_MAX_RENDER_WORK, MIXER_MIN_LOW_PASS_HZ,
+    MidiCapture, MidiDrums, MidiImport, MidiImportGroup, MidiImportSummary, MidiOptions,
+    MidiRecording, MidiSplit, MidiSplitMode, MidiTiming, MonitorFilterPlan, MonitorMeter,
+    MonitorOptions, PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE,
+    PCM_CAPTURE_MIN_RATE, PcmCapture, RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS,
+    SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_INSTRUMENTS,
+    SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS,
+    SEQUENCE_TICKS_PER_BAR, SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES,
+    SamplePlayback, StemsGroup, StemsOptions, TEMPO_MAX_POINTS, VOICE_MAX_NAME_BYTES,
+    WAV_IMPORT_MAX_BYTES, WavDepth, mixer_effect_catalog,
 };
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
 use boolean::BooleanMode;
@@ -2286,6 +2289,7 @@ impl Change {
                 "edit_arrangements"
                     | "set_tempo"
                     | "set_tempo_map"
+                    | "set_instrument"
                     | "set_beat_synth"
                     | "set_beat_sample_controls"
                     | "reset_beat_instrument"

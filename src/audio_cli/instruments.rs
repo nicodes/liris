@@ -8,6 +8,7 @@ use crate::{Result, argument, option};
 pub(crate) const VERBS: &[&str] = &[
     "read-beat-clock",
     "read-beat-instruments",
+    "set-instrument",
     "set-beat-sample",
     "set-beat-synth",
     "set-beat-sample-controls",
@@ -19,9 +20,17 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     let mut options = vec![option("if-revision", "nonnegative-integer", false)];
     if matches!(
         verb,
-        "set-beat-sample" | "set-beat-synth" | "set-beat-sample-controls" | "reset-beat-instrument"
+        "set-instrument"
+            | "set-beat-sample"
+            | "set-beat-synth"
+            | "set-beat-sample-controls"
+            | "reset-beat-instrument"
     ) {
-        args.push(argument("voice", "kick|snare|hat|bass|keys", true));
+        args.push(argument(
+            "voice",
+            "kick, snare, hat, bass, keys or any name",
+            true,
+        ));
     }
     let (syntax, example) = match verb {
         "read-beat-clock" => {
@@ -29,6 +38,17 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             ("PROJECT [--tick TICK]", "song.json --tick 192")
         }
         "read-beat-instruments" => ("PROJECT", "song.json"),
+        "set-instrument" => {
+            args.push(argument(
+                "instrument",
+                "instrument JSON, a file with it, or - for standard input",
+                true,
+            ));
+            (
+                "PROJECT VOICE INSTRUMENT_JSON|FILE|-",
+                "song.json bell bell.json",
+            )
+        }
         "set-beat-sample" => {
             args.push(argument("source", "audio-file-or-stdin", true));
             options.extend([
@@ -67,16 +87,23 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "reset-beat-instrument" => ("PROJECT VOICE", "song.json keys"),
         _ => return None,
     };
-    Some(json!({
+    let mut description = json!({
         "verb":verb,"syntax":format!("liris audio {verb} {syntax} [--if-revision N]"),
         "arguments":args,"options":options,"examples":[format!("liris audio {verb} {example}")],
         "sequencer":super::sequence_help(),
-    }))
+    });
+    if verb == "set-instrument" {
+        description["behavior"] = json!(
+            "Define the instrument of a voice from layers of waves and noise. Any number of notes can use it."
+        );
+        description["instrument"] = super::note::instrument_help();
+    }
+    Some(description)
 }
 
 pub(crate) fn run(verb: &str, project: &ProjectFile, input: &[String]) -> Result<Option<Value>> {
     let count = match verb {
-        "set-beat-sample" => 2,
+        "set-beat-sample" | "set-instrument" => 2,
         "set-beat-synth" | "set-beat-sample-controls" | "reset-beat-instrument" => 1,
         _ => 0,
     };
@@ -135,7 +162,12 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, input: &[String]) -> Result
         let bytes = super::read_input(&positional[1], BEAT_SAMPLE_MAX_BYTES, false)?;
         ProjectEdit::set_beat_sample(&bytes, voice, options).map_err(|error| error.to_string())?
     } else {
-        let change = if verb == "set-beat-synth" {
+        let change = if verb == "set-instrument" {
+            let instrument = super::note::read_instrument(&positional[1])?;
+            let instrument: Value = serde_json::from_str(&instrument)
+                .map_err(|error| format!("instrument: {error}"))?;
+            json!({"op":"set_instrument","voice":voice,"instrument":instrument})
+        } else if verb == "set-beat-synth" {
             let waveform = fields
                 .remove("--waveform")
                 .ok_or("set-beat-synth requires --waveform")?;

@@ -9,6 +9,7 @@ pub(crate) mod mix_range;
 pub(crate) mod mix_transfer;
 pub(crate) mod mixer;
 pub(crate) mod monitor;
+pub(crate) mod note;
 pub(crate) mod offline_clap;
 pub(crate) mod return_test;
 pub(crate) mod roundtrip;
@@ -71,6 +72,7 @@ pub(super) const VERBS: &[&str] = &[
     "place",
     "inspect",
     analyze::VERB,
+    note::VERB,
     "read-mixer",
     "read-clip-gain",
     "edit-clip-gain",
@@ -695,7 +697,11 @@ pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
     ];
     let note_opts = |required| {
         [
-            ("voice", "kick|snare|hat|bass|keys", required),
+            (
+                "voice",
+                "kick, snare, hat, bass, keys or a named instrument",
+                required,
+            ),
             ("start", "tick", required),
             ("length", "positive-ticks", false),
             ("key", "midi-key-0-through-127", false), // gitleaks:allow MIDI note range
@@ -1000,7 +1006,7 @@ pub(super) fn sequence_help() -> Value {
     json!({
         "state":"audio.sequence",
         "note_tools":note_tool_help(),
-        "operations":["set_tempo","set_tempo_map","set_beat_synth","set_beat_sample_controls","reset_beat_instrument","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","note_tool","place_pattern","set_placement","split_placement","remove_placement"],
+        "operations":["set_tempo","set_tempo_map","set_instrument","set_beat_synth","set_beat_sample_controls","reset_beat_instrument","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","note_tool","place_pattern","set_placement","split_placement","remove_placement"],
         "ticks_per_quarter":liris::SEQUENCE_TICKS_PER_QUARTER,
         "ticks_per_bar":liris::SEQUENCE_TICKS_PER_BAR,
         "defaults":{"sample_rate":48000,"bpm":120,"swing":0,"bars":1,"length":24,"key":60,"velocity":0.78,"pan":0,"track":0,"muted":false},
@@ -1016,12 +1022,14 @@ pub(super) fn sequence_help() -> Value {
             "maximum_sample_endpoint":liris::AUDIO_MAX_END
         },
         "work_budget":"Counts nonzero-velocity notes in unmuted placements or in the auditioned pattern. Sums their rendered lengths in sample frames, including overlaps.",
-        "voices":["kick","snare","hat","bass","keys"],
+        "voices":"kick, snare, hat, bass and keys always exist. Every other name needs set_instrument first.",
         "tempo_map":"Stepped song tempo changes use ascending absolute ticks. Set BPM before the first point with set-tempo. Replace the points with set-tempo-map and clear them with []. Linear or curved tempo is outside this workflow.",
         "maximum_tempo_points":liris::TEMPO_MAX_POINTS,
         "placement_trim":"Offset and length are in source pattern ticks. Trimming omits notes starting before the left edge and ends all notes at the right edge. Set --full-length true to restore the remaining pattern length.",
         "pitch":"The built-in kick, snare and hat have fixed pitch. Built-in bass and keys, local samples and custom synths follow the note key.",
-        "instruments":{"slots":["kick","snare","hat","bass","keys"],"maximum_sample_input_bytes":liris::BEAT_SAMPLE_MAX_BYTES,
+        "instruments":{"maximum":liris::SEQUENCE_MAX_INSTRUMENTS,"maximum_name_bytes":liris::VOICE_MAX_NAME_BYTES,
+            "layers":"Give a voice of any name its own instrument with set-instrument: up to 32 layers of waves and noise with envelopes, filter, vibrato and pitch fall. describe set-instrument lists the fields. test-instrument plays and measures one note. Notes ring on after their placement, up to the end of the arrangement.",
+            "maximum_sample_input_bytes":liris::BEAT_SAMPLE_MAX_BYTES,
             "samples":"Attach up to 10 seconds of local mono/stereo WAV, AIFF or FLAC at 44.1/48 kHz. Source is embedded. Gate ends at note-off or the clip edge. One-shot runs to the sample end or clip edge. Both are pitched from the root key.",
             "synth":"Set sine, triangle, saw or square with gain, attack and release. All voices share playlist mixer and stem routing.",
             "midi":"MIDI stores written pitches and stepped tempo. It cannot encode embedded samples, custom oscillator sounds, gain envelopes or one-shot tails."},

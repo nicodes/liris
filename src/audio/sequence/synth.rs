@@ -3,7 +3,15 @@
 
 use std::f64::consts::{FRAC_PI_4, TAU};
 
-use super::{Note, Sound, Voice, instrument};
+use super::super::{WavePool, wav::Wave};
+use super::{Instrument, Note, Voice, instrument, layers::LayerVoice};
+
+enum Sound {
+    BuiltIn,
+    Synth(instrument::Synth),
+    Sample { wave: Wave, step: f64 },
+    Layers(Box<LayerVoice>),
+}
 
 pub(super) struct Event {
     start: u32,
@@ -24,17 +32,36 @@ impl Event {
         gate_end: u32,
         note: &Note,
         rate: u32,
-        sound: Sound,
-    ) -> Self {
+        sound: Option<&Instrument>,
+        pool: &WavePool,
+    ) -> Result<Self, String> {
         let (right, left) = match note.pan {
             -1.0 => (0.0, 1.0),
             1.0 => (1.0, 0.0),
             pan => ((1.0 + pan) * FRAC_PI_4).sin_cos(),
         };
-        let seed = note.id.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-        }) ^ (note.voice as u64).wrapping_mul(0x9e3779b97f4a7c15);
-        Self {
+        let seed = name_hash(&note.id) ^ note.voice.seed().wrapping_mul(0x9e3779b97f4a7c15);
+        let sound = match sound {
+            None => Sound::BuiltIn,
+            Some(Instrument::Synth { synth }) => Sound::Synth(*synth),
+            Some(Instrument::Sample { source }) => Sound::Sample {
+                wave: pool
+                    .0
+                    .get(&source.asset)
+                    .ok_or("missing embedded beat sample")?
+                    .clone(),
+                step: source.step(note.key, rate),
+            },
+            Some(Instrument::Layers { layers }) => Sound::Layers(Box::new(LayerVoice::new(
+                layers,
+                f64::from(note.key),
+                note.velocity,
+                gate_end - start,
+                seed,
+                rate,
+            ))),
+        };
+        Ok(Self {
             start,
             end,
             duration: if matches!(sound, Sound::BuiltIn) {
@@ -48,11 +75,11 @@ impl Event {
             sample_period: f64::from(rate).recip(),
             seed,
             sound,
-        }
+        })
     }
 
-    fn sample(&self, index: u32) -> [f64; 2] {
-        match &self.sound {
+    fn sample(&mut self, index: u32) -> [f64; 2] {
+        match &mut self.sound {
             Sound::BuiltIn => [self.built_in(index); 2],
             Sound::Synth(config) => {
                 let elapsed = f64::from(index) * self.sample_period;
@@ -64,7 +91,8 @@ impl Event {
                     remaining,
                 ); 2]
             }
-            Sound::Sample { wave, step } => instrument::sample(wave, f64::from(index) * step),
+            Sound::Sample { wave, step } => instrument::sample(wave, f64::from(index) * *step),
+            Sound::Layers(voice) => voice.sample(index),
         }
     }
 
@@ -109,11 +137,19 @@ impl Event {
                 };
                 (0.46 * wave(phase) + overtone) * (-1.7 * t).exp() * attack(0.006) * release(0.022)
             }
+            // A project cannot name a voice without an instrument.
+            Voice::Named(_) => 0.0,
         }
     }
 }
 
-fn white_noise(seed: u64, index: u32) -> f64 {
+pub(super) fn name_hash(name: &str) -> u64 {
+    name.bytes().fold(0xcbf29ce484222325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
+pub(super) fn white_noise(seed: u64, index: u32) -> f64 {
     let mut value = seed.wrapping_add(u64::from(index).wrapping_mul(0x9e3779b97f4a7c15));
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
@@ -129,6 +165,10 @@ pub(in crate::audio) struct PatternMixer {
 impl PatternMixer {
     pub(in crate::audio) fn is_empty(&self) -> bool {
         self.events.is_empty()
+    }
+
+    pub(in crate::audio) fn last_frame(&self) -> u32 {
+        self.events.iter().map(|event| event.end).max().unwrap_or(0)
     }
 
     pub(super) fn new(mut events: Vec<Event>) -> Self {
@@ -153,7 +193,7 @@ impl PatternMixer {
             self.cursor += 1;
         }
         for index in &self.active {
-            let event = &self.events[*index];
+            let event = &mut self.events[*index];
             let start = block.max(event.start);
             let end = end.min(event.end);
             let destination = &mut frames[(start - block) as usize..(end - block) as usize];

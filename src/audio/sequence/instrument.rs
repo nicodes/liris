@@ -3,7 +3,7 @@ use std::f64::consts::TAU;
 use serde::{Deserialize, Serialize};
 
 use super::super::{Audio, WavPlacement, WavePool, pool::digest, wav::Wave};
-use super::{Document, Sequence, Voice};
+use super::{Document, Sequence, Voice, layers::LayeredInstrument};
 
 pub const BEAT_SAMPLE_MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SECONDS: u32 = 10;
@@ -142,7 +142,7 @@ impl Synth {
 }
 
 // Correct the two samples around a sharp oscillator transition.
-fn poly_blep(phase: f64, delta: f64) -> f64 {
+pub(super) fn poly_blep(phase: f64, delta: f64) -> f64 {
     if phase < delta {
         let t = phase / delta;
         2.0 * t - t * t - 1.0
@@ -159,6 +159,7 @@ fn poly_blep(phase: f64, delta: f64) -> f64 {
 pub(super) enum Instrument {
     Sample { source: SampleSource },
     Synth { synth: Synth },
+    Layers { layers: LayeredInstrument },
 }
 
 impl Instrument {
@@ -166,28 +167,9 @@ impl Instrument {
         match self {
             Self::Sample { source } => source.validate(),
             Self::Synth { synth } => synth.validate(),
+            Self::Layers { layers } => layers.validate(),
         }
     }
-
-    pub(super) fn sound(&self, pool: &WavePool, key: u8, rate: u32) -> Result<Sound, String> {
-        Ok(match self {
-            Self::Synth { synth } => Sound::Synth(*synth),
-            Self::Sample { source } => Sound::Sample {
-                wave: pool
-                    .0
-                    .get(&source.asset)
-                    .ok_or("missing embedded beat sample")?
-                    .clone(),
-                step: source.step(key, rate),
-            },
-        })
-    }
-}
-
-pub(super) enum Sound {
-    BuiltIn,
-    Synth(Synth),
-    Sample { wave: Wave, step: f64 },
 }
 
 pub(super) fn sample(wave: &Wave, position: f64) -> [f64; 2] {

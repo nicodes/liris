@@ -7,7 +7,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{AUDIO_MAX_END, Audio, Document, WavePool, analysis::Hit};
+use super::{
+    AUDIO_MAX_END, Audio, Document, WavePool,
+    analysis::{Hit, NoteTest},
+};
 use crate::{present, valid_layer_id};
 
 mod arrangements;
@@ -15,7 +18,10 @@ use arrangements::{ArrangementEdit, Arrangements};
 mod instrument;
 mod midi;
 pub use instrument::{BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, SamplePlayback};
-use instrument::{Instrument, Sound, Synth};
+use instrument::{Instrument, Synth};
+mod layers;
+pub use layers::INSTRUMENT_MAX_LAYERS;
+use layers::LayeredInstrument;
 mod midi_import;
 mod note_tools;
 pub(crate) use note_tools::NoteTool;
@@ -29,7 +35,10 @@ mod split_phrase;
 mod synth;
 use split_phrase::Continuity;
 mod unique;
+mod voice;
 use unique::MakePatternUnique;
+pub use voice::VOICE_MAX_NAME_BYTES;
+pub(crate) use voice::Voice;
 mod tempo;
 use synth::Event;
 pub(super) use synth::PatternMixer;
@@ -45,41 +54,9 @@ pub const SEQUENCE_MAX_PLACEMENTS: usize = 128;
 pub const SEQUENCE_MAX_EXPANDED_EVENTS: usize = 65_536;
 pub const SEQUENCE_MAX_EVENT_FRAMES: u64 = 32_000_000;
 pub const SEQUENCE_MAX_BARS: u32 = 16;
+pub const SEQUENCE_MAX_INSTRUMENTS: usize = 64;
 pub const SEQUENCE_MAX_NAME_BYTES: usize = 256;
 const TRACKS: u32 = 16;
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Voice {
-    Kick,
-    Snare,
-    Hat,
-    Bass,
-    Keys,
-}
-
-impl Voice {
-    pub(super) fn parse(name: &str) -> Result<Self, String> {
-        match name {
-            "kick" => Ok(Self::Kick),
-            "snare" => Ok(Self::Snare),
-            "hat" => Ok(Self::Hat),
-            "bass" => Ok(Self::Bass),
-            "keys" => Ok(Self::Keys),
-            _ => Err("expected kick, snare, hat, bass or keys voice slot".into()),
-        }
-    }
-
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::Kick => "kick",
-            Self::Snare => "snare",
-            Self::Hat => "hat",
-            Self::Bass => "bass",
-            Self::Keys => "keys",
-        }
-    }
-}
 
 type StemGroups = (
     std::collections::BTreeSet<Voice>,
@@ -260,6 +237,10 @@ pub(crate) enum SequenceEdit {
         voice: Voice,
         synth: Synth,
     },
+    SetInstrument {
+        voice: Voice,
+        instrument: LayeredInstrument,
+    },
     SetBeatSampleControls {
         voice: Voice,
         options: BeatSampleOptions,
@@ -401,21 +382,22 @@ impl Document {
         Ok(value)
     }
 
-    /// Inspect each stable Beats voice slot and its configured timbre.
+    /// Inspect the five built-in voices and each voice that the project names.
     pub fn read_beat_instruments(&self) -> serde_json::Value {
         let sequence = self
             .audio
             .as_ref()
             .and_then(|audio| audio.sequence.as_ref());
-        let voices = [
-            Voice::Kick,
-            Voice::Snare,
-            Voice::Hat,
-            Voice::Bass,
-            Voice::Keys,
-        ];
-        let slots = voices
+        let named = sequence.into_iter().flat_map(|sequence| {
+            sequence
+                .instruments
+                .keys()
+                .copied()
+                .filter(|voice| matches!(voice, Voice::Named(_)))
+        });
+        let slots = Voice::BUILT_IN
             .into_iter()
+            .chain(named)
             .map(|voice| {
                 let instrument = sequence.and_then(|sequence| sequence.instruments.get(&voice));
                 serde_json::json!({"voice":voice, "instrument":instrument.map_or_else(
@@ -495,6 +477,10 @@ impl Sequence {
             }
             SequenceEdit::SetBeatSynth { voice, synth } => {
                 self.instruments.insert(voice, Instrument::Synth { synth });
+            }
+            SequenceEdit::SetInstrument { voice, instrument } => {
+                self.instruments
+                    .insert(voice, Instrument::Layers { layers: instrument });
             }
             SequenceEdit::SetBeatSampleControls { voice, options } => {
                 let Some(Instrument::Sample { source }) = self.instruments.get_mut(&voice) else {
@@ -762,6 +748,7 @@ impl Sequence {
                 None => matches!(voice, Voice::Bass | Voice::Keys),
                 Some(Instrument::Synth { .. }) => true,
                 Some(Instrument::Sample { .. }) => keys[&voice].len() > 1,
+                Some(Instrument::Layers { layers }) => layers.plays_keys(),
             };
             let (start, end, gate) = self.event_span(&event, sequence_end, rate);
             if includes(event.track) && start < end {
@@ -775,6 +762,45 @@ impl Sequence {
             Ok(())
         })?;
         Ok(hits)
+    }
+
+    /// Plays one key of a voice alone.
+    pub(super) fn one_note(
+        &self,
+        pool: &WavePool,
+        rate: u32,
+        voice: &str,
+        test: NoteTest,
+    ) -> Result<PatternMixer, String> {
+        let voice = Voice::parse(voice)?;
+        let instrument = self.instruments.get(&voice);
+        if instrument.is_none() && matches!(voice, Voice::Named(_)) {
+            return Err(format!("project has no instrument {:?}", voice.name()));
+        }
+        if test.key > 127
+            || !(0.0..=1.0).contains(&test.velocity)
+            || !(0.001..=30.0).contains(&test.seconds)
+        {
+            return Err("a test note needs key 0 to 127, velocity 0 to 1 and 0.001 to 30 s".into());
+        }
+        let note = Note {
+            id: "note".into(),
+            voice,
+            start: 0,
+            length: 1,
+            key: test.key,
+            velocity: test.velocity,
+            pan: 0.0,
+        };
+        let gate = ((test.seconds * f64::from(rate)).round() as u32).max(1);
+        let stop = match instrument {
+            Some(Instrument::Sample { source }) => source.end(0, gate, u32::MAX, note.key, rate),
+            Some(Instrument::Layers { layers }) => layers.sounding_frames(gate, rate),
+            _ => gate,
+        };
+        Ok(PatternMixer::new(vec![Event::new(
+            0, stop, gate, &note, rate, instrument, pool,
+        )?]))
     }
 
     fn sample(&self, tick: u32, rate: u32) -> u32 {
@@ -892,8 +918,15 @@ impl Sequence {
             let clock = Clock::new(self.bpm, &self.tempo_points)?;
             let _ = self.clock.set(clock);
         }
-        for instrument in self.instruments.values() {
-            instrument.validate()?;
+        if self.instruments.len() > SEQUENCE_MAX_INSTRUMENTS {
+            return Err(format!(
+                "audio sequence supports at most {SEQUENCE_MAX_INSTRUMENTS} instruments"
+            ));
+        }
+        for (voice, instrument) in &self.instruments {
+            instrument
+                .validate()
+                .map_err(|error| format!("instrument {:?}: {error}", voice.name()))?;
         }
         if self.patterns.len() > SEQUENCE_MAX_PATTERNS
             || self.placements.len() > SEQUENCE_MAX_PLACEMENTS
@@ -927,6 +960,21 @@ impl Sequence {
             for note in &pattern.notes {
                 if !valid_layer_id(&note.id) || !note_ids.insert(&note.id) {
                     return Err(format!("invalid or duplicate note ID {:?}", note.id));
+                }
+                if matches!(note.voice, Voice::Named(_))
+                    && !self.instruments.contains_key(&note.voice)
+                {
+                    let names = Voice::BUILT_IN
+                        .iter()
+                        .chain(self.instruments.keys())
+                        .map(Voice::name)
+                        .collect::<std::collections::BTreeSet<_>>();
+                    return Err(format!(
+                        "note {:?} uses voice {:?}, which has no instrument. Define it with set_instrument, or use {}",
+                        note.id,
+                        note.voice.name(),
+                        names.into_iter().collect::<Vec<_>>().join(", ")
+                    ));
                 }
                 if note.length == 0
                     || note
@@ -1018,6 +1066,9 @@ impl Sequence {
                 source.end(start, gate, clip, event.note.key, rate)
             }
             Some(Instrument::Synth { .. }) => gate.min(self.sample(event.clip_end, rate)),
+            Some(Instrument::Layers { layers }) => {
+                start.saturating_add(layers.sounding_frames(gate - start, rate))
+            }
             None => gate,
         }
         .min(sequence_end);
@@ -1040,13 +1091,8 @@ impl Sequence {
             }
             let (start, end, gate) = self.event_span(&event, sequence_end, rate);
             if start < end && start < to && end > from {
-                let sound = self
-                    .instruments
-                    .get(&event.note.voice)
-                    .map(|instrument| instrument.sound(pool, event.note.key, rate))
-                    .transpose()?
-                    .unwrap_or(Sound::BuiltIn);
-                events.push(Event::new(start, end, gate, event.note, rate, sound));
+                let sound = self.instruments.get(&event.note.voice);
+                events.push(Event::new(start, end, gate, event.note, rate, sound, pool)?);
             }
             Ok(())
         })?;
@@ -1054,8 +1100,27 @@ impl Sequence {
     }
 }
 
+/// Plays one key of an instrument that is written as JSON.
+pub(super) fn one_note_of(
+    instrument: &str,
+    rate: u32,
+    test: NoteTest,
+) -> Result<PatternMixer, String> {
+    let layers: LayeredInstrument =
+        serde_json::from_str(instrument).map_err(|error| format!("instrument: {error}"))?;
+    layers.validate()?;
+    Sequence {
+        instruments: BTreeMap::from([(Voice::Keys, Instrument::Layers { layers })]),
+        ..Sequence::default()
+    }
+    .one_note(&WavePool::default(), rate, "keys", test)
+}
+
 #[cfg(test)]
 mod tests_beats;
+
+#[cfg(test)]
+mod tests_layers;
 
 #[cfg(test)]
 mod tests {

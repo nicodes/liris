@@ -11,22 +11,22 @@ const PHONE_HZ: f64 = 150.0;
 const LOW_HZ: f64 = 200.0;
 const HIGH_HZ: f64 = 2_000.0;
 
-fn number(value: f64, scale: f64) -> Value {
+pub(super) fn number(value: f64, scale: f64) -> Value {
     let rounded = (value * scale).round() / scale;
     json!(if rounded == 0.0 { 0.0 } else { rounded })
 }
 
-fn tenth(value: impl Into<Option<f64>>) -> Value {
+pub(super) fn tenth(value: impl Into<Option<f64>>) -> Value {
     value
         .into()
         .map_or(Value::Null, |value| number(value, 10.0))
 }
 
-fn milli(value: f64) -> Value {
+pub(super) fn milli(value: f64) -> Value {
     number(value, 1000.0)
 }
 
-fn decibels(power: f64) -> f64 {
+pub(super) fn decibels(power: f64) -> f64 {
     10.0 * power.max(1e-10).log10()
 }
 
@@ -34,7 +34,7 @@ fn whole_db(power: f64) -> Value {
     json!(decibels(power).round() as i64)
 }
 
-fn pitch_name(pitch: Pitch) -> String {
+pub(super) fn pitch_name(pitch: Pitch) -> String {
     let key = pitch.key().round();
     let cents = ((pitch.key() - key) * 100.0).round();
     let name = spectrum::note_name(key as i32);
