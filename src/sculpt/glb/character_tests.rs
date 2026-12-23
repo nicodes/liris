@@ -553,7 +553,29 @@ fn sculpt_plays_clips_on_the_timeline_and_renders_the_frames() {
     assert_near(at(&document, 8), still(0.0));
     assert_near(bounds(&document, "leg"), still(0.0));
 
+    // A blend starts in the pose of the clip before and ends in the new one.
+    play(&mut document, json!({"frame":0,"clip":"Kick","from":1.0})).unwrap();
+    document
+        .edit(&[json!({"op":"sculpt_animation","edit":{"operations":[
+            {"action":"remove_clip_key","object":"leg","frame":4}]}})])
+        .unwrap();
+    play(
+        &mut document,
+        json!({"frame":8,"clip":"Kick","speed":0.01,"blend":0.5}),
+    )
+    .unwrap();
+    assert_near(at(&document, 7), still(1.0));
+    assert_near(at(&document, 8), still(1.0));
+    assert_near(at(&document, 12), still(0.005));
+    let halfway = at(&document, 10);
+    assert_ne!(halfway, at(&document, 8));
+    assert_ne!(halfway, at(&document, 12));
+
     for (key, expected) in [
+        (
+            json!({"frame":0,"clip":"Kick","blend":-1}),
+            "from 0 to 60 seconds",
+        ),
         (json!({"frame":0,"clip":"Jump"}), "no clip \"Jump\""),
         (
             json!({"frame":0,"clip":"Kick","from":2}),

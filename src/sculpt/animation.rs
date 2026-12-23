@@ -170,6 +170,16 @@ pub struct SculptClipKey {
     /// Starts again at the end. Without it, the last moment stays.
     #[serde(default)]
     pub repeat: bool,
+    /// Seconds of the timeline in which the character moves over from the clip before.
+    #[serde(default, skip_serializing_if = "no_blend")]
+    pub blend: f64,
+}
+
+/// The longest blend, in seconds.
+const MAX_BLEND: f64 = 60.0;
+
+fn no_blend(seconds: &f64) -> bool {
+    *seconds == 0.0
 }
 
 const fn normal_speed() -> f64 {
@@ -186,6 +196,16 @@ impl SculptClipKey {
         } else {
             seconds.clamp(0.0, length)
         }
+    }
+
+    /// How much of the clip a frame shows, from 0 to 1. It starts and ends slowly.
+    fn part(&self, frame: u32, frames_per_second: f64) -> f64 {
+        let passed = f64::from(frame.saturating_sub(self.frame)) / frames_per_second;
+        if passed >= self.blend {
+            return 1.0;
+        }
+        let part = passed / self.blend;
+        part * part * 2.0_f64.mul_add(-part, 3.0)
     }
 }
 
@@ -449,6 +469,11 @@ impl SculptAnimation {
                 if !(0.01..=100.0).contains(&key.speed) {
                     return Err("The speed of a Sculpt clip must be from 0.01 to 100".into());
                 }
+                if !(0.0..=MAX_BLEND).contains(&key.blend) {
+                    return Err(format!(
+                        "The blend of a Sculpt clip must be from 0 to {MAX_BLEND} seconds"
+                    ));
+                }
             }
         }
         for (object, tracks) in &self.bones {
@@ -634,12 +659,23 @@ impl Document {
         if !animation.clips.is_empty() {
             let frames_per_second = self.require_timeline()?.fps;
             for (object, keys) in &animation.clips {
-                let Some((key, _)) = bracket(keys, frame) else {
-                    continue;
-                };
-                let length = self.sculpt_clip_seconds(object, &key.clip)?;
-                let seconds = key.seconds(frame, length, frames_per_second);
-                self.show_sculpt_clip(object, &key.clip, seconds)?;
+                // Before the first clip, the character shows its first moment.
+                let started = keys.partition_point(|key| key.frame <= frame).max(1);
+                // The newest clip first, then the older ones that still show through it.
+                let mut shown = Vec::new();
+                for key in keys.iter().take(started).rev() {
+                    let length = self.sculpt_clip_seconds(object, &key.clip)?;
+                    let time = super::rigging::RigClipTime {
+                        clip: key.clip.clone(),
+                        seconds: key.seconds(frame, length, frames_per_second),
+                    };
+                    let part = key.part(frame, frames_per_second);
+                    shown.push((time, part));
+                    if part >= 1.0 {
+                        break;
+                    }
+                }
+                self.show_sculpt_clips(object, shown)?;
             }
         }
         for (object, tracks) in &animation.bones {
