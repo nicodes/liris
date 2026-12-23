@@ -8268,6 +8268,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_project_that_does_not_open_never_replaces_one_that_does() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("art.json");
+        let file = ProjectFile::new(&path);
+        file.create(Document::new(20, 20).unwrap()).unwrap();
+        file.update(
+            Some(0),
+            batch(vec![
+                json!({"op":"create","id":"box","kind":"rectangle","x":0,"y":0,"width":8,"height":8,"fill":"#dd3519"}),
+            ]),
+        )
+        .unwrap();
+        let before = fs::read(&path).unwrap();
+        // The edit is right, but one part of the file that it writes is not.
+        let broken = |from: &str, to: &str| {
+            let text = std::str::from_utf8(&before).unwrap();
+            assert!(text.contains(from), "{text}");
+            EncodedProject {
+                bytes: text.replace(from, to).into_bytes(),
+                sounds: None,
+            }
+        };
+        for encoded in [
+            broken("\"id\":\"box\"", "\"id\":\"\""),
+            broken("\"revision\":1", "\"revision\":-1"),
+        ] {
+            let error = file.publish(&encoded, true).unwrap_err().to_string();
+            assert!(error.starts_with("Nothing was saved"), "{error}");
+            assert_eq!(fs::read(&path).unwrap(), before);
+
+            let new = workspace.0.join("new.json");
+            let error = ProjectFile::new(&new).publish(&encoded, false);
+            assert!(matches!(error, Err(ProjectError::Unreadable(_))));
+            assert!(!new.exists());
+        }
+        file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(file.read().unwrap().revision, 2);
+    }
+
+    #[test]
     fn a_missing_or_changed_sound_file_is_named_in_the_error() {
         let workspace = TestDirectory::new();
         let path = workspace.0.join("song.json");
