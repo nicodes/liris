@@ -4,6 +4,7 @@ use serde::Serialize;
 use super::{
     AnimationOptions, AnimationPlan,
     draw::{Scene, draw_frames, spread},
+    pen::{MUTED, PAPER, Pen},
 };
 use crate::{
     Document, JPEG_MAX_BYTES,
@@ -19,10 +20,6 @@ const DEFAULT_FRAMES: u32 = 12;
 const WIDTH: u32 = 1536;
 const GAP: u32 = 8;
 const LABEL: u32 = 22;
-const DOT: u32 = 2;
-const PAPER: [u8; 4] = [24, 24, 27, 255];
-const INK: [u8; 4] = [255, 255, 255, 255];
-const MUTED: [u8; 4] = [161, 161, 170, 255];
 
 /// Frames and layout of a contact sheet.
 #[derive(Clone, Copy, Debug, Default)]
@@ -130,15 +127,11 @@ impl Document {
                     sheet[start..start + line.len()].copy_from_slice(line);
                 }
                 let seconds = f64::from(frame.number) / cell.fps;
-                let mut pen = Pen {
-                    sheet: &mut sheet,
-                    width,
-                    right: left + cell.width,
-                    x: left,
-                    y: top + cell.height + 5,
-                };
-                pen.write(&frame.number.to_string(), INK);
-                pen.write(&format!("  {seconds:.2}s"), MUTED);
+                let mut pen = Pen::at(&mut sheet, width, left, top + cell.height + 5);
+                pen.right = left + cell.width;
+                pen.write(&frame.number.to_string());
+                pen.color = MUTED;
+                pen.write(&format!("  {seconds:.2}s"));
                 listed.push(ContactSheetFrame {
                     frame: frame.number,
                     seconds: (seconds * 1000.0).round() / 1000.0,
@@ -160,59 +153,6 @@ impl Document {
             bytes: data.len() as u64,
         };
         Ok((data, report))
-    }
-}
-
-/// Writes labels with a small built-in dot font. It needs no font file.
-struct Pen<'a> {
-    sheet: &'a mut [u8],
-    width: u32,
-    right: u32,
-    x: u32,
-    y: u32,
-}
-
-impl Pen<'_> {
-    fn write(&mut self, text: &str, color: [u8; 4]) {
-        for character in text.chars() {
-            let rows = glyph(character);
-            for (row, bits) in (0..).zip(rows) {
-                for column in 0..5 {
-                    if bits & (16 >> column) != 0 {
-                        self.dot(self.x + column * DOT, self.y + row * DOT, color);
-                    }
-                }
-            }
-            self.x += 6 * DOT;
-        }
-    }
-
-    fn dot(&mut self, x: u32, y: u32, color: [u8; 4]) {
-        for (x, y) in (0..DOT).flat_map(|row| (0..DOT).map(move |column| (x + column, y + row))) {
-            if x < self.right {
-                let start = ((y * self.width + x) * 4) as usize;
-                self.sheet[start..start + 4].copy_from_slice(&color);
-            }
-        }
-    }
-}
-
-/// Seven rows of five dots. The highest of the five bits is on the left.
-fn glyph(character: char) -> [u8; 7] {
-    match character {
-        '0' => [14, 17, 19, 21, 25, 17, 14],
-        '1' => [4, 12, 4, 4, 4, 4, 14],
-        '2' => [14, 17, 1, 2, 4, 8, 31],
-        '3' => [31, 2, 4, 2, 1, 17, 14],
-        '4' => [2, 6, 10, 18, 31, 2, 2],
-        '5' => [31, 16, 30, 1, 1, 17, 14],
-        '6' => [6, 8, 16, 30, 17, 17, 14],
-        '7' => [31, 1, 2, 4, 8, 8, 8],
-        '8' => [14, 17, 17, 14, 17, 17, 14],
-        '9' => [14, 17, 17, 15, 1, 2, 12],
-        '.' => [0, 0, 0, 0, 0, 12, 12],
-        's' => [0, 0, 15, 16, 14, 1, 30],
-        _ => [0; 7],
     }
 }
 

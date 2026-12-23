@@ -10,6 +10,7 @@ pub(crate) mod draw;
 mod gif_export;
 mod lottie;
 mod mov_export;
+pub(crate) mod pen;
 mod webp;
 pub use contact_sheet::{CONTACT_SHEET_MAX_FRAMES, ContactSheet, ContactSheetOptions};
 pub use draw::{RENDER_MAX_JOBS, default_render_jobs};

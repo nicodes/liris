@@ -104,6 +104,11 @@ pub(super) const VERBS: &[&str] = &[
 pub(super) const BATCH_EXAMPLE: &str = r#"[{"op":"add_board","id":"cover","name":"Front cover","x":192,"y":0,"width":320.5,"height":200.25},{"op":"reorder_board","id":"cover","index":0}]"#;
 
 pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
+    if let [target, options @ ..] = args
+        && options.first().is_none_or(|flag| flag != "--range")
+    {
+        crate::output_name::check(target, "svg", "export")?;
+    }
     for warning in snapshot.document.draw_appearance_svg_losses() {
         crate::diagnostic(json!({"warning":warning}));
     }

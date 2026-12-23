@@ -157,6 +157,18 @@ impl Document {
         )
     }
 
+    /// Shows this evaluated frame as the artboard has it, without the camera of the stage.
+    pub(crate) fn leave_stage_camera(&mut self) {
+        if self
+            .motion_scene
+            .as_deref()
+            .is_some_and(|scene| scene.stage_camera)
+            && let Some(frame) = &mut self.motion_frame
+        {
+            frame.camera = None;
+        }
+    }
+
     pub(crate) fn draw_camera_viewbox(&self, board: &Artboard) -> Option<(Artboard, f64)> {
         self.motion_scene
             .as_deref()

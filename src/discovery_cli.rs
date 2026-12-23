@@ -1,12 +1,15 @@
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::OnceLock,
+};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
     Result, Workspace,
-    command_search::{self, Entry, Summaries, Summary},
-    command_verbs, describe, help_cli, option,
+    command_search::{self, CommandOption, Entry, Summaries, Summary},
+    command_verbs, describe, describe_details, help_cli, option,
 };
 
 const SCHEMA_VERSION: u8 = 1;
@@ -14,6 +17,8 @@ const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 100;
 const DEFAULT_MATCHES: usize = 5;
 const MAX_MATCHES: usize = 25;
+/// The characters of an option that `find` shows.
+const OPTION_LINE: usize = 120;
 const MAX_QUERY_BYTES: usize = 160;
 const WORKSPACES: [Workspace; 7] = [
     Workspace::Audio,
@@ -514,7 +519,7 @@ fn find_help() -> Value {
         ],
         "default_limit": DEFAULT_MATCHES,
         "max_limit": MAX_MATCHES,
-        "matching": "Searches names, summaries and related words. A match does not have to contain all words. A command that is the same in several workspaces shows one time, with the others in also_in.",
+        "matching": "Searches names, summaries, options and related words. A match does not have to contain all words. options lists the options that match. A command that is the same in several workspaces shows one time, with the others in also_in.",
         "next": "liris WORKSPACE describe VERB shows every option of one command.",
         "examples": [
             ["liris","find","fade","out","music"],
@@ -662,6 +667,42 @@ pub(crate) fn run(args: &[String]) -> Result<Value> {
     page(parse_options(args)?, false)
 }
 
+/// The options of a command, for `find`. New features are often options of known commands.
+fn options(workspace: Workspace, verb: &str) -> &'static [CommandOption] {
+    type Known = HashMap<(&'static str, &'static str), Vec<CommandOption>>;
+    static OPTIONS: OnceLock<Known> = OnceLock::new();
+    let read = |workspace, verb| {
+        let description = describe_details(workspace, verb).unwrap_or_default();
+        let options = description["options"].as_array();
+        options
+            .into_iter()
+            .flatten()
+            .filter(|option| option["name"] != "--if-revision")
+            .map(|option| {
+                let text = ["description", "note", "behavior", "type"]
+                    .iter()
+                    .find_map(|field| option[*field].as_str());
+                CommandOption::new(
+                    option["name"].as_str().unwrap_or_default(),
+                    text.unwrap_or_default(),
+                )
+            })
+            .collect()
+    };
+    let known = OPTIONS.get_or_init(|| {
+        let mut known = Known::new();
+        for workspace in WORKSPACES {
+            for verb in verbs(workspace) {
+                known.insert((workspace.name(), verb), read(workspace, verb));
+            }
+        }
+        known
+    });
+    known
+        .get(&(workspace.name(), verb))
+        .map_or(&[], Vec::as_slice)
+}
+
 /// Search in the order that suits a reader: Draw first, because the shared
 /// layer commands belong there.
 fn search(
@@ -685,6 +726,11 @@ fn search(
                 .flatten()
                 .map_or("", |item| item.label),
             start: summaries().start(workspace.name()).contains(&verb),
+            options: if studio {
+                &[]
+            } else {
+                options(workspace, verb)
+            },
         })
         .collect();
     command_search::rank(&entries, query)
@@ -736,6 +782,27 @@ pub(crate) fn find(args: &[String]) -> Result<Value> {
             });
             if !also.is_empty() {
                 row["also_in"] = json!(also);
+            }
+            let entry = Entry {
+                workspace: workspace.name(),
+                verb,
+                summary: summary(workspace, verb),
+                label: "",
+                start: false,
+                options: options(workspace, verb),
+            };
+            let options: Vec<_> = command_search::options(&entry, &query)
+                .into_iter()
+                .map(|option| {
+                    let mut line = format!("{} {}", option.name, option.text);
+                    if line.chars().count() > OPTION_LINE {
+                        line = line.chars().take(OPTION_LINE).chain(['…']).collect();
+                    }
+                    line
+                })
+                .collect();
+            if !options.is_empty() {
+                row["options"] = json!(options);
             }
             Ok(row)
         })
@@ -1101,6 +1168,10 @@ mod tests {
         ("spreadsheet formula", "docs set-cell"),
         ("export slides to powerpoint", "docs export-slides"),
         ("make a bar chart", "docs add-chart"),
+        ("fit text to a box", "canvas add-text"),
+        ("text size fits width", "canvas add-text"),
+        ("render a part of the picture", "draw render"),
+        ("crop render region", "draw render"),
     ];
 
     #[test]
@@ -1114,6 +1185,26 @@ mod tests {
             })
             .collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn search_shows_the_option_that_answers_the_request() {
+        for (task, command, option) in [
+            ("fit text to a box", "canvas add-text", "--fit-width "),
+            ("render an area", "draw render", "--area "),
+        ] {
+            let words: Vec<_> = task.split(' ').map(String::from).collect();
+            let found = find(&words).unwrap();
+            let row = &found["matches"][0];
+            assert_eq!(row["command"], command, "{found}");
+            let options = row["options"].as_array().unwrap();
+            assert!(
+                options
+                    .iter()
+                    .any(|line| line.as_str().unwrap().starts_with(option)),
+                "{row}"
+            );
+        }
     }
 
     #[test]

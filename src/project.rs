@@ -1720,6 +1720,24 @@ impl Snapshot {
         Ok(sheet)
     }
 
+    /// Writes parts of the artwork as one picture without replacing an existing file.
+    pub fn write_areas(
+        &self,
+        path: &Path,
+        areas: &[crate::RenderArea<'_>],
+        options: crate::AreaRenderOptions<'_>,
+    ) -> Result<(usize, Vec<crate::RenderedArea>), ProjectError> {
+        if export_exists(path)? {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, areas) = self
+            .document
+            .render_areas(areas, options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok((bytes.len(), areas))
+    }
+
     /// Writes the editor's onion-skin preview without replacing an existing file.
     pub fn write_onion(
         &self,
