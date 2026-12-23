@@ -6,8 +6,10 @@ pub use branding::{GraphicBrandBinding, GraphicBrandReference, GraphicStyleOverr
 pub use product::{PreparedProduct, ProductEdit, ProductInsert, ProductPlacement, ProductRender};
 pub use render::EpisodeGraphicsCompositor;
 pub(crate) use render::{Painter, Pose};
-pub(crate) use scene::SceneLibrary;
+#[cfg(test)]
+pub(crate) use scene::pack_scene;
 pub use scene::{SCENE_MAX_BYTES, SceneFile, SceneInsert, ScenePlayback};
+pub(crate) use scene::{SceneLibrary, unpack_scene};
 
 use std::{collections::BTreeSet, sync::Arc};
 

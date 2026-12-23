@@ -15,6 +15,8 @@ use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::episode::graphics::unpack_scene;
+
 /// Linked pictures are smaller than this.
 const MAX_PICTURE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -193,6 +195,18 @@ fn collect_links(value: &Value, found: &mut ProjectLinks) {
                 let folder = project.join(folder);
                 if !found.folders.contains(&folder) {
                     found.folders.push(folder);
+                }
+            }
+            // The project keeps its scenes packed. Their media folders are relative to it too.
+            if let Some(scenes) = fields.get("scenes").and_then(Value::as_object) {
+                for (id, packed) in scenes {
+                    let packed = packed.as_str().unwrap_or_default();
+                    // A scene that cannot be read must not hide the other links.
+                    if let Ok(bytes) = unpack_scene(id, packed)
+                        && let Ok(scene) = serde_json::from_slice(&bytes)
+                    {
+                        collect_links(&scene, found);
+                    }
                 }
             }
             fields
@@ -417,6 +431,24 @@ mod tests {
         kept["document"]["media_root"] = serde_json::json!("../media");
         fs::write(at("work/film.json"), kept.to_string()).unwrap();
         assert!(protects(&film[..1], "media/take.mp4"));
+
+        // A scene is packed text in the project, and the Undo steps have scenes too.
+        let scene = serde_json::json!({"format":1, "revision":0, "document":{
+            "recordings":[recording], "media_root":"../media"
+        }});
+        let scene = scene.to_string();
+        let packed = crate::episode::graphics::pack_scene(scene.as_bytes()).unwrap();
+        let scenes = serde_json::json!({digest(&scene): packed, digest("other"): "not packed"});
+        for field in ["document", "past"] {
+            let mut film = serde_json::json!({"format":1, "revision":2, "document":{}, "past":[]});
+            film[field] = serde_json::json!([{"episode":{"scenes":scenes}}, {"link":picture}]);
+            fs::write(at("work/film.json"), film.to_string()).unwrap();
+            let film = ["work/film.json"];
+            assert!(protects(&film, "media/take.mp4"), "{field}");
+            assert!(protects(&film, "other/copy.mp4"), "{field}");
+            assert!(protects(&film, "work/logo.png"), "{field}");
+            assert!(!protects(&film, "work/new.mp4"), "{field}");
+        }
 
         assert!(is_taken_unless(&at("work/film.json.liris-media/sound.wav"), true).unwrap());
         assert!(!is_taken_unless(&at("work/new.mp4"), true).unwrap());

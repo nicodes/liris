@@ -97,12 +97,13 @@ impl<'de> Deserialize<'de> for SceneLibrary {
     }
 }
 
-fn unpack(id: &str, packed: String) -> Result<Scene, String> {
+/// The project of a scene as text, from its packed form in the project of the episode.
+pub(crate) fn unpack_scene(id: &str, packed: &str) -> Result<Vec<u8>, String> {
     if packed.len() > MAX_PACKED_BYTES {
         return Err("An embedded scene is too large".into());
     }
     let compressed = STANDARD
-        .decode(&packed)
+        .decode(packed)
         .map_err(|error| format!("Invalid embedded scene: {error}"))?;
     let mut bytes = Vec::new();
     ZlibDecoder::new(compressed.as_slice())
@@ -112,6 +113,21 @@ fn unpack(id: &str, packed: String) -> Result<Scene, String> {
     if bytes.len() > SCENE_MAX_BYTES || format!("{:x}", Sha256::digest(&bytes)) != id {
         return Err("An embedded scene does not match its digest".into());
     }
+    Ok(bytes)
+}
+
+/// The reverse of [`unpack_scene`].
+pub(crate) fn pack_scene(bytes: &[u8]) -> Result<String, String> {
+    let mut writer = ZlibEncoder::new(Vec::new(), Compression::default());
+    writer
+        .write_all(bytes)
+        .and_then(|()| writer.finish())
+        .map(|packed| STANDARD.encode(packed))
+        .map_err(|error| error.to_string())
+}
+
+fn unpack(id: &str, packed: String) -> Result<Scene, String> {
+    let bytes = unpack_scene(id, &packed)?;
     let document = project::read_embedded_scene(&bytes)?;
     if document.episode.is_some() {
         return Err("A scene cannot contain an episode".into());
@@ -169,12 +185,7 @@ impl SceneLibrary {
         let bytes = project::write_embedded_scene(&document, SCENE_MAX_BYTES)?;
         let id = format!("{:x}", Sha256::digest(&bytes));
         if !self.0.contains_key(&id) {
-            let mut writer = ZlibEncoder::new(Vec::new(), Compression::default());
-            let packed = writer
-                .write_all(&bytes)
-                .and_then(|()| writer.finish())
-                .map_err(|error| error.to_string())?;
-            let packed = STANDARD.encode(packed);
+            let packed = pack_scene(&bytes)?;
             if packed.len() > MAX_PACKED_BYTES {
                 return Err(format!(
                     "A scene can use {} MiB in the episode. Use smaller images",

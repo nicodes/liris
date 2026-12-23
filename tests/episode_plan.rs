@@ -467,6 +467,20 @@ fn a_scene_shows_a_transparent_recording_over_the_film() {
         "{film_side:?}"
     );
 
+    // The recording of a scene is a source of the project, so no export replaces it.
+    let copy = folder.0.join("films here/copy.mov");
+    fs::copy(&figure, &copy).unwrap();
+    let error = folder.fails(&[
+        "video",
+        "render-episode",
+        FILM,
+        "copy.mov",
+        "--overwrite",
+        "true",
+    ]);
+    assert!(error.contains("links to the file"), "{error}");
+    assert_eq!(fs::read(&copy).unwrap(), fs::read(&figure).unwrap());
+
     // The project keeps only a link, so a missing or a different file is an error.
     let before = fs::read(folder.0.join(FILM)).unwrap();
     paint("green");
