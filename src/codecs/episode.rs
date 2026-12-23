@@ -1,8 +1,8 @@
 use std::{
     fs::{self, File, Metadata},
-    io::Seek,
+    io::{Seek, Write},
     ops::Range,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -10,10 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    episode::{
-        EPISODE_SAMPLE_RATE, EpisodeResolution, EpisodeTransition, ResolvedEpisodeClip,
-        picture_source_phase,
-    },
+    episode::{EPISODE_SAMPLE_RATE, EpisodeTransition, ResolvedEpisodeClip, picture_source_phase},
     recordings::{RecordingRational, RecordingRoot, RecordingSource, same_recording_file},
 };
 
@@ -84,6 +81,19 @@ impl EpisodeSource {
         Ok(())
     }
 
+    /// The same recording for another thread. Two threads cannot share the file,
+    /// because they would share its reading position.
+    pub(crate) fn again(&self, root: &RecordingRoot) -> Result<Self, String> {
+        Ok(Self {
+            file: root.open_again(&self.saved, &self.identity)?,
+            saved: self.saved.clone(),
+            identity: self.identity.clone(),
+            origin_us: self.origin_us,
+            color: self.color.clone(),
+            video_pts_bounds: self.video_pts_bounds,
+        })
+    }
+
     fn input(&mut self) -> Result<Stdio, String> {
         self.check()?;
         self.file.rewind().map_err(io_error)?;
@@ -140,6 +150,76 @@ pub(crate) struct VideoChunk<'a> {
     pub clock: RecordingRational,
     pub frames: Range<u32>,
     pub size: [u32; 2],
+    pub draft: bool,
+}
+
+/// Straight RGBA pictures that lie over a part of a movie.
+pub(crate) struct OverlayPictures {
+    path: PathBuf,
+    file: File,
+    at: [u32; 2],
+    size: [u32; 2],
+    /// The frame where each picture starts. It stays until the next one.
+    starts: Vec<u32>,
+    _scratch: Scratch,
+}
+
+impl OverlayPictures {
+    pub(crate) fn new(at: [u32; 2], size: [u32; 2]) -> Result<Self, String> {
+        let scratch = Scratch::new()?;
+        let path = scratch.path("overlay.rgba");
+        Ok(Self {
+            file: File::create_new(&path).map_err(io_error)?,
+            path,
+            at,
+            size,
+            starts: Vec::new(),
+            _scratch: scratch,
+        })
+    }
+
+    pub(crate) fn push(&mut self, start: u32, rgba: &[u8]) -> Result<(), String> {
+        self.starts.push(start);
+        self.file.write_all(rgba).map_err(io_error)
+    }
+
+    /// The input options and the filters that lay `input` over `[picture]`.
+    fn add_to(&self, command: &mut Command, input: u32, clock: RecordingRational) -> String {
+        let [width, height] = self.size;
+        command
+            .args(["-protocol_whitelist", "file", "-f", "rawvideo"])
+            .args(["-pixel_format", "rgba", "-video_size"])
+            .arg(format!("{width}x{height}"))
+            .arg("-framerate")
+            .arg(format!("{}/{}", clock.numerator, clock.denominator))
+            .arg("-i")
+            .arg(&self.path);
+        let times = overlay_times(&self.starts);
+        let [x, y] = self.at;
+        format!(
+            "[{input}:v:0]setpts='{times}',scale={EPISODE_COLOR_SCALE},format=yuva420p,setparams=range=limited:colorspace=bt709[graphics];[picture][graphics]overlay=x={x}:y={y}:format=yuv420:alpha=straight:eof_action=repeat"
+        )
+    }
+}
+
+/// The frame of picture `N`, as an expression of FFmpeg.
+fn overlay_times(starts: &[u32]) -> String {
+    let mut times = format!("N+{}", starts.first().copied().unwrap_or(0));
+    for (index, pair) in (1..).zip(starts.windows(2)) {
+        let skipped = pair[1] - pair[0] - 1;
+        if skipped != 0 {
+            times.push_str(&format!("+gte(N,{index})*{skipped}"));
+        }
+    }
+    times
+}
+
+/// The part of a program that a movie file holds.
+#[derive(Clone, Copy)]
+pub(crate) struct MovieLength {
+    pub clock: RecordingRational,
+    pub frames: u32,
+    pub samples: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -160,7 +240,7 @@ impl CodecTools {
         &self,
         source: &mut EpisodeSource,
         chunk: VideoChunk<'_>,
-        overlay: Option<&Path>,
+        overlay: Option<&OverlayPictures>,
         output: &Path,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), String> {
@@ -171,6 +251,7 @@ impl CodecTools {
             clock,
             frames,
             size: [width, height],
+            draft,
         } = chunk;
         let relative = frames.start - clip.start_frame;
         let length = frames.end - frames.start;
@@ -202,12 +283,14 @@ impl CodecTools {
         }
         let mut command = self.recording_decoder(seek);
         if let Some(overlay) = overlay {
-            command.args(["-protocol_whitelist","file","-f","rawvideo","-pixel_format","rgba",
-                "-video_size"]).arg(format!("{width}x{height}")).arg("-framerate")
-                .arg(format!("{}/{}",clock.numerator,clock.denominator)).arg("-i").arg(overlay)
-                .args(["-filter_complex_threads","1","-filter_complex"])
-                .arg(format!("[0:{}]{filters}[picture];[1:v:0]scale={EPISODE_COLOR_SCALE},format=yuva420p,setparams=range=limited:colorspace=bt709[graphics];[picture][graphics]overlay=x=0:y=0:shortest=1:format=yuv420:alpha=straight[episode]",source.saved.video_stream_index))
-                .args(["-map","[episode]"]);
+            let over = overlay.add_to(&mut command, 1, clock);
+            command
+                .args(["-filter_complex_threads", "1", "-filter_complex"])
+                .arg(format!(
+                    "[0:{}]{filters}[picture];{over}[episode]",
+                    source.saved.video_stream_index
+                ))
+                .args(["-map", "[episode]"]);
         } else {
             command
                 .arg("-map")
@@ -215,7 +298,7 @@ impl CodecTools {
                 .arg("-vf")
                 .arg(filters);
         }
-        episode_video_output(&mut command, length, clock, output);
+        episode_video_output(&mut command, length, clock, draft, output);
         let scratch = Scratch::new()?;
         scratch.run_with_input(
             &mut command,
@@ -225,6 +308,9 @@ impl CodecTools {
             cancelled,
         )?;
         source.check()?;
+        if draft {
+            return Ok(());
+        }
         self.verify_video_chunk(output, length, [width, height])
     }
 
@@ -383,7 +469,7 @@ impl CodecTools {
 
     pub(crate) fn mux_episode(
         &self,
-        program: &EpisodeResolution,
+        length: MovieLength,
         playlist: &Path,
         wave: &Path,
         output: &Path,
@@ -391,7 +477,7 @@ impl CodecTools {
     ) -> Result<EpisodeMediaInspection, String> {
         let scratch = Scratch::with_timeout(LONG_TIMEOUT)?;
         let mut command = self.ffmpeg();
-        let clock = program.clock;
+        let clock = length.clock;
         let n = clock.numerator;
         let d = clock.denominator;
         command
@@ -455,11 +541,11 @@ impl CodecTools {
             || video.avg_frame_rate.as_deref() != Some(expected_rate.as_str())
             || video.start_pts != Some(0)
             || audio.start_pts != Some(0)
-            || frames != Some(program.frame_count)
+            || frames != Some(length.frames)
             || audio.time_base.as_deref() != Some("1/48000")
             || audio.sample_rate.as_deref() != Some("48000")
             || audio.channels != Some(2)
-            || samples != Some(program.sample_count)
+            || samples != Some(length.samples)
         {
             return Err(
                 "Episode master does not match its approved frame and sample clocks".into(),
@@ -471,10 +557,10 @@ impl CodecTools {
             width: dimensions.0,
             height: dimensions.1,
             clock,
-            frames: program.frame_count,
+            frames: length.frames,
             sample_rate: EPISODE_SAMPLE_RATE,
             audio_channels: 2,
-            samples: program.sample_count,
+            samples: length.samples,
         })
     }
 
@@ -521,8 +607,14 @@ fn episode_video_output(
     command: &mut Command,
     length: u32,
     clock: RecordingRational,
+    draft: bool,
     output: &Path,
 ) {
+    let [preset, quality] = if draft {
+        ["ultrafast", "26"]
+    } else {
+        ["veryfast", "18"]
+    };
     command.arg("-frames:v").arg(length.to_string());
     command
         .args([
@@ -530,15 +622,16 @@ fn episode_video_output(
             "-c:v",
             "libx264",
             "-preset",
-            "veryfast",
+            preset,
             "-crf",
-            "18",
+            quality,
             "-bf",
             "0",
             "-g",
             "120",
+            // The parts of a movie are made side by side.
             "-threads:v",
-            "2",
+            "1",
             "-fps_mode",
             "passthrough",
             "-video_track_timescale",
@@ -684,8 +777,19 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::episode_picture_filter;
+    use super::{episode_picture_filter, overlay_times};
     use std::process::Command;
+
+    #[test]
+    fn overlay_pictures_stay_until_the_next_one() {
+        assert_eq!(overlay_times(&[0]), "N+0");
+        assert_eq!(overlay_times(&[0, 1, 2]), "N+0");
+        // Pictures 0, 1, 2 and 3 start at frames 0, 1, 40 and 90.
+        assert_eq!(
+            overlay_times(&[0, 1, 40, 90]),
+            "N+0+gte(N,2)*38+gte(N,3)*49"
+        );
+    }
 
     #[test]
     fn preview_pictures_keep_pixels_and_lose_color_tags() {

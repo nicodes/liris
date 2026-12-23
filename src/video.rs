@@ -165,6 +165,7 @@ pub(super) const VERBS: &[&str] = &[
     "edit-episode-choice",
     "review-episode-draft",
     "apply-episode",
+    "render-episode",
     "queue-episode-render",
     "read-episode-publication",
     "read-episode-caption-pass",

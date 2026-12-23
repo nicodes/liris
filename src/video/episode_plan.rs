@@ -114,7 +114,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         .map_err(|error| error.to_string())?;
     let mut result = json!({"revision":revision,"created":created,"episode":report});
     result["next"] = json!(format!(
-        "liris video queue-episode-render {project} --filename FILM.mp4 --if-revision {revision}"
+        "liris video render-episode {project} FILM.mp4 --draft true"
     ));
     Ok(Some(result))
 }

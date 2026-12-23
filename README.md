@@ -5159,6 +5159,20 @@ The existing cut remains approved while you work. Use **Discard replacement** to
 
 Open **Render episode** in Video. Choose a new MP4 filename beside the project. The queue uses the approved choices and the picture size, frame rate and original recordings from the saved project revision. Use even dimensions. Local FFmpeg and FFprobe must support seekable inputs, H.264 encoding and AAC audio.
 
+One command renders the film:
+
+```text
+liris video render-episode episode.json look.mp4 --draft true --from 12 --to 20 --media-root ./recordings
+liris video render-episode episode.json crossing.mp4 --media-root ./recordings
+```
+
+- `--draft true` gives half the width and height with fast compression. `--from` and `--to` are seconds of the film. Use them to look at your cut before you render all of it.
+- Liris makes several parts of the film at one time. `--jobs N` sets how many. The default is half of the processor cores, and the film does not depend on the number.
+- If a full render stops, give the same command again. It continues after the last finished part.
+- The answer to a full render names its job. `verify-episode-delivery` and `package-episode` need that name. A draft or a part leaves no job.
+
+Use a queue to render later, or to follow and stop a render from another terminal:
+
 ```text
 liris video queue-episode-render episode.json --filename crossing.mp4 --if-revision 6
 liris video list-episode-renders episode.json
@@ -5214,6 +5228,8 @@ liris video build-episode harbor.json harbor-plan.json
 ```
 
 A graphic with `clip` shows from second `from` to second `to` of that clip and follows it. Without `clip`, the seconds count from the start of the film.
+
+Then look at the film with `liris video render-episode harbor.json look.mp4 --draft true`.
 
 Change the file and run the command again. Liris changes only what differs and lists it. If nothing differs, the project keeps its revision. A part that is absent from the plan stays as it is in the project. If a part is wrong, nothing is saved, and the error names the field, for example `clips[2]`. The commands for single changes work on the same project.
 

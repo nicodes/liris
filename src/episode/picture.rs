@@ -149,6 +149,7 @@ impl Document {
                 clock: program.clock,
                 frames: frame..frame + 1,
                 size,
+                draft: false,
             },
             cancelled,
         )

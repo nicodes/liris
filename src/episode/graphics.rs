@@ -5,6 +5,7 @@ mod scene;
 pub use branding::{GraphicBrandBinding, GraphicBrandReference, GraphicStyleOverrides};
 pub use product::{PreparedProduct, ProductEdit, ProductInsert, ProductPlacement, ProductRender};
 pub use render::EpisodeGraphicsCompositor;
+pub(crate) use render::{Painter, Pose};
 pub(crate) use scene::SceneLibrary;
 pub use scene::{SCENE_MAX_BYTES, SceneInsert, ScenePlayback};
 

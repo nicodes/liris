@@ -25,7 +25,7 @@ pub(crate) struct Metadata {
     pub color: RecordingColor,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RecordingColor {
     pub aspect_ratio: Option<String>,
     pub matrix: Option<String>,

@@ -8,7 +8,12 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Read, Write},
+    ops::Range,
     path::{Path, PathBuf},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use serde::{Deserialize, Serialize};
@@ -17,14 +22,14 @@ use sha2::{Digest, Sha256};
 use super::{JobState, lock, open_lock, private_dir, read, valid_id, write};
 use crate::{
     CodecTools, Document, MAX_FILE_BYTES, ProjectFile,
+    animation_export::draw::in_order,
     codecs::episode::{
         DissolveChunk, EPISODE_VIDEO_POLICY, EpisodeSource, MAX_CHUNK_BYTES, MAX_MASTER_BYTES,
-        VideoChunk, dissolve_chunk_limit, validate_dissolve_pair,
+        MovieLength, VideoChunk, dissolve_chunk_limit, validate_dissolve_pair,
     },
     episode::{
-        EpisodeResolution,
+        EPISODE_SAMPLE_RATE, EpisodeResolution, ResolvedEpisodeDissolve,
         audio::{EPISODE_PCM_POLICY_VERSION, EpisodeAudioProcessor, prepare_episode_pcm_mix},
-        graphics::EpisodeGraphicsCompositor,
     },
     recordings::RecordingRoot,
 };
@@ -43,90 +48,44 @@ pub use package::{
 
 const MAX_JOBS: usize = 16;
 const CHUNK_FRAMES: u32 = 120;
+/// A draft of a smaller film keeps the size of the film.
+const DRAFT_MIN_SIDE: u32 = 64;
 const VERSION: u32 = 1;
 
-/// A pinned project's audio mix, in contiguous 48 kHz stereo frames.
-pub trait EpisodePcmMix {
-    fn mix(&mut self, first_sample: u64, frames: &mut [[i16; 2]]) -> Result<(), String>;
+/// What to render of an episode, and how.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EpisodeRenderOptions {
+    pub burn_captions: bool,
+    pub mastering: Option<EpisodeMasteringOptions>,
+    /// Half the width and height, with fast compression.
+    pub draft: bool,
+    /// Seconds of the film. Without it the film starts at its first frame.
+    pub from: Option<f64>,
+    /// Seconds of the film. Without it the film goes to its last frame.
+    pub to: Option<f64>,
 }
 
-/// Builds fresh state from the exact pinned project used by both render clocks.
-pub type EpisodePcmFactory = for<'a> fn(
-    &'a Document,
-    &'a EpisodeResolution,
-) -> Result<Option<Box<dyn EpisodePcmMix + 'a>>, String>;
-
-#[derive(Clone, Copy)]
-pub struct EpisodePcmPipeline {
-    /// Change this ID when the same saved document renders differently.
-    pub version: &'static str,
-    pub prepare: EpisodePcmFactory,
-}
-
-impl EpisodePcmMix for EpisodeAudioProcessor<'_> {
-    fn mix(&mut self, first_sample: u64, frames: &mut [[i16; 2]]) -> Result<(), String> {
-        EpisodeAudioProcessor::mix(self, first_sample, frames)
+impl EpisodeRenderOptions {
+    fn frames(&self, program: &EpisodeResolution) -> Result<Option<[u32; 2]>, String> {
+        if self.from.is_none() && self.to.is_none() {
+            return Ok(None);
+        }
+        if self.mastering.is_some() {
+            return Err("Mastering measures the whole film. Leave out --from and --to".into());
+        }
+        let rate = f64::from(program.clock.numerator) / f64::from(program.clock.denominator);
+        let length = f64::from(program.frame_count) / rate;
+        let from = self.from.unwrap_or(0.0);
+        let to = self.to.unwrap_or(length).min(length);
+        let frames = [from, to].map(|seconds| (seconds * rate).round() as u32);
+        if !(from >= 0.0 && frames[0] < frames[1]) {
+            return Err(format!(
+                "Give seconds with --from before --to. The film has {length:.3} seconds"
+            ));
+        }
+        Ok(Some(frames))
     }
 }
-
-fn prepare_native_mix<'a>(
-    document: &'a Document,
-    program: &'a EpisodeResolution,
-) -> Result<Option<Box<dyn EpisodePcmMix + 'a>>, String> {
-    Ok(prepare_episode_pcm_mix(document, program)?
-        .map(|processor| Box::new(processor) as Box<dyn EpisodePcmMix + 'a>))
-}
-
-const NATIVE_PCM_PIPELINE: EpisodePcmPipeline = EpisodePcmPipeline {
-    version: EPISODE_PCM_POLICY_VERSION,
-    prepare: prepare_native_mix,
-};
-
-/// A pinned project's graphics overlay in packed, straight-alpha RGBA.
-pub trait EpisodeRgbaOverlay {
-    /// Whether any nontransparent pixel can appear within this half-open frame range.
-    fn has_frames(&self, _frames: std::ops::Range<u32>) -> bool {
-        true
-    }
-
-    fn write_frames(
-        &mut self,
-        first_frame: u32,
-        frame_count: u32,
-        width: u32,
-        height: u32,
-        output: &mut dyn Write,
-    ) -> Result<(), String>;
-}
-
-pub type EpisodeRgbaFactory =
-    for<'a> fn(
-        &'a Document,
-        &'a EpisodeResolution,
-    ) -> Result<Option<Box<dyn EpisodeRgbaOverlay + 'a>>, String>;
-
-#[derive(Clone, Copy)]
-pub struct EpisodeRgbaPipeline {
-    pub version: &'static str,
-    pub prepare: EpisodeRgbaFactory,
-}
-
-fn prepare_native_graphics<'a>(
-    document: &'a Document,
-    program: &'a EpisodeResolution,
-) -> Result<Option<Box<dyn EpisodeRgbaOverlay + 'a>>, String> {
-    if document.episode_graphics().is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(Box::new(EpisodeGraphicsCompositor::new(
-        document, program,
-    )?)))
-}
-
-const NATIVE_RGBA_PIPELINE: EpisodeRgbaPipeline = EpisodeRgbaPipeline {
-    version: "liris-episode-graphics-v1",
-    prepare: prepare_native_graphics,
-};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -138,6 +97,11 @@ pub struct EpisodeRenderJob {
     pub filename: String,
     #[serde(default)]
     pub burn_captions: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
+    /// The first frame and the end of a part of the film.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<[u32; 2]>,
     pub status: JobState,
     pub frames: u32,
     pub frames_done: u32,
@@ -156,6 +120,24 @@ pub struct EpisodeRenderJob {
 }
 
 impl EpisodeRenderJob {
+    /// True if the job was queued with these options.
+    pub fn renders(&self, options: &EpisodeRenderOptions) -> bool {
+        self.part.is_none()
+            && options.from.is_none()
+            && options.to.is_none()
+            && self.draft == options.draft
+            && self.burn_captions == options.burn_captions
+            && self.mastering == options.mastering
+    }
+
+    /// Drafts and parts of a film are for looking only.
+    fn require_master(&self) -> Result<(), String> {
+        if self.draft || self.part.is_some() {
+            return Err("This render is a draft or a part of the film. Render the whole film without --draft, --from and --to first".into());
+        }
+        Ok(())
+    }
+
     fn mastering_matches_receipt(&self, receipt: &Master) -> bool {
         if self.pcm_mastering != receipt.pcm_mastering {
             return false;
@@ -264,26 +246,18 @@ impl EpisodeRenderQueue {
         Ok(jobs)
     }
 
-    pub fn enqueue(&self, revision: u64, filename: &str) -> Result<EpisodeRenderJob, String> {
-        self.enqueue_with_captions(revision, filename, false)
-    }
-
-    pub fn enqueue_with_captions(
+    pub fn enqueue(
         &self,
         revision: u64,
         filename: &str,
-        burn_captions: bool,
+        options: EpisodeRenderOptions,
     ) -> Result<EpisodeRenderJob, String> {
-        self.enqueue_with_options(revision, filename, burn_captions, None)
-    }
-
-    pub fn enqueue_with_options(
-        &self,
-        revision: u64,
-        filename: &str,
-        burn_captions: bool,
-        mastering: Option<EpisodeMasteringOptions>,
-    ) -> Result<EpisodeRenderJob, String> {
+        let EpisodeRenderOptions {
+            burn_captions,
+            mastering,
+            draft,
+            ..
+        } = options;
         if let Some(options) = mastering {
             options.validate()?;
         }
@@ -298,6 +272,8 @@ impl EpisodeRenderQueue {
             ));
         }
         let program = program(&snapshot.document)?;
+        let part = options.frames(&program)?;
+        let length = length(&program, part);
         if mastering.is_some() && program.sample_count > mastering::MAX_SAMPLES {
             return Err("Full-program mastering supports episodes up to 12 hours".into());
         }
@@ -324,10 +300,12 @@ impl EpisodeRenderQueue {
             snapshot_sha256: format!("{:x}", Sha256::digest(&data)),
             filename: filename.to_owned(),
             burn_captions,
+            draft,
+            part,
             status: JobState::Queued,
-            frames: program.frame_count,
+            frames: length.frames,
             frames_done: 0,
-            samples: program.sample_count,
+            samples: length.samples,
             samples_done: 0,
             inspection: None,
             error: None,
@@ -401,60 +379,32 @@ impl EpisodeRenderQueue {
         Ok(job)
     }
 
-    pub fn run(&self, id: &str, root: &RecordingRoot) -> Result<EpisodeRenderJob, String> {
-        self.run_with_pipelines(
-            id,
-            root,
-            Some(NATIVE_PCM_PIPELINE),
-            Some(NATIVE_RGBA_PIPELINE),
-        )
+    /// The job that writes `filename` and did not finish.
+    pub fn unfinished(&self, filename: &str) -> Result<Option<EpisodeRenderJob>, String> {
+        let jobs = self.list()?;
+        Ok(jobs
+            .into_iter()
+            .find(|job| job.filename == filename && job.status != JobState::Done))
     }
 
-    pub fn run_with_pcm(
+    /// Renders a job. `jobs` is the number of parts that it makes at one time.
+    pub fn run(
         &self,
         id: &str,
         root: &RecordingRoot,
-        pipeline: Option<EpisodePcmPipeline>,
-    ) -> Result<EpisodeRenderJob, String> {
-        self.run_with_pipelines(id, root, pipeline, Some(NATIVE_RGBA_PIPELINE))
-    }
-
-    pub fn run_with_pipelines(
-        &self,
-        id: &str,
-        root: &RecordingRoot,
-        pcm: Option<EpisodePcmPipeline>,
-        rgba: Option<EpisodeRgbaPipeline>,
+        jobs: u32,
     ) -> Result<EpisodeRenderJob, String> {
         let worker = self.worker()?;
         let (path, job) = self.begin(id)?;
-        self.run_worker(path, job, root, worker, pcm, rgba)
+        self.run_worker(path, job, root, worker, jobs)
     }
 
-    pub fn start(self, id: String, root: RecordingRoot) -> Result<EpisodeRenderJob, String> {
-        self.start_with_pipelines(
-            id,
-            root,
-            Some(NATIVE_PCM_PIPELINE),
-            Some(NATIVE_RGBA_PIPELINE),
-        )
-    }
-
-    pub fn start_with_pcm(
+    /// Renders a job in the background.
+    pub fn start(
         self,
         id: String,
         root: RecordingRoot,
-        pipeline: Option<EpisodePcmPipeline>,
-    ) -> Result<EpisodeRenderJob, String> {
-        self.start_with_pipelines(id, root, pipeline, Some(NATIVE_RGBA_PIPELINE))
-    }
-
-    pub fn start_with_pipelines(
-        self,
-        id: String,
-        root: RecordingRoot,
-        pcm: Option<EpisodePcmPipeline>,
-        rgba: Option<EpisodeRgbaPipeline>,
+        jobs: u32,
     ) -> Result<EpisodeRenderJob, String> {
         let worker = self.worker()?;
         let (path, job) = self.begin(&id)?;
@@ -470,7 +420,7 @@ impl EpisodeRenderQueue {
         if let Err(error) = std::thread::Builder::new()
             .name("liris-episode-render".into())
             .spawn(move || {
-                let _ = self.run_worker(path, job, &root, worker, pcm, rgba);
+                let _ = self.run_worker(path, job, &root, worker, jobs);
             })
         {
             let _state = lock(&status_path.join("state.lock"))?;
@@ -514,8 +464,7 @@ impl EpisodeRenderQueue {
         mut job: EpisodeRenderJob,
         root: &RecordingRoot,
         _worker: File,
-        pipeline: Option<EpisodePcmPipeline>,
-        rgba: Option<EpisodeRgbaPipeline>,
+        jobs: u32,
     ) -> Result<EpisodeRenderJob, String> {
         if job.status == JobState::Done {
             return if job.mastering.is_some() {
@@ -526,16 +475,8 @@ impl EpisodeRenderQueue {
         }
         let cancelled = || path.join("cancel").exists();
         let rendered = self.destination(&job.filename).and_then(|destination| {
-            render(
-                &path,
-                &destination,
-                &mut job,
-                root,
-                pipeline,
-                rgba,
-                cancelled,
-            )
-            .map(|master| (master, destination))
+            render(&path, &destination, &mut job, root, jobs, &cancelled)
+                .map(|master| (master, destination))
         });
         let _state = lock(&path.join("state.lock"))?;
         job.mastering_active = false;
@@ -577,6 +518,12 @@ impl EpisodeRenderQueue {
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
+        self.discard(id, false)
+    }
+
+    /// Removes a job. With `unfinished` it can also be a job whose program was
+    /// stopped. A job that another program renders now is always refused.
+    pub fn discard(&self, id: &str, unfinished: bool) -> Result<(), String> {
         let _queue = self.queue_lock()?;
         let path = self.path(id)?;
         let worker = open_lock(&self.root.join("worker.lock"))?;
@@ -585,10 +532,12 @@ impl EpisodeRenderQueue {
             .map_err(|_| "Wait for the episode worker to finish before removing jobs")?;
         let state = lock(&path.join("state.lock"))?;
         let job = load(&path, id)?;
-        if matches!(
-            job.status,
-            JobState::Queued | JobState::Running | JobState::Cancelling
-        ) {
+        if !unfinished
+            && matches!(
+                job.status,
+                JobState::Queued | JobState::Running | JobState::Cancelling
+            )
+        {
             return Err("Cancel the episode render before removing its job".into());
         }
         let retired = self.root.join(format!("removed-{id}"));
@@ -646,15 +595,94 @@ fn size(document: &Document) -> Result<[u32; 2], String> {
     Ok(values.map(|value| value as u32))
 }
 
+/// The length of the film, or of a part of it.
+fn length(program: &EpisodeResolution, part: Option<[u32; 2]>) -> MovieLength {
+    let [start, end] = part.unwrap_or([0, program.frame_count]);
+    MovieLength {
+        clock: program.clock,
+        frames: end - start,
+        samples: sample_at(program, end) - sample_at(program, start),
+    }
+}
+
+/// The audio sample that belongs to the start of a frame.
+fn sample_at(program: &EpisodeResolution, frame: u32) -> u64 {
+    if frame >= program.frame_count {
+        return program.sample_count;
+    }
+    let rate = u64::from(program.clock.numerator);
+    let time =
+        u64::from(frame) * u64::from(program.clock.denominator) * u64::from(EPISODE_SAMPLE_RATE);
+    ((time + rate / 2) / rate).min(program.sample_count)
+}
+
+/// A piece of work that does not depend on the others.
+enum Part<'a> {
+    Picture {
+        clip: usize,
+        frames: Range<u32>,
+        dissolve: Option<&'a ResolvedEpisodeDissolve>,
+        overlay: bool,
+    },
+    Sound {
+        clip: usize,
+    },
+}
+
+fn parts<'a>(
+    program: &'a EpisodeResolution,
+    overlays: &Overlays<'_>,
+    frames: Range<u32>,
+    size: [u32; 2],
+) -> Vec<Part<'a>> {
+    let mut parts = Vec::new();
+    for (index, clip) in program.clips.iter().enumerate() {
+        if clip.start_frame >= frames.end {
+            break;
+        }
+        // The mix of the sound needs all earlier sound.
+        parts.push(Part::Sound { clip: index });
+        let mut start = clip.start_frame.max(frames.start);
+        let last = clip.end_frame.min(frames.end);
+        while start < last {
+            let dissolve = program.dissolve_at(start);
+            let mut end = (start + CHUNK_FRAMES).min(last);
+            if let Some(edge) = clip.hold_end_boundary(start) {
+                end = end.min(edge);
+            }
+            if let Some(dissolve) = dissolve {
+                end = end
+                    .min(dissolve.end_frame)
+                    .min(start + dissolve_chunk_limit(size));
+            } else if let Some(next) = program.dissolves.get(
+                program
+                    .dissolves
+                    .partition_point(|d| d.start_frame <= start),
+            ) {
+                end = end.min(next.start_frame);
+            }
+            end = overlays.end(start..end);
+            parts.push(Part::Picture {
+                clip: index,
+                frames: start..end,
+                dissolve,
+                overlay: overlays.has_frames(start..end),
+            });
+            start = end;
+        }
+    }
+    parts
+}
+
 fn render(
     folder: &Path,
     destination: &Path,
     job: &mut EpisodeRenderJob,
     root: &RecordingRoot,
-    pipeline: Option<EpisodePcmPipeline>,
-    rgba: Option<EpisodeRgbaPipeline>,
-    mut cancelled: impl FnMut() -> bool,
+    jobs: u32,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Master, String> {
+    let mut poll = cancelled;
     let snapshot = read(&folder.join("snapshot.json"), MAX_FILE_BYTES)?;
     if format!("{:x}", Sha256::digest(&snapshot)) != job.snapshot_sha256 {
         return Err("Episode snapshot changed after enqueue".into());
@@ -664,8 +692,17 @@ fn render(
     if job.mastering.is_some() && program.sample_count > mastering::MAX_SAMPLES {
         return Err("Full-program mastering supports episodes up to 12 hours".into());
     }
-    let size = size(&document)?;
-    if program.frame_count != job.frames || program.sample_count != job.samples {
+    let mut size = size(&document)?;
+    if job.draft && size.iter().all(|side| *side >= DRAFT_MIN_SIDE) {
+        size = size.map(|side| side / 4 * 2);
+    }
+    let size = size;
+    let [first, end] = job.part.unwrap_or([0, program.frame_count]);
+    if end > program.frame_count || first >= end {
+        return Err("The part of the film is outside its frames".into());
+    }
+    let length = length(&program, job.part);
+    if length.frames != job.frames || length.samples != job.samples {
         return Err("Episode snapshot duration does not match the queued job".into());
     }
     let tools = CodecTools::discover()?;
@@ -673,17 +710,17 @@ fn render(
     for clip in &program.clips {
         let id = &clip.clip.source.recording;
         if let std::collections::btree_map::Entry::Vacant(entry) = sources.entry(id.clone()) {
-            check_cancel(&mut cancelled)?;
+            check_cancel(&mut poll)?;
             entry.insert(EpisodeSource::open(
                 root,
                 document.recording(id)?,
                 &tools,
-                &mut cancelled,
+                &mut poll,
             )?);
         }
     }
     for dissolve in &program.dissolves {
-        check_cancel(&mut cancelled)?;
+        check_cancel(&mut poll)?;
         validate_dissolve_pair(&sources, dissolve, &program.clips, program.clock)?;
     }
     let dissolve_policy = format!("{EPISODE_VIDEO_POLICY}+centered-dissolve-v1");
@@ -701,17 +738,16 @@ fn render(
     };
     let master_path = folder.join("master.mp4");
     let master_receipt = folder.join("master.json");
-    let pcm_pipeline = pipeline.map_or("original-only-v1", |pipeline| pipeline.version);
     let pcm_pipeline = job.mastering.map_or_else(
-        || pcm_pipeline.to_owned(),
-        |options| options.policy(pcm_pipeline),
+        || EPISODE_PCM_POLICY_VERSION.to_owned(),
+        |options| options.policy(EPISODE_PCM_POLICY_VERSION),
     );
     let mix_settings = document
         .episode_audio()
         .map(|settings| settings.mix.clone())
         .unwrap_or_default();
 
-    let mut overlays = Overlays::new(&document, &program, size, job.burn_captions, rgba)?;
+    let overlays = Overlays::new(&document, &program, size, job.burn_captions)?;
     let overlay_key = overlays.key().to_owned();
     if let Ok(prior) = read(&master_receipt, 8192)
         .and_then(|bytes| serde_json::from_slice::<Master>(&bytes).map_err(json_error))
@@ -733,11 +769,11 @@ fn render(
             && prior.pcm_pipeline == pcm_pipeline
             && prior.overlays == overlay_key
             && (current_video_policy
-                || fingerprint(destination, MAX_MASTER_BYTES, &mut cancelled)
+                || fingerprint(destination, MAX_MASTER_BYTES, &mut poll)
                     .ok()
                     .as_ref()
                     == Some(&prior.artifact))
-            && fingerprint(&master_path, MAX_MASTER_BYTES, &mut cancelled)
+            && fingerprint(&master_path, MAX_MASTER_BYTES, &mut poll)
                 .ok()
                 .as_ref()
                 == Some(&prior.artifact)
@@ -750,142 +786,177 @@ fn render(
             return Ok(prior);
         }
         if !current_video_policy {
-            note_video_refresh(folder, job, &mut cancelled)?;
+            note_video_refresh(folder, job, &mut poll)?;
         }
     }
-    check_cancel(&mut cancelled)?;
+    check_cancel(&mut poll)?;
     remove_file(&master_path)?;
     remove_file(&master_receipt)?;
-    let mut mix = pipeline
-        .map(|p| (p.prepare)(&document, &program))
-        .transpose()?
-        .flatten();
-    let mut analysis = job.mastering.map(|_| mastering::Analysis::default());
-    let wave = folder.join("episode.pcm");
-    remove_file(&wave)?;
-    let mut pcm = File::options()
-        .create_new(true)
-        .write(true)
-        .open(&wave)
-        .map_err(io_error)?;
-    let mut playlist = String::from("ffconcat version 1.0\n");
-    let mut previous = None;
-    for (index, clip) in program.clips.iter().enumerate() {
-        let mut start = clip.start_frame;
-        while start < clip.end_frame {
-            check_cancel(&mut cancelled)?;
-            let dissolve = program.dissolve_at(start);
-            let mut end = (start + CHUNK_FRAMES).min(clip.end_frame);
-            if let Some(edge) = clip.hold_end_boundary(start) {
-                end = end.min(edge);
-            }
-            if let Some(dissolve) = dissolve {
-                end = end
-                    .min(dissolve.end_frame)
-                    .min(start + dissolve_chunk_limit(size));
-            } else if let Some(next) = program.dissolves.get(
-                program
-                    .dissolves
-                    .partition_point(|d| d.start_frame <= start),
-            ) {
-                end = end.min(next.start_frame);
-            }
-            if overlays.has_frames(start..end) {
-                end = end.min(start + overlays.chunk_limit());
-            }
-            let has_overlay = overlays.has_frames(start..end);
-            let filename = if has_overlay {
-                format!("overlay-{overlay_key}-{start:07}-{end:07}.mp4")
-            } else {
-                format!("picture-{start:07}-{end:07}.mp4")
-            };
-            checkpoint(
+    let parts = parts(&program, &overlays, first..end, size);
+    let picture_file = |frames: &Range<u32>, overlay: bool| {
+        if overlay {
+            format!(
+                "overlay-{overlay_key}-{:07}-{:07}.mp4",
+                frames.start, frames.end
+            )
+        } else {
+            format!("picture-{:07}-{:07}.mp4", frames.start, frames.end)
+        }
+    };
+    let sound_file = |clip: usize| format!("audio-{clip:04}.pcm");
+    let outdated = AtomicBool::new(false);
+    let failure = Mutex::new(None);
+    let stopped = AtomicBool::new(false);
+    let stop = || stopped.load(Ordering::Relaxed) || cancelled();
+    let build = |sources: &mut BTreeMap<String, EpisodeSource>, part: &Part<'_>| {
+        let mut poll = &stop;
+        match part {
+            Part::Picture {
+                clip,
+                frames,
+                dissolve,
+                overlay,
+            } => checkpoint(
                 folder,
-                &filename,
+                &picture_file(frames, *overlay),
                 MAX_CHUNK_BYTES,
                 Some(video_policy),
-                &mut cancelled,
-                |cancel| note_video_refresh(folder, job, cancel),
+                &mut poll,
+                || outdated.store(true, Ordering::Relaxed),
                 |output, cancel| {
-                    let overlay = if has_overlay {
-                        Some(overlays.render(start..end, cancel)?)
+                    let overlay = if *overlay {
+                        overlays.render(frames.clone(), &stop)?
                     } else {
                         None
                     };
-                    let overlay = overlay.as_ref().map(|artifact| artifact.path.as_path());
                     if let Some(dissolve) = dissolve {
-                        tools.render_episode_dissolve(
-                            &mut sources,
-                            DissolveChunk {
-                                dissolve,
-                                clips: &program.clips,
-                                clock: program.clock,
-                                frames: start..end,
-                                size,
-                            },
-                            overlay,
+                        let chunk = DissolveChunk {
+                            dissolve,
+                            clips: &program.clips,
+                            clock: program.clock,
+                            frames: frames.clone(),
+                            size,
+                            draft: job.draft,
+                        };
+                        return tools.render_episode_dissolve(
+                            sources,
+                            chunk,
+                            overlay.as_ref(),
                             output,
                             cancel,
-                        )
-                    } else {
-                        let source = sources
-                            .get_mut(&clip.clip.source.recording)
-                            .expect("pinned episode source");
-                        tools.render_episode_video(
-                            source,
-                            VideoChunk {
-                                clip,
-                                previous,
-                                final_clip: index + 1 == program.clips.len(),
-                                clock: program.clock,
-                                frames: start..end,
-                                size,
-                            },
-                            overlay,
-                            output,
-                            cancel,
-                        )
+                        );
                     }
+                    let resolved = &program.clips[*clip];
+                    let source = sources
+                        .get_mut(&resolved.clip.source.recording)
+                        .expect("pinned episode source");
+                    let chunk = VideoChunk {
+                        clip: resolved,
+                        previous: clip
+                            .checked_sub(1)
+                            .map(|before| &program.clips[before].clip.transition),
+                        final_clip: clip + 1 == program.clips.len(),
+                        clock: program.clock,
+                        frames: frames.clone(),
+                        size,
+                        draft: job.draft,
+                    };
+                    tools.render_episode_video(source, chunk, overlay.as_ref(), output, cancel)
                 },
-            )?;
-            playlist.push_str(&format!("file {filename}\n"));
-            job.frames_done = end;
-            progress(folder, job, &mut cancelled)?;
-            start = end;
+            ),
+            Part::Sound { clip } => {
+                let resolved = &program.clips[*clip];
+                let source = sources
+                    .get_mut(&resolved.clip.source.recording)
+                    .expect("pinned episode source");
+                checkpoint(
+                    folder,
+                    &sound_file(*clip),
+                    (resolved.end_sample - resolved.start_sample) * 4,
+                    None,
+                    &mut poll,
+                    || (),
+                    |output, cancel| tools.render_episode_audio(source, resolved, output, cancel),
+                )
+            }
         }
-        let source = sources
-            .get_mut(&clip.clip.source.recording)
-            .expect("pinned episode source");
-        let filename = format!("audio-{index:04}.pcm");
-        let length = (clip.end_sample - clip.start_sample) * 4;
-        checkpoint(
-            folder,
-            &filename,
-            length,
-            None,
-            &mut cancelled,
-            |_| Ok(()),
-            |output, cancel| tools.render_episode_audio(source, clip, output, cancel),
-        )?;
+    };
+    let mut done = job.clone();
+    let made = in_order(
+        parts.len() as u32,
+        jobs,
+        &|| {
+            sources
+                .iter()
+                .map(|(id, source)| Ok((id.clone(), source.again(root)?)))
+                .collect::<Result<BTreeMap<_, _>, String>>()
+        },
+        &|sources, index| {
+            build(sources, &parts[index as usize]).map_err(|error| {
+                // The others stop too. Only the first error says what went wrong.
+                let mut first = failure.lock().unwrap_or_else(PoisonError::into_inner);
+                stopped.store(true, Ordering::Relaxed);
+                first.get_or_insert(error).clone()
+            })?;
+            Ok(Vec::new())
+        },
+        &|| check_cancel(&mut &*cancelled),
+        &mut |index, _| {
+            if outdated.load(Ordering::Relaxed) && done.video_cache_notice.is_none() {
+                note_video_refresh(folder, &mut done, &mut &*cancelled)?;
+            }
+            match &parts[index as usize] {
+                Part::Picture { frames, .. } => {
+                    done.frames_done += frames.end - frames.start;
+                    progress(folder, &done, &mut &*cancelled)
+                }
+                Part::Sound { .. } => Ok(()),
+            }
+        },
+    );
+    if let Err(error) = made {
+        let first = failure.into_inner().unwrap_or_else(PoisonError::into_inner);
+        return Err(first.unwrap_or(error));
+    }
+    *job = done;
+    let mut playlist = String::from("ffconcat version 1.0\n");
+    for part in &parts {
+        if let Part::Picture {
+            frames, overlay, ..
+        } = part
+        {
+            playlist.push_str(&format!("file {}\n", picture_file(frames, *overlay)));
+        }
+    }
+    let mut mix = prepare_episode_pcm_mix(&document, &program)?;
+    let mut analysis = job.mastering.map(|_| mastering::Analysis::default());
+    let wave = folder.join("episode.pcm");
+    remove_file(&wave)?;
+    let mut pcm = File::create_new(&wave).map_err(io_error)?;
+    let kept = sample_at(&program, first)..sample_at(&program, end);
+    for part in &parts {
+        let Part::Sound { clip: index } = part else {
+            continue;
+        };
+        let clip = &program.clips[*index];
         copy_pcm(
-            &folder.join(filename),
+            &folder.join(sound_file(*index)),
             &mut pcm,
-            clip.start_sample,
-            length,
+            clip.start_sample..clip.end_sample,
+            &kept,
             &mut mix,
             analysis.as_mut(),
-            &mut cancelled,
+            &mut poll,
         )?;
-        job.samples_done = clip.end_sample;
-        progress(folder, job, &mut cancelled)?;
-        previous = Some(&clip.clip.transition);
     }
+    job.samples_done = job.samples;
+    progress(folder, job, &mut poll)?;
     pcm.sync_all().map_err(io_error)?;
     drop(pcm);
     let pcm_mastering = if let (Some(options), Some(analysis)) = (job.mastering, analysis) {
         drop(mix);
         job.mastering_active = true;
-        progress(folder, job, &mut cancelled)?;
+        progress(folder, job, &mut poll)?;
         let report = mastering::master(
             &wave,
             job.samples,
@@ -893,30 +964,24 @@ fn render(
             options,
             mix_settings.target_lufs,
             mix_settings.target_true_peak_dbtp,
-            &mut cancelled,
+            &mut poll,
         )?;
         job.mastering_active = false;
-        progress(folder, job, &mut cancelled)?;
+        progress(folder, job, &mut poll)?;
         Some(report)
     } else {
         None
     };
     let playlist_path = folder.join("picture.ffconcat");
     write(&playlist_path, playlist.as_bytes(), true)?;
-    let inspection = tools.mux_episode(
-        &program,
-        &playlist_path,
-        &wave,
-        &master_path,
-        &mut cancelled,
-    )?;
+    let inspection = tools.mux_episode(length, &playlist_path, &wave, &master_path, &mut poll)?;
     for source in sources.values() {
         source.check()?;
     }
     File::open(&master_path)
         .and_then(|file| file.sync_all())
         .map_err(io_error)?;
-    let artifact = fingerprint(&master_path, MAX_MASTER_BYTES, &mut cancelled)?;
+    let artifact = fingerprint(&master_path, MAX_MASTER_BYTES, &mut poll)?;
     let master = Master {
         artifact,
         inspection,
@@ -940,7 +1005,7 @@ fn checkpoint<C: FnMut() -> bool>(
     limit: u64,
     video_policy: Option<&str>,
     cancelled: &mut C,
-    on_outdated: impl FnOnce(&mut C) -> Result<(), String>,
+    on_outdated: impl FnOnce(),
     build: impl FnOnce(&Path, &mut C) -> Result<(), String>,
 ) -> Result<(), String> {
     let output = folder.join(name);
@@ -957,7 +1022,7 @@ fn checkpoint<C: FnMut() -> bool>(
         && prior.is_ok_and(|prior| prior.video_policy.as_deref() != video_policy);
     check_cancel(cancelled)?;
     if outdated {
-        on_outdated(cancelled)?;
+        on_outdated();
     }
     remove_file(&output)?;
     remove_file(&receipt)?;
@@ -980,12 +1045,13 @@ fn checkpoint<C: FnMut() -> bool>(
 fn copy_pcm(
     path: &Path,
     output: &mut File,
-    first_sample: u64,
-    length: u64,
-    mix: &mut Option<Box<dyn EpisodePcmMix + '_>>,
+    samples: Range<u64>,
+    kept: &Range<u64>,
+    mix: &mut Option<EpisodeAudioProcessor<'_>>,
     mut analysis: Option<&mut mastering::Analysis>,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(), String> {
+    let length = (samples.end - samples.start) * 4;
     let mut input = File::open(path).map_err(io_error)?;
     if input.metadata().map_err(io_error)?.len() != length {
         return Err("Episode audio checkpoint does not cover its sample range".into());
@@ -997,6 +1063,7 @@ fn copy_pcm(
         check_cancel(cancelled)?;
         let count = remaining.min(buffer.len() as u64) as usize;
         input.read_exact(&mut buffer[..count]).map_err(io_error)?;
+        let start = samples.start + (length - remaining) / 4;
         if mix.is_some() || analysis.is_some() {
             let frames = &mut stereo[..count / 4];
             for (frame, bytes) in frames.iter_mut().zip(buffer[..count].chunks_exact(4)) {
@@ -1006,7 +1073,7 @@ fn copy_pcm(
                 ];
             }
             if let Some(mix) = mix {
-                mix.mix(first_sample + (length - remaining) / 4, frames)?;
+                mix.mix(start, frames)?;
             }
             if let Some(analysis) = analysis.as_deref_mut() {
                 analysis.measure(frames);
@@ -1016,7 +1083,11 @@ fn copy_pcm(
                 bytes[2..].copy_from_slice(&frame[1].to_le_bytes());
             }
         }
-        output.write_all(&buffer[..count]).map_err(io_error)?;
+        let inside = |sample: u64| sample.clamp(start, start + count as u64 / 4) - start;
+        let bytes = [kept.start, kept.end].map(|sample| inside(sample) as usize * 4);
+        output
+            .write_all(&buffer[bytes[0]..bytes[1]])
+            .map_err(io_error)?;
         remaining -= count as u64;
     }
     Ok(())

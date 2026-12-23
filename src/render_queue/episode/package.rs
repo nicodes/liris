@@ -75,6 +75,7 @@ impl EpisodeRenderQueue {
                 "Finish rendering the episode master before packaging".into(),
             ));
         }
+        job.require_master().map_err(invalid)?;
         let document = delivery::pinned_document(&job_dir, &job).map_err(invalid)?;
         let program = program(&document).map_err(invalid)?;
         let master = delivery::master(&job_dir).map_err(invalid)?;
