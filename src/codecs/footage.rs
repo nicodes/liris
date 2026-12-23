@@ -86,6 +86,8 @@ struct Stream {
     size: usize,
     waiting: VecDeque<(u32, Picture)>,
     used: VecDeque<(u32, Picture)>,
+    /// The memory of a picture that nobody holds any more.
+    spare: Option<Vec<u8>>,
 }
 
 fn guard<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -307,6 +309,7 @@ impl Source {
             size: width as usize * height as usize * 3,
             waiting: VecDeque::new(),
             used: VecDeque::new(),
+            spare: None,
         })
     }
 }
@@ -339,9 +342,16 @@ impl Stream {
 
     fn keep(&mut self, index: u32, picture: &Picture) {
         if self.used.len() == KEPT_PICTURES {
-            self.used.pop_front();
+            let old = self.used.pop_front();
+            self.recycle(old);
         }
         self.used.push_back((index, Arc::clone(picture)));
+    }
+
+    fn recycle(&mut self, old: Option<(u32, Picture)>) {
+        self.spare = old
+            .and_then(|(_, picture)| Arc::try_unwrap(picture).ok())
+            .or(self.spare.take());
     }
 
     fn read_to(&mut self, index: u32) -> Result<Picture, String> {
@@ -349,7 +359,7 @@ impl Stream {
             return Err("the frame is after the end of the recording".into());
         }
         loop {
-            let mut pixels = vec![0; self.size];
+            let mut pixels = self.spare.take().unwrap_or_else(|| vec![0; self.size]);
             if self.pipe.read_exact(&mut pixels).is_err() {
                 return Err(self.failure());
             }
@@ -360,7 +370,8 @@ impl Stream {
                 return Ok(picture);
             }
             if (self.waiting.len() + 1) * self.size > MAX_WAITING_BYTES {
-                self.waiting.pop_front();
+                let old = self.waiting.pop_front();
+                self.recycle(old);
             }
             self.waiting.push_back((at, picture));
         }

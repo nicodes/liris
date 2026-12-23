@@ -56,7 +56,7 @@ impl Workspace {
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && error.contains(reason),
-            "{error}"
+            "{args:?}: {error}"
         );
     }
 
@@ -186,7 +186,7 @@ fn footage_follows_cuts_masks_and_compositions() {
     let Some((space, ffmpeg)) = Workspace::new() else {
         return;
     };
-    recording(&space.0, &ffmpeg, "numbers.mp4", "60", 200);
+    recording(&space.0, &ffmpeg, "numbers.mp4", "60", 120);
     space.project("60", "150");
     space.video(&[
         "place-recording",
@@ -239,7 +239,7 @@ fn footage_follows_cuts_masks_and_compositions() {
             "edit.json",
             "numbers",
             "--if-revision",
-            "7",
+            "6",
         ],
         "used by footage layer",
     );

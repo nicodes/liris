@@ -131,7 +131,7 @@ pub(super) struct NativeRasterAssets {
     images: BTreeMap<String, Image>,
     grades: BTreeMap<String, Image>,
     /// Pictures of linked footage, for one frame.
-    footage: BTreeMap<String, Image>,
+    footage: BTreeMap<String, footage::Decoded>,
     pub(super) graded_bytes: u64,
     pub(super) encoded_bytes: u64,
 }
@@ -189,10 +189,11 @@ impl NativeRasterAssets {
             key.push_str(&grade_digest(grade));
         }
         if !self.footage.contains_key(&key) {
-            let image = document
-                .footage_image(raster, grade, true)
+            let decoded = document
+                .footage_picture(raster, grade)
+                .and_then(|pixels| footage::Decoded::new(raster, pixels))
                 .map_err(|error| format!("footage layer {:?}: {error}", layer.id))?;
-            self.footage.insert(key.clone(), image);
+            self.footage.insert(key.clone(), decoded);
         }
         Ok(key)
     }
@@ -221,12 +222,38 @@ impl NativeRasterAssets {
         Ok(key)
     }
 
-    pub(super) fn png(&self, key: &str) -> Option<Arc<Vec<u8>>> {
+    pub(super) fn has_footage(&self) -> bool {
+        !self.footage.is_empty()
+    }
+
+    /// The decoded pixels behind an image that stands for footage.
+    pub(super) fn footage_frame(
+        &self,
+        image: &resvg::usvg::ImageKind,
+    ) -> Option<super::png_render::FootageFrame<'_>> {
+        let resvg::usvg::ImageKind::PNG(data) = image else {
+            return None;
+        };
+        self.footage
+            .values()
+            .find(|decoded| Arc::ptr_eq(&decoded.header.png, data))
+            .map(footage::Decoded::frame)
+    }
+
+    /// `encode_footage` gives real PNG files for footage, not only their headers.
+    pub(super) fn png(&self, key: &str, encode_footage: bool) -> Option<Arc<Vec<u8>>> {
         self.images
             .get(key)
             .or_else(|| self.grades.get(key))
-            .or_else(|| self.footage.get(key))
             .map(|image| Arc::clone(&image.png))
+            .or_else(|| {
+                let decoded = self.footage.get(key)?;
+                if encode_footage {
+                    decoded.png()
+                } else {
+                    Some(Arc::clone(&decoded.header.png))
+                }
+            })
     }
 }
 
@@ -1365,7 +1392,7 @@ impl Document {
                 } else {
                     // An editor must still open a project whose recording is absent.
                     let key = raster.footage_key().expect("footage clock");
-                    if let Ok(image) = self.footage_image(raster, grade, false) {
+                    if let Ok(image) = self.footage_image(raster, grade) {
                         embedded_grade_bytes += image.png.len() as u64;
                         if embedded_grade_bytes > super::MAX_FILE_BYTES {
                             return Err("Footage pictures exceed the 32 MiB SVG limit".into());
@@ -1449,7 +1476,7 @@ impl Document {
                         .images
                         .get(digest)
                         .or_else(|| native.grades.get(digest))
-                        .or_else(|| native.footage.get(digest))
+                        .or_else(|| native.footage.get(digest).map(|decoded| &decoded.header))
                 })
                 .or_else(|| graded_images.get(digest))
                 .or_else(|| derivatives.get(digest.as_str()).copied())

@@ -1,9 +1,11 @@
 mod blend;
+mod footage;
 mod frame_sample;
 pub(crate) mod monitor;
 pub(crate) mod scopes;
 pub(crate) mod snapshot;
 mod thin_rect;
+pub(crate) use footage::Frame as FootageFrame;
 
 use std::cell::RefCell;
 
@@ -151,22 +153,33 @@ impl<'a> PngPlan<'a> {
                 .checked_sub(svg.len())
                 .ok_or("animated export exceeds the rendered SVG work limit")?;
         }
-        // Only the private, digest-addressed references emitted by this
-        // document resolve. General data, filesystem and network URLs do not.
-        let resolvers = usvg::Resolvers {
-            image_href: usvg::ImageHrefResolver {
-                resolve_data: Box::new(|_, _, _, _| None),
-                resolve_string: Box::new(|href, _, _| {
-                    let key = href.strip_prefix(RENDER_ASSET_PREFIX)?;
-                    native_assets
-                        .png(key)
-                        .or_else(|| document.raster_png(key))
-                        .map(usvg::ImageKind::PNG)
-                }),
-            },
+        let parse = |encode_footage: bool| {
+            // Only the private, digest-addressed references emitted by this
+            // document resolve. General data, filesystem and network URLs do not.
+            let resolvers = usvg::Resolvers {
+                image_href: usvg::ImageHrefResolver {
+                    resolve_data: Box::new(|_, _, _, _| None),
+                    resolve_string: Box::new(move |href, _, _| {
+                        let key = href.strip_prefix(RENDER_ASSET_PREFIX)?;
+                        native_assets
+                            .png(key, encode_footage)
+                            .or_else(|| document.raster_png(key))
+                            .map(usvg::ImageKind::PNG)
+                    }),
+                },
+            };
+            usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers)
+                .map_err(|error| format!("Cannot render document as PNG: {error}"))
         };
-        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers)
-            .map_err(|error| format!("Cannot render document as PNG: {error}"))?;
+        let tints = document.active_video_tints();
+        let mut tree = parse(false)?;
+        if native_assets.has_footage()
+            && blend::Plan::with_adjustments(tree.root(), &tints, native_assets)?
+                .is_none_or(|plan| plan.hides_footage(native_assets))
+        {
+            // An SVG mask or filter needs pixels that the native renderer can read.
+            tree = parse(true)?;
+        }
         drop(svg);
 
         // resvg clips unfiltered composition surfaces to their target. Estimate
@@ -189,14 +202,13 @@ impl<'a> PngPlan<'a> {
         rgba.resize(rgba_len, 0);
         let size = IntSize::from_wh(self.width, self.height).ok_or("Invalid PNG dimensions")?;
         let mut pixmap = Pixmap::from_vec(rgba, size).ok_or("Cannot initialize PNG raster")?;
-        let tints = document.active_video_tints();
         // Render the isolated artwork when timed reductions operate on its
         // premultiplied pixels. The optional export matte stays below it.
         if let Some(color) = self.background.filter(|_| tints.is_empty()) {
             pixmap.fill(color);
         }
         let transform = Transform::from_scale(self.scale as f32, self.scale as f32);
-        if let Some(plan) = blend::Plan::with_adjustments(tree.root(), &tints)? {
+        if let Some(plan) = blend::Plan::with_adjustments(tree.root(), &tints, native_assets)? {
             let work = plan.render(transform, &mut pixmap)?;
             if let Some(budget) = svg_budget {
                 // Charge the additional custom composition passes to the

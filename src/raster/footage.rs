@@ -183,6 +183,47 @@ fn grade_rgb(grade: crate::timeline::multicam::Grade, rgb: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+/// One decoded picture. The renderer sees a PNG that ends after its header, and draws `pixels`.
+pub(super) struct Decoded {
+    pub(super) header: Image,
+    pixels: Arc<Vec<u8>>,
+}
+
+impl Decoded {
+    pub(super) fn new(raster: &Raster, pixels: Arc<Vec<u8>>) -> Result<Self, String> {
+        let (width, height) = (raster.width, raster.height);
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .map_err(|error| format!("cannot describe a footage picture: {error}"))?;
+        Ok(Self {
+            header: Image {
+                png: Arc::new(png),
+                white_rgb: false,
+                width,
+                height,
+            },
+            pixels,
+        })
+    }
+
+    pub(super) fn frame(&self) -> crate::png_render::FootageFrame<'_> {
+        crate::png_render::FootageFrame {
+            width: self.header.width,
+            height: self.header.height,
+            pixels: &self.pixels,
+        }
+    }
+
+    pub(super) fn png(&self) -> Option<Arc<Vec<u8>>> {
+        encode_rgb((self.header.width, self.header.height), &self.pixels, true)
+            .ok()
+            .map(Arc::new)
+    }
+}
+
 fn encode_rgb((width, height): (u32, u32), rgb: &[u8], fast: bool) -> Result<Vec<u8>, String> {
     let mut data = Vec::with_capacity(if fast { rgb.len() + rgb.len() / 64 } else { 0 });
     let mut encoder = png::Encoder::new(&mut data, width, height);
@@ -378,14 +419,12 @@ impl Document {
         self.media = Some(Arc::new(FootageMedia::new(folders)));
     }
 
-    /// The evaluated picture of a footage layer. `fast` leaves the PNG uncompressed, because
-    /// the renderer reads it once.
-    pub(super) fn footage_image(
+    /// The evaluated picture of a footage layer as RGB pixels.
+    pub(super) fn footage_picture(
         &self,
         raster: &Raster,
         grade: Option<crate::timeline::multicam::Grade>,
-        fast: bool,
-    ) -> Result<Image, String> {
+    ) -> Result<Arc<Vec<u8>>, String> {
         let footage = raster.footage.as_ref().ok_or("layer has no footage")?;
         let media = self
             .media
@@ -395,18 +434,24 @@ impl Document {
         let size = (raster.width, raster.height);
         let source = self.recording(&footage.recording)?;
         let picture = media.picture(source, footage, index, size)?;
-        let graded;
-        let pixels = if let Some(grade) = grade {
-            graded = grade_rgb(grade, &picture);
-            &graded
-        } else {
-            &*picture
-        };
+        Ok(match grade {
+            Some(grade) => Arc::new(grade_rgb(grade, &picture)),
+            None => picture,
+        })
+    }
+
+    pub(super) fn footage_image(
+        &self,
+        raster: &Raster,
+        grade: Option<crate::timeline::multicam::Grade>,
+    ) -> Result<Image, String> {
+        let pixels = self.footage_picture(raster, grade)?;
+        let (width, height) = (raster.width, raster.height);
         Ok(Image {
-            png: Arc::new(encode_rgb(size, pixels, fast)?),
+            png: Arc::new(encode_rgb((width, height), &pixels, false)?),
             white_rgb: false,
-            width: size.0,
-            height: size.1,
+            width,
+            height,
         })
     }
 
