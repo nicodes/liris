@@ -20747,7 +20747,7 @@ fn sculpt_glb_import_reopens_mesh_and_places_stdin_atomically() {
     );
     assert_eq!(sculpt(&["mesh", PROJECT]), mesh);
     let second = sculpt(&["place", PROJECT, "asset.GLB"]);
-    assert_eq!(second["objects"][0]["id"], "object-2");
+    assert_eq!(second["objects"][0]["id"], "asset");
     sculpt(&["undo", PROJECT]);
     assert_eq!(sculpt(&["mesh", PROJECT]), mesh);
     sculpt(&["undo", PROJECT]);

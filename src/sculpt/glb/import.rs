@@ -51,7 +51,10 @@ impl<'a> ModelFile<'a> {
         keep_alpha: bool,
         use_of: &str,
     ) -> Result<Image, String> {
-        let key = (texture.index, factor.map(f64::to_bits), keep_alpha);
+        // Several textures often name one picture, and to encode it is slow.
+        let picture = self.root.textures.get(texture.index);
+        let picture = picture.and_then(|entry| entry.source).unwrap_or(usize::MAX);
+        let key = (picture, factor.map(f64::to_bits), keep_alpha);
         if let Some(image) = self.colors.get(&key) {
             return Ok(image.clone());
         }

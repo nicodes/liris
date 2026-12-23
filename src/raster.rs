@@ -21,10 +21,10 @@ pub use repair::{
 };
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::Write,
     io::{BufReader, Cursor},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use base64::{Engine, display::Base64Display, engine::general_purpose::STANDARD};
@@ -367,6 +367,40 @@ impl Serialize for Assets {
     }
 }
 
+const TOO_MANY_PIXELS: &str = "project exceeds the embedded PNG pixel limit";
+
+/// The width and height of a stored picture, and whether its color is white.
+type CheckedPicture = (u32, u32, bool);
+
+/// The stored pictures that this process has decoded without an error, by
+/// digest. A command reads its project twice, and Studio does it all the time.
+fn checked_pictures() -> &'static Mutex<HashMap<String, CheckedPicture>> {
+    static CHECKED: OnceLock<Mutex<HashMap<String, CheckedPicture>>> = OnceLock::new();
+    CHECKED.get_or_init(Mutex::default)
+}
+
+/// Verifies the entire compressed stream of a stored picture.
+fn check_picture(png: &[u8], pixels_left: u64) -> Result<CheckedPicture, String> {
+    let mut reader = open_png(png, true)?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    if pixel_count(width, height) > pixels_left {
+        return Err(TOO_MANY_PIXELS.into());
+    }
+    // Native stored PNGs are non-interlaced. Read one row at a time to
+    // verify the stream without a decoded canvas.
+    let mut rows = 0;
+    let mut white_rgb = true;
+    while let Some(row) = reader.next_row().map_err(decode_error)? {
+        rows += 1;
+        white_rgb &= is_white_rgb(row.data());
+    }
+    if rows != height {
+        return Err("embedded PNG did not contain all rows".into());
+    }
+    reader.finish().map_err(decode_error)?;
+    Ok((width, height, white_rgb))
+}
+
 impl Assets {
     pub(super) fn from_records(records: Vec<AssetRecord>) -> Result<Self, String> {
         if records.len() > MAX_ASSETS {
@@ -387,24 +421,28 @@ impl Assets {
             if digest(&png) != asset {
                 return Err(format!("PNG asset {asset:?} does not match its digest"));
             }
-            let mut reader = open_png(&png, true)?;
-            let (width, height) = (reader.info().width, reader.info().height);
+            // The digest names these exact bytes, so one full check is enough.
+            let known = checked_pictures()
+                .lock()
+                .ok()
+                .and_then(|checked| checked.get(&asset).copied());
+            let (width, height, white_rgb) = match known {
+                Some(known) => known,
+                None => {
+                    let found = check_picture(&png, MAX_ASSET_PIXELS - pixels)?;
+                    if let Ok(mut checked) = checked_pictures().lock() {
+                        if checked.len() >= MAX_ASSETS {
+                            checked.clear();
+                        }
+                        checked.insert(asset.clone(), found);
+                    }
+                    found
+                }
+            };
             pixels += pixel_count(width, height);
             if pixels > MAX_ASSET_PIXELS {
-                return Err("project exceeds the embedded PNG pixel limit".into());
+                return Err(TOO_MANY_PIXELS.into());
             }
-            // Native stored PNGs are non-interlaced. Read one row at a time to
-            // verify the entire compressed stream without a decoded canvas.
-            let mut rows = 0;
-            let mut white_rgb = true;
-            while let Some(row) = reader.next_row().map_err(decode_error)? {
-                rows += 1;
-                white_rgb &= is_white_rgb(row.data());
-            }
-            if rows != height {
-                return Err("embedded PNG did not contain all rows".into());
-            }
-            reader.finish().map_err(decode_error)?;
             assets.0.insert(
                 asset,
                 Image {
