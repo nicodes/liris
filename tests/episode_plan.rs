@@ -1,10 +1,12 @@
 //! `build-episode` with a plan, a project and recordings in different folders.
 use std::{
     fs,
+    io::Cursor,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 #[path = "support/ffmpeg.rs"]
@@ -243,6 +245,35 @@ fn a_dissolve_that_cannot_work_stops_the_plan() {
 }
 
 #[test]
+fn a_film_accepts_a_path_to_the_folder_of_its_project() {
+    let folder = Folder::new();
+    folder.ok(&["video", "new", FILM]);
+    let queue = ["video", "queue-episode-render", FILM, "--if-revision", "0"];
+    let fails = |film: &str| {
+        let queued = folder.fails(&[&queue[..], &["--filename", film]].concat());
+        assert_eq!(
+            folder.fails(&["video", "render-episode", FILM, film]),
+            queued
+        );
+        queued
+    };
+    let absolute = folder.0.join("films here/x.mp4");
+    for film in ["x.mp4", "films here/x.mp4", absolute.to_str().unwrap()] {
+        // The name is right, so the next check answers.
+        let error = fails(film);
+        assert!(error.starts_with("Apply an approved episode"), "{error}");
+    }
+    for film in ["plan/x.mp4", "absent/x.mp4", "./x.mp4"] {
+        let error = fails(film);
+        assert!(
+            error.starts_with(&format!("{film} is not in the folder of the project"))
+                && error.ends_with("give only the name, x.mp4"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn errors_name_the_file_or_the_folder() {
     let folder = Folder::new();
     for args in [
@@ -335,15 +366,54 @@ fn a_media_root_never_follows_a_symbolic_link() {
     }
 }
 
+/// The straight RGBA value of a pixel in a preview of the graphics.
+fn graphic_pixel(folder: &Folder, frame: &str, x: usize) -> [u8; 4] {
+    let preview = folder.ok(&[
+        "video",
+        "preview-episode-graphics",
+        FILM,
+        "--frame",
+        frame,
+        "--if-revision",
+        "1",
+    ]);
+    let png = STANDARD.decode(preview["png"].as_str().unwrap()).unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    let at = (18 * info.width as usize + x) * 4;
+    pixels[at..at + 4].try_into().unwrap()
+}
+
 #[test]
-fn a_scene_with_a_recording_does_not_break_the_episode() {
+fn a_scene_shows_a_transparent_recording_over_the_film() {
     let Some(ffmpeg) = ffmpeg::ffmpeg() else {
         return;
     };
     let folder = Folder::new();
     folder.record(&ffmpeg, "one.mp4", "2", &[]);
     folder.record(&ffmpeg, "two.mp4", "2", &[]);
-    let tag = "plan/tag.json";
+    fs::create_dir(folder.0.join("plan/scenes")).unwrap();
+    // The left half is red and then blue. The right half is clear.
+    let figure = folder.0.join("plan/scenes/figure.mov");
+    let paint = |first: &str| {
+        let status = Command::new(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-t", "1", "-i"])
+            .arg("color=c=black@0:s=64x36:r=30,format=rgba")
+            .arg("-vf")
+            .arg(format!(
+                "drawbox=w=32:h=36:color={first}:t=fill:replace=1,drawbox=w=32:h=36:color=blue:t=fill:replace=1:enable='gte(t,0.49)'"
+            ))
+            .args(["-c:v", "prores_ks", "-profile:v", "4444"])
+            .args(["-pix_fmt", "yuva444p10le"])
+            .arg(&figure)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    paint("red");
+    let tag = "plan/scenes/tag.json";
     folder.ok(&["video", "new", tag, "--width", "64", "--height", "36"]);
     folder.ok(&[
         "video",
@@ -352,29 +422,104 @@ fn a_scene_with_a_recording_does_not_break_the_episode() {
         "--fps",
         "30",
         "--frames",
-        "10",
+        "30",
     ]);
-    let place = ["video", "place-recording", tag, "moving"];
-    folder.ok(&[&place[..], &["plan/footage/one.mp4", "--frames", "10"]].concat());
+    folder.ok(&[
+        "video",
+        "place-recording",
+        tag,
+        "moving",
+        "plan/scenes/figure.mov",
+    ]);
 
     let mut plan = two_shots("footage/one.mp4", "footage/two.mp4");
     folder.plan("plan/film.json", &plan);
     let build = ["video", "build-episode", FILM, "plan/film.json"];
     folder.ok(&build);
-    let before = fs::read(folder.0.join(FILM)).unwrap();
     plan["graphics"] =
-        json!([{"id":"tag","from":0,"to":0.3,"content":{"kind":"scene","file":"tag.json"}}]);
+        json!([{"id":"tag","from":0,"to":1,"content":{"kind":"scene","file":"scenes/tag.json"}}]);
     folder.plan("plan/film.json", &plan);
+    assert_eq!(folder.ok(&build)["revision"], 1);
+    // The same plan changes nothing.
+    assert_eq!(folder.ok(&build)["revision"], 1);
+
+    let near = |frame: &str, x: usize, color: [u8; 4]| {
+        let shown = graphic_pixel(&folder, frame, x);
+        let same = shown.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 6);
+        assert!(same, "frame {frame}, column {x}: {shown:?}, not {color:?}");
+    };
+    near("0", 8, [255, 0, 0, 255]);
+    near("14", 8, [255, 0, 0, 255]);
+    near("15", 8, [0, 0, 255, 255]);
+    near("29", 8, [0, 0, 255, 255]);
+    assert_eq!(graphic_pixel(&folder, "15", 56)[3], 0);
+
+    let render = |name| {
+        let args = ["video", "render-episode", FILM, name, "--draft", "true"];
+        folder.liris(&args)
+    };
+    let film = render("film.mp4");
+    let error = String::from_utf8_lossy(&film.stderr);
+    assert!(film.status.success(), "{error}");
+    // The gray film is behind the clear half.
+    let picture = Command::new(&ffmpeg)
+        .args(["-v", "error", "-ss", "0.7", "-i"])
+        .arg(folder.0.join("films here/film.mp4"))
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+        .unwrap()
+        .stdout;
+    let size = folder.ok(&[
+        "video",
+        "render-episode",
+        FILM,
+        "part.mp4",
+        "--draft",
+        "true",
+        "--to",
+        "0.2",
+    ]);
+    let width = size["width"].as_u64().unwrap() as usize;
+    let height = size["height"].as_u64().unwrap() as usize;
+    assert_eq!(picture.len(), width * height * 3);
+    let at = |x: usize| &picture[(height / 2 * width + x) * 3..][..3];
+    let [figure_side, film_side] = [at(width / 4), at(width * 7 / 8)];
+    assert!(
+        figure_side[2] > 200 && figure_side[0] < 60,
+        "{figure_side:?}"
+    );
+    assert!(
+        film_side.iter().all(|value| value.abs_diff(128) < 12),
+        "{film_side:?}"
+    );
+
+    // The recording of a scene is a source of the project, so no export replaces it.
+    let copy = folder.0.join("films here/copy.mp4");
+    fs::copy(&figure, &copy).unwrap();
+    let error = folder.fails(&[
+        "video",
+        "render-episode",
+        FILM,
+        "copy.mp4",
+        "--overwrite",
+        "true",
+    ]);
+    assert!(error.contains("links to the file"), "{error}");
+    assert_eq!(fs::read(&copy).unwrap(), fs::read(&figure).unwrap());
+
+    // The project keeps only a link, so a missing or a different file is an error.
+    let before = fs::read(folder.0.join(FILM)).unwrap();
+    paint("green");
     let error = folder.fails(&build);
-    assert!(error.contains("in the layer \"moving\""), "{error}");
-    let read = || folder.ok(&["video", "read-episode", FILM])["revision"].clone();
-    assert_eq!(read(), 0);
-    let graphic = json!({"action":"set","spec":{"id":"tag",
-        "anchor":{"kind":"output","start_frame":0,"end_frame":9},
-        "content":{"kind":"scene","file":"plan/tag.json"}}});
-    let spec = graphic.to_string();
-    let error = folder.fails(&["video", "edit-episode-graphics", FILM, "--spec", &spec]);
-    assert!(error.contains("in the layer \"moving\""), "{error}");
-    assert_eq!(read(), 0);
+    assert!(error.contains("changed in"), "{error}");
     assert_eq!(fs::read(folder.0.join(FILM)).unwrap(), before);
+    fs::remove_file(&figure).unwrap();
+    let error = folder.fails(&build);
+    assert!(error.contains("figure.mov"), "{error}");
+    let film = render("other.mp4");
+    let error = String::from_utf8_lossy(&film.stderr);
+    assert!(
+        !film.status.success() && error.contains("figure.mov"),
+        "{error}"
+    );
 }

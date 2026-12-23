@@ -19,7 +19,7 @@ mod model;
 mod open_tests;
 mod read;
 mod scene;
-use super::atlas::{self, Atlas};
+use super::atlas::{self, Atlas, Atlases};
 pub use animated::{AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary};
 pub use character::{AddedClip, AddedClips, ClipPlacement};
 pub(super) use import::{clip, linear_to_srgb};
@@ -38,6 +38,8 @@ struct Metadata {
     primitives: Vec<Value>,
     textures: Vec<Value>,
     images: Vec<Value>,
+    /// The image with these bytes, so that each picture is in the file one time.
+    pictures: HashMap<String, usize>,
     samplers: Vec<Value>,
     animations: Vec<Value>,
 }
@@ -196,16 +198,24 @@ impl Buffer {
             self.meta.samplers.push(sampler);
             self.meta.samplers.len() - 1
         });
-        let image = self.meta.images.len();
-        let view = self.add_view(None, |out| out.write_all(bytes))?;
-        self.meta
-            .images
-            .push(json!({"name":name,"bufferView":view,"mimeType":"image/png"}));
-        let texture = self.meta.textures.len();
-        self.meta
-            .textures
-            .push(json!({"source":image,"sampler":sampler}));
-        Ok(texture)
+        let digest = crate::raster::digest(bytes);
+        let image = if let Some(&image) = self.meta.pictures.get(&digest) {
+            image
+        } else {
+            let view = self.add_view(None, |out| out.write_all(bytes))?;
+            let image = self.meta.images.len();
+            self.meta
+                .images
+                .push(json!({"name":name,"bufferView":view,"mimeType":"image/png"}));
+            self.meta.pictures.insert(digest, image);
+            image
+        };
+        let texture = json!({"source":image,"sampler":sampler});
+        let known = self.meta.textures.iter().position(|item| *item == texture);
+        Ok(known.unwrap_or_else(|| {
+            self.meta.textures.push(texture);
+            self.meta.textures.len() - 1
+        }))
     }
 
     fn finish(mut self) -> Result<Vec<u8>, String> {
@@ -381,7 +391,7 @@ impl Document {
         let mesh = self.evaluated_mesh()?;
         let sculpt = self.sculpt.as_ref().ok_or("document has no Sculpt mesh")?;
         let mut buffer = Buffer::new();
-        self.encode_glb_mesh(sculpt, &mesh, &mut buffer, &mut atlas::pixel_budget())?;
+        self.encode_glb_mesh(sculpt, &mesh, &mut buffer, &mut Atlases::new())?;
         buffer.finish()
     }
 
@@ -390,7 +400,7 @@ impl Document {
         sculpt: &super::Sculpt,
         mesh: &EvaluatedMesh<'_>,
         buffer: &mut Buffer,
-        pixels_left: &mut u64,
+        atlases: &mut Atlases,
     ) -> Result<(), String> {
         let mut materials = vec![Vec::new(); mesh.materials.len()];
         for (&triangle, &material) in mesh.triangles.iter().zip(mesh.material_indices) {
@@ -408,13 +418,13 @@ impl Document {
                 name,
                 mesh.material_srgb(index),
                 primitive.vertices.iter().map(|&i| mesh.uvs[i as usize]),
-                pixels_left,
+                atlases,
                 atlas::Options {
                     bytes_left: buffer.remaining(),
                     include_mesh_maps: false,
                 },
             )?;
-            primitive.encode(buffer, mesh, index, atlas.as_ref())?;
+            primitive.encode(buffer, mesh, index, atlas.as_deref())?;
         }
         Ok(())
     }
@@ -512,6 +522,42 @@ mod tests {
             view(&root, indices["bufferView"].as_u64().unwrap() as usize, bin),
             &[0, 0, 1, 0, 2, 0, 1, 0, 3, 0, 2, 0]
         );
+    }
+
+    #[test]
+    fn materials_share_the_original_picture_of_their_texture() {
+        let mut doc = Document::from_obj(
+            b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl One\nf 1/1 2/2 3/3\nusemtl Two\nf 1/1 2/2 3/3\nusemtl Glass\nf 1/1 2/2 3/3\n",
+        )
+        .unwrap();
+        let solid = encode_png(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+        let clear = encode_png(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128]).unwrap();
+        for (material, picture) in [("One", &solid), ("Two", &solid), ("Glass", &clear)] {
+            doc.apply_texture(TexturePlacement::new(picture, material, 1001).unwrap())
+                .unwrap();
+        }
+        let bytes = doc.export_glb().unwrap();
+        let (root, bin) = decode(&bytes);
+        assert_eq!(root["images"].as_array().unwrap().len(), 2);
+        let picture = |material: usize| {
+            let color = &root["materials"][material]["pbrMetallicRoughness"]["baseColorTexture"];
+            let texture = &root["textures"][color["index"].as_u64().unwrap() as usize];
+            let image = &root["images"][texture["source"].as_u64().unwrap() as usize];
+            view(&root, image["bufferView"].as_u64().unwrap() as usize, bin)
+        };
+        let original = doc.texture_png("One", 1001).unwrap();
+        // A binary buffer view keeps the exact bytes of the picture.
+        assert_eq!(picture(0), original);
+        assert_eq!(picture(1), original);
+        // A surface without a cutout is opaque, so this picture needs the color below it.
+        assert_ne!(picture(2), doc.texture_png("Glass", 1001).unwrap());
+
+        let scene = doc.build_usd("textures", false).unwrap();
+        let names: Vec<_> = scene.assets.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["base-color-0.png", "base-color-2.png"]);
+        assert_eq!(scene.assets[0].1, original);
+        let layer = String::from_utf8(scene.layer).unwrap();
+        assert_eq!(layer.matches("@textures/base-color-0.png@").count(), 2);
     }
 
     fn scene_fixture() -> Document {

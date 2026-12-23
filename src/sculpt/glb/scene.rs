@@ -6,7 +6,7 @@ use serde_json::json;
 use super::{
     Buffer, Document,
     animated::{AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary, Animation},
-    atlas,
+    atlas::Atlases,
 };
 use crate::sculpt::{cross, dot, normalize, scene::SceneTransform, sub};
 
@@ -154,7 +154,7 @@ impl Document {
         let mut meshes = Vec::new();
         let mut roots = Vec::new();
         let mut buffer = Buffer::new();
-        let mut pixels_left = atlas::pixel_budget();
+        let mut atlases = Atlases::new();
         for (i, object) in scene
             .objects
             .iter()
@@ -220,7 +220,7 @@ impl Document {
                         }
                     }
                 }
-                self.encode_glb_mesh(state, &mesh, &mut buffer, &mut pixels_left)?;
+                self.encode_glb_mesh(state, &mesh, &mut buffer, &mut atlases)?;
                 let primitives = mem::take(&mut buffer.meta.primitives);
                 if primitives.is_empty() {
                     return Err(format!(

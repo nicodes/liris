@@ -439,6 +439,10 @@ impl Image {
         })
     }
 
+    pub(in crate::sculpt) fn is_opaque(&self) -> bool {
+        self.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255)
+    }
+
     pub(in crate::sculpt) fn bilinear(&self, u: f64, v: f64) -> [f64; 4] {
         self.bilinear_with(u, v, |value| f64::from(value) / 255.0)
     }

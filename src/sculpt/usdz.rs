@@ -1,12 +1,17 @@
 use std::{
     collections::HashSet,
     io::{self, Cursor, Write},
+    rc::Rc,
 };
 
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use super::{
-    Document, EvaluatedMesh, TextureWrap, Uv, atlas, cross, glb::srgb_to_linear, normalize, sub,
+    Document, EvaluatedMesh, TextureWrap, Uv,
+    atlas::{self, Atlas, Atlases},
+    cross,
+    glb::srgb_to_linear,
+    normalize, sub,
 };
 use crate::bounded_output::LimitedOutput;
 
@@ -21,7 +26,9 @@ const MATERIALS: &str = "/Model/Materials";
 struct Material {
     id: String,
     faces: Vec<usize>,
-    atlas: Option<atlas::Atlas>,
+    atlas: Option<Rc<Atlas>>,
+    /// The first material with this atlas. Its number is in the names of the texture files.
+    source: usize,
 }
 
 pub(crate) struct UsdScene {
@@ -96,15 +103,18 @@ impl Document {
                     id,
                     faces: Vec::new(),
                     atlas: None,
+                    source: 0,
                 }
             })
             .collect();
         for (face, &material) in mesh.material_indices.iter().enumerate() {
             materials[material as usize].faces.push(face);
         }
-        let mut pixels_left = atlas::pixel_budget();
+        let mut atlases = Atlases::new();
         let mut bytes_left = USDZ_MAX_BYTES;
-        for (index, material) in materials.iter_mut().enumerate() {
+        for index in 0..materials.len() {
+            let (before, material) = materials.split_at_mut(index);
+            let material = &mut material[0];
             if material.faces.is_empty() {
                 continue;
             }
@@ -113,19 +123,29 @@ impl Document {
                 .iter()
                 .flat_map(|&face| mesh.triangles[face])
                 .map(|vertex| mesh.uvs[vertex as usize]);
-            material.atlas = atlas::Atlas::build(
+            material.atlas = Atlas::build(
                 self,
                 sculpt,
                 &mesh.materials[index],
                 mesh.material_srgb(index),
                 uvs,
-                &mut pixels_left,
+                &mut atlases,
                 atlas::Options {
                     bytes_left,
                     include_mesh_maps: standalone,
                 },
             )?;
             if let Some(atlas) = &material.atlas {
+                let shared = before.iter().position(|other| {
+                    other
+                        .atlas
+                        .as_ref()
+                        .is_some_and(|other| Rc::ptr_eq(other, atlas))
+                });
+                material.source = shared.unwrap_or(index);
+                if shared.is_some() {
+                    continue;
+                }
                 bytes_left -= [&atlas.png, &atlas.packed, &atlas.normal, &atlas.occlusion]
                     .into_iter()
                     .flatten()
@@ -137,16 +157,16 @@ impl Document {
         let mut layer = LimitedOutput::new(bytes_left as u64, "USD scene layer");
         write_layer(&mut layer, &mesh, &materials, directory).map_err(|error| error.to_string())?;
         let mut assets = Vec::new();
-        for (index, material) in materials.into_iter().enumerate() {
-            if let Some(atlas) = material.atlas {
+        for (index, material) in materials.iter().enumerate() {
+            if let Some(atlas) = material.atlas.as_ref().filter(|_| material.source == index) {
                 for (kind, bytes) in [
-                    (Texture::BaseColor, atlas.png),
-                    (Texture::MetallicRoughness, atlas.packed),
-                    (Texture::Normal, atlas.normal),
-                    (Texture::Occlusion, atlas.occlusion),
+                    (Texture::BaseColor, &atlas.png),
+                    (Texture::MetallicRoughness, &atlas.packed),
+                    (Texture::Normal, &atlas.normal),
+                    (Texture::Occlusion, &atlas.occlusion),
                 ] {
                     if let Some(bytes) = bytes {
-                        assets.push((kind.filename(index), bytes));
+                        assets.push((kind.filename(index), bytes.clone()));
                     }
                 }
             }
@@ -258,7 +278,7 @@ def Xform "Model" {
             .iter()
             .zip(mesh.material_indices)
             .flat_map(|(&triangle, &material)| {
-                let atlas = materials[material as usize].atlas.as_ref();
+                let atlas = materials[material as usize].atlas.as_deref();
                 triangle.map(|vertex| export_uv(mesh.uvs[vertex as usize], atlas))
             });
     write_array(out, "texCoord2f[] primvars:st", uvs, |out, [u, v]| {
@@ -292,7 +312,7 @@ def Xform "Model" {
     out.write_all(b"    }\n}\n")
 }
 
-fn export_uv(original: Uv, atlas: Option<&atlas::Atlas>) -> [f32; 2] {
+fn export_uv(original: Uv, atlas: Option<&Atlas>) -> [f32; 2] {
     atlas
         .map_or(original, |atlas| atlas.remap(original))
         .map(narrow)
@@ -444,7 +464,7 @@ fn write_material(
             (occlusion, Texture::Occlusion),
         ] {
             if present {
-                write_texture(out, &path, directory, index, kind, surface.wrap)?;
+                write_texture(out, &path, directory, material.source, kind, surface.wrap)?;
             }
         }
     }

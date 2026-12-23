@@ -525,7 +525,17 @@ impl Document {
 
     /// Folders in which linked recordings are looked up, in order.
     pub fn set_media_folders(&mut self, folders: Vec<std::path::PathBuf>) {
-        self.media = Some(Arc::new(FootageMedia::new(folders)));
+        self.media = Some(Arc::new(FootageMedia::new(folders, None)));
+    }
+
+    /// As [`Self::set_media_folders`], also for the scenes of an episode. `home` is the
+    /// folder of the project.
+    pub(crate) fn set_project_media(
+        &mut self,
+        folders: Vec<std::path::PathBuf>,
+        home: Option<std::path::PathBuf>,
+    ) {
+        self.media = Some(Arc::new(FootageMedia::new(folders, home)));
     }
 
     /// The evaluated picture of a footage layer as RGB pixels.
@@ -629,11 +639,12 @@ impl Document {
             .map(|layer| layer.id.as_str())
     }
 
-    /// The first layer that shows a recording, and the ID of that recording.
-    pub(crate) fn first_footage(&self) -> Option<(&str, &str)> {
-        self.picture_layers().find_map(|layer| {
-            layer_footage(layer).map(|footage| (layer.id.as_str(), footage.recording.as_str()))
-        })
+    /// The recordings that the layers show.
+    pub(crate) fn shown_recordings(&self) -> std::collections::BTreeSet<&str> {
+        self.picture_layers()
+            .filter_map(layer_footage)
+            .map(|footage| footage.recording.as_str())
+            .collect()
     }
 
     /// Checks each footage layer against the recording that it names.

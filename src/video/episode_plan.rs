@@ -46,7 +46,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "A part that is present replaces that part of the project. A part that is absent stays as it is.",
             "Clip times are seconds in the recording. Without end the clip goes to the end of the recording.",
             "Optional in a clip: speed, chapter, reason, dissolve in frames with blend, dip_to_black in seconds, picture_hold.",
-            "To put your own animated drawing over the film, use the content {\"kind\":\"scene\",\"file\":\"name-tag.json\",\"text\":{\"name\":\"Ada\"},\"hold_at\":20}. The file is a Liris project.",
+            "To put your own animated drawing over the film, use the content {\"kind\":\"scene\",\"file\":\"name-tag.json\",\"text\":{\"name\":\"Ada\"},\"hold_at\":20}. The file is a Liris project. It can show a recording, also a transparent one: a character from sculpt render-frames, placed with place-recording.",
             "clip, from and to say when a graphic shows: seconds of film from the start of that clip. The graphic follows the clip. Without clip, from and to are seconds of the film. Without to, it stays to the end.",
             "The other fields of a graphic, and anchor in place of clip, from and to, have the form of edit-episode-graphics. The field mix has the form of set-episode-audio. A track in mix can be the id of a sound of the plan.",
             "Files are relative to the folder of the plan, recordings to the media root. media_root is relative to the folder of the plan too, and can start with `..`. Without it, that folder is the media root.",
@@ -97,6 +97,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         |plan| file.plan_recording_root(plan, document, root.as_deref(), folder),
         &mut |path, limit| read_file(&folder.join(path), limit),
     )?;
+    plan.connect_scenes(&file, folder)?;
     let created = current.is_none();
     let opened = plan.opened_media_root().map(Path::to_path_buf);
     let guard = revision.or(current.map(|snapshot| snapshot.revision));

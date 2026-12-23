@@ -512,6 +512,23 @@ impl crate::Document {
         &self.recordings
     }
 
+    /// Removes the links that no layer shows, and the words of the others.
+    pub(crate) fn keep_shown_recordings(&mut self) {
+        let shown = self.shown_recordings();
+        let kept = self
+            .recordings
+            .iter()
+            .filter(|source| shown.contains(source.id.as_str()))
+            .map(|source| RecordingSource {
+                transcript: None,
+                speaker_aliases: BTreeMap::new(),
+                slate: slate::Slate::default(),
+                ..source.clone()
+            })
+            .collect();
+        self.recordings = kept;
+    }
+
     pub fn recording(&self, id: &str) -> Result<&RecordingSource, String> {
         self.recordings
             .iter()

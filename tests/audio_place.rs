@@ -187,6 +187,9 @@ fn a_batch_places_clips_on_named_tracks_and_answers_where_they_are() {
             {"clip":"c","track":"audio-1","start":40000,"length":LENGTH}
         ])
     );
+    let place = folder.ok(&["describe", "place"]);
+    assert_eq!(place["batch_example"][0]["op"], "place_clip");
+    assert!(place["batch"].is_null(), "{place}");
     let fields = &folder.ok(&["describe", "place_clip"])["fields"];
     for name in ["track", "from", "to", "fade_in", "fade_out", "gain_db"] {
         assert!(!fields[name].is_null(), "{name}: {fields}");
