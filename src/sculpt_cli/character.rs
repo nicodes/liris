@@ -55,7 +55,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             ]),
         ),
         "play" => (
-            "CLIP|--stop [--object ID] [--frame N] [--from SECONDS|PERCENT%] [--speed N] [--repeat] [--if-revision N]",
+            "CLIP|--stop [--object ID] [--frame N] [--from SECONDS|PERCENT%] [--speed N] [--repeat] [--blend SECONDS] [--if-revision N]",
             vec![argument("clip", "clip-name", false)],
             vec![
                 option("stop", "flag", false),
@@ -64,12 +64,13 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 option("from", "seconds-or-percent-of-the-clip", false),
                 option("speed", "number-from-0.01-to-100", false),
                 option("repeat", "flag", false),
+                option("blend", "seconds-from-0-to-60", false),
                 revision(),
             ],
-            "Plays a clip on the timeline from a frame, 0 without --frame. The clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with --repeat. --speed 0.5 is slow motion. A project without a timeline gets one of 30 frames per second that is as long as the clip. The answer says at which frame the clip ends. --stop removes all clips of the character from the timeline. Before the first clip, the character shows the first moment of that clip.",
+            "Plays a clip on the timeline from a frame, 0 without --frame. The clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with --repeat. --speed 0.5 is slow motion. --blend 0.2 moves the character over from the clip before in 0.2 seconds, while both clips run. Without it, the character jumps if the clips do not meet in the same pose. A project without a timeline gets one of 30 frames per second that is as long as the clip. The answer says at which frame the clip ends. --stop removes all clips of the character from the timeline. Before the first clip, the character shows the first moment of that clip.",
             json!([
                 "liris sculpt play hero.json Slash",
-                "liris sculpt play hero.json Idle --frame 24 --repeat"
+                "liris sculpt play hero.json Idle --frame 24 --repeat --blend 0.2"
             ]),
         ),
         "render-frames" => (
@@ -216,6 +217,10 @@ fn play(
         Some(text) => crate::finite_number(text, "--speed")?,
         None => 1.0,
     };
+    let blend = match flags.get("--blend") {
+        Some(text) => crate::finite_number(text, "--blend")?,
+        None => 0.0,
+    };
     let length = document
         .sculpt_clips(&object)?
         .0
@@ -240,7 +245,7 @@ fn play(
     };
     operations.push(json!({"op":"sculpt_animation","edit":{"operations":[{
         "action":"set_clip_key","object":object,"key":{"frame":start,"clip":clip,
-        "from":from,"speed":speed,"repeat":flags.has("--repeat")}}]}}));
+        "from":from,"speed":speed,"repeat":flags.has("--repeat"),"blend":blend}}]}}));
     let batch = EditBatch::try_from(operations).map_err(|error| error.to_string())?;
     let saved = file
         .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
@@ -349,7 +354,14 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         "play" => Flags::read(
             verb,
             rest,
-            &["--object", "--frame", "--from", "--speed", "--if-revision"],
+            &[
+                "--object",
+                "--frame",
+                "--from",
+                "--speed",
+                "--blend",
+                "--if-revision",
+            ],
             &["--stop", "--repeat"],
         )?,
         _ => Flags::read(

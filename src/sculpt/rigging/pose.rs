@@ -90,7 +90,12 @@ impl<'a> Skeleton<'a> {
         }
         let rest = worlds(&rest_locals, &parents, &BTreeMap::new())?;
         let mut starts = rest_locals;
-        if let Some(shown) = &rig.clip {
+        // From the oldest clip that still shows to the newest one.
+        let older = rig.older_clips.iter().rev();
+        let newest = rig.clip.iter().map(|clip| (clip, rig.clip_part));
+        let layers = older.map(|(clip, part)| (clip, *part)).chain(newest);
+        let mut poses: Vec<_> = rig.bones.iter().map(|bone| bone.rest).collect();
+        for (number, (shown, part)) in layers.enumerate() {
             let data = assets.rig_data(&rig.saved_clip(&shown.clip)?.asset)?;
             let clip = data.as_clip().ok_or("A rig clip has no motion")?;
             let tracks: BTreeMap<_, _> = clip
@@ -98,15 +103,22 @@ impl<'a> Skeleton<'a> {
                 .iter()
                 .map(|track| (track.bone.as_str(), track))
                 .collect();
-            for (start, bone) in starts.iter_mut().zip(&rig.bones) {
-                if let Some(track) = tracks.get(bone.name.as_str()) {
-                    *start = track
-                        .pose(shown.seconds, bone.rest)
-                        .and_then(SculptPose::local_matrix)
-                        .map_err(|error| {
-                            format!("Clip {:?}, bone {:?}: {error}", shown.clip, bone.name)
-                        })?;
+            for ((start, pose), bone) in starts.iter_mut().zip(&mut poses).zip(&rig.bones) {
+                let track = tracks.get(bone.name.as_str());
+                if number == 0 && track.is_none() {
+                    continue;
                 }
+                let wrong = |error| format!("Clip {:?}, bone {:?}: {error}", shown.clip, bone.name);
+                let next = match track {
+                    Some(track) => track.pose(shown.seconds, bone.rest).map_err(wrong)?,
+                    None => bone.rest,
+                };
+                *pose = if number == 0 {
+                    next
+                } else {
+                    pose.interpolate(next, part).map_err(wrong)?
+                };
+                *start = pose.local_matrix().map_err(wrong)?;
             }
         }
         let locals = rig

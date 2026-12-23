@@ -6728,7 +6728,7 @@ Play clips on the timeline, render the frames with a transparent background, and
 
 ```text
 liris sculpt play hero.json Slash
-liris sculpt play hero.json Idle --frame 24 --repeat
+liris sculpt play hero.json Idle --frame 24 --repeat --blend 0.2
 liris sculpt render-frames hero.json slash.mov --view ink --width 1080 --height 1080
 liris video new film.json --width 1920 --height 1080
 liris video set-timeline film.json --fps 30 --frames 90
@@ -6736,7 +6736,7 @@ liris video place-recording film.json hero slash.mov
 liris video render film.json film.mp4
 ```
 
-A clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with `--repeat`. `--from` starts inside the clip, and `--speed 0.5` is slow motion. If the project has no timeline, `play` makes one of 30 frames per second that is as long as the clip. For more clips, make it longer with `set-timeline`. `--stop` takes all clips of the character off the timeline. The pose of the project itself does not change.
+A clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with `--repeat`. `--from` starts inside the clip, and `--speed 0.5` is slow motion. `--blend 0.2` moves the character over from the clip before in 0.2 seconds, while both clips run. Without it, the character jumps if the two clips do not meet in the same pose. If the project has no timeline, `play` makes one of 30 frames per second that is as long as the clip. For more clips, make it longer with `set-timeline`. `--stop` takes all clips of the character off the timeline. The pose of the project itself does not change.
 
 `render-frames` takes the options of `render`, and `--first` and `--last` for a part of the timeline. A name that ends in `.mov` gives a ProRes 4444 movie with alpha, of any length. Any other name gives a new directory with one PNG for each frame. `place-recording` links the movie and shows what lies under its transparent parts. `place-sequence` stores the PNG files inside the project, so use it only for short clips. A camera with keys moves as in `render --frame`.
 
