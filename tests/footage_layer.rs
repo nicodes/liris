@@ -407,3 +407,37 @@ fn footage_plays_backward_and_shows_a_part_of_the_picture() {
     space.video(&["crop-recording", "edit.json", "shot", "none"]);
     assert_eq!(space.frame(100).number(), 100);
 }
+
+#[test]
+fn an_export_never_replaces_a_recording_of_its_project() {
+    let Some((space, ffmpeg)) = Workspace::new() else {
+        return;
+    };
+    fs::create_dir(space.0.join("media")).unwrap();
+    recording(&space.0.join("media"), &ffmpeg, "take.mp4", "60", 30);
+    recording(&space.0, &ffmpeg, "own.mp4", "60", 30);
+    let takes = ["media/take.mp4", "own.mp4"].map(|name| fs::read(space.0.join(name)).unwrap());
+    space.project("60", "20");
+    space.video(&["place-recording", "edit.json", "shot", "own.mp4"]);
+    // A source of an episode does not have to be in the cut.
+    space.video(&[
+        "attach-recording",
+        "edit.json",
+        "take.mp4",
+        "--id",
+        "take",
+        "--media-root",
+        "media",
+    ]);
+    for target in ["media/take.mp4", "own.mp4"] {
+        space.refused(
+            &["render", "edit.json", target, "--overwrite", "true"],
+            "edit.json links to the file",
+        );
+    }
+    let now = ["media/take.mp4", "own.mp4"].map(|name| fs::read(space.0.join(name)).unwrap());
+    assert!(now == takes);
+    for _ in 0..2 {
+        space.video(&["render", "edit.json", "film.mp4", "--overwrite", "true"]);
+    }
+}

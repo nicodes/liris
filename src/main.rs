@@ -314,7 +314,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 .as_array_mut()
                 .expect("a list of options")
                 .push(json!({"name":"--overwrite","type":"boolean","default":false,"required":false,
-                    "behavior":"Replace an existing file. The new file is complete before it replaces the old one. A project, or a file that the same command reads, is never replaced."}));
+                    "behavior":"Replace an existing file. The new file is complete before it replaces the old one. A project, a file that the same command reads, and a recording or a picture that the project links to are never replaced."}));
         }
         description["summary"] = json!(discovery_cli::summary(workspace, verb).text);
         description["syntax"] = json!(discovery_cli::full_syntax(workspace, verb, &description));
@@ -418,7 +418,7 @@ fn writes_file(description: &Value) -> bool {
     if list("options").any(|option| option["name"] == "--overwrite") {
         return false;
     }
-    description["verb"] == "queue-episode-render"
+    ["queue-episode-render", "render-episode"].contains(&description["verb"].as_str().unwrap_or(""))
         || list("arguments")
             .any(|item| has(&item["name"], &["output"]) && !has(&item["type"], &["material"]))
         || list("options").any(|item| {
@@ -427,13 +427,13 @@ fn writes_file(description: &Value) -> bool {
         })
 }
 
-/// Takes `--overwrite true` out of a command that writes a file.
-fn take_overwrite(workspace: Workspace, input: &mut Vec<String>) -> Result<()> {
+/// Takes `--overwrite` out of a command that writes a file. Returns its value.
+fn take_overwrite(workspace: Workspace, input: &mut Vec<String>) -> Result<bool> {
     let Some(index) = input.iter().skip(1).position(|arg| arg == "--overwrite") else {
-        return Ok(());
+        return Ok(false);
     };
     if !describe_details(workspace, &input[0]).is_ok_and(|description| writes_file(&description)) {
-        return Ok(());
+        return Ok(false);
     }
     let allowed = match input.get(index + 2).map(String::as_str) {
         Some("true") => true,
@@ -441,10 +441,7 @@ fn take_overwrite(workspace: Workspace, input: &mut Vec<String>) -> Result<()> {
         _ => return Err("--overwrite expects true or false".into()),
     };
     input.drain(index + 1..index + 3);
-    if allowed {
-        liris::allow_replacing_exports(&input[1..]);
-    }
-    Ok(())
+    Ok(allowed)
 }
 
 fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
@@ -6244,7 +6241,8 @@ fn run() -> Result<Option<Value>> {
     {
         return print_text(&help_cli::workspace(workspace));
     }
-    take_overwrite(workspace, &mut input)?;
+    let replaces_exports = take_overwrite(workspace, &mut input)?;
+    liris::set_export_command(&input[1..], replaces_exports);
     match input.as_slice() {
         [verb, flag] if matches!(flag.as_str(), "--help" | "-h") => {
             return Ok(Some(describe(workspace, verb)?));
