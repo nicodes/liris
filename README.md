@@ -5594,7 +5594,7 @@ Change the file and run the command again. Liris changes only what differs and l
 
 ### If the colors of a recording are wrong
 
-A video file says with a tag how its values become colors. Liris uses the tag. Without a tag it reads the file as BT.601, because FFmpeg writes such files when it makes a video from pictures. The answer then has a warning. A wrong choice shows as a small shift: a red gets more orange, a green gets darker.
+A video file says with a tag how its values become colors. Liris uses the tag. Without a tag it reads the file as BT.601, because FFmpeg writes such files when it makes a video from pictures. The answer then has a warning. With a wrong matrix, the grays are correct but reds and greens shift a little.
 
 Name the matrix yourself if it is wrong. Your choice wins over the tag, for footage layers, scenes and episodes:
 
