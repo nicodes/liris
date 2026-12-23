@@ -39,6 +39,7 @@ use crate::{
 mod adjust;
 mod brush;
 pub(crate) mod catalog;
+mod color;
 pub use catalog::{PHOTO_MAX_STACKS, PHOTO_STACK_MAX_MEMBERS, PhotoStackEdit};
 pub use catalog::{PHOTO_MAX_TRASH, PhotoTrashEdit};
 mod heal_solver;
@@ -825,40 +826,12 @@ pub(crate) fn check_chunks(bytes: &[u8], stored: bool) -> Result<(), String> {
             b"IEND" if len == 0 && chunks.is_empty() => return Ok(()),
             b"IEND" => return Err("invalid PNG end or trailing data".into()),
             b"acTL" | b"fcTL" | b"fdAT" => return Err("animated PNG is unsupported".into()),
-            b"iCCP" | b"cICP" => {
-                return Err("PNG color profile is unsupported; supply sRGB PNG".into());
-            }
             b"IHDR" | b"sRGB" | b"IDAT" => {}
             _ if stored => return Err("embedded PNG contains unexpected chunks".into()),
             _ => {}
         }
     }
     Err("PNG has no complete IEND chunk".into())
-}
-
-fn validate_color(info: &Info<'_>) -> Result<(), String> {
-    if info.srgb.is_some() {
-        return Ok(());
-    }
-    let chromaticities = info.chrm_chunk.map(|chrm| {
-        [chrm.white, chrm.red, chrm.green, chrm.blue]
-            .map(|(x, y)| [x.into_scaled(), y.into_scaled()])
-    });
-    if info
-        .gama_chunk
-        .is_some_and(|gamma| gamma.into_scaled() != 45455)
-        || chromaticities.is_some_and(|chrm| {
-            chrm != [
-                [31270, 32900],
-                [64000, 33000],
-                [30000, 60000],
-                [15000, 6000],
-            ]
-        })
-    {
-        return Err("PNG color profile is unsupported; supply sRGB PNG".into());
-    }
-    Ok(())
 }
 
 fn open_png(bytes: &[u8], stored: bool) -> Result<Reader<BufReader<Cursor<&[u8]>>>, String> {
@@ -884,18 +857,17 @@ fn open_png_limited(
         },
     );
     decoder.set_ignore_text_chunk(true);
-    decoder.set_transformations(Transformations::EXPAND);
+    decoder.set_transformations(Transformations::normalize_to_color8());
     let info = decoder.read_header_info().map_err(decode_error)?;
     dimensions(info.width, info.height)?;
-    if info.bit_depth != BitDepth::Eight
-        || !matches!(info.color_type, ColorType::Rgb | ColorType::Rgba)
-    {
-        return Err("PNG must use 8-bit RGB or RGBA pixels".into());
-    }
     let reader = decoder.read_info().map_err(decode_error)?;
     let info = reader.info();
-    validate_color(info)?;
-    if stored && (info.color_type != ColorType::Rgba || info.interlaced || info.srgb.is_none()) {
+    if stored
+        && (info.bit_depth != BitDepth::Eight
+            || info.color_type != ColorType::Rgba
+            || info.interlaced
+            || info.srgb.is_none())
+    {
         return Err("embedded PNG must be normalized sRGBA".into());
     }
     Ok(reader)
@@ -916,7 +888,17 @@ pub(super) fn decode_rgba(bytes: &[u8], stored: bool) -> Result<(u32, u32, Vec<u
     decode_pixels(open_png(bytes, stored)?)
 }
 
-fn decode_pixels(
+/// Decodes any PNG as 8-bit RGBA in sRGB.
+fn decode_pixels(reader: Reader<BufReader<Cursor<&[u8]>>>) -> Result<(u32, u32, Vec<u8>), String> {
+    let profile = color::png_profile(reader.info())?;
+    let (width, height, mut rgba) = decode_samples(reader)?;
+    if let Some(profile) = profile {
+        color::to_srgb(&profile, &mut rgba)?;
+    }
+    Ok((width, height, rgba))
+}
+
+fn decode_samples(
     mut reader: Reader<BufReader<Cursor<&[u8]>>>,
 ) -> Result<(u32, u32, Vec<u8>), String> {
     let (width, height) = (reader.info().width, reader.info().height);
@@ -927,15 +909,17 @@ fn decode_pixels(
     rgba.resize(4 * pixels, 0);
     let decoded = reader.next_frame(&mut rgba).map_err(decode_error)?;
     reader.finish().map_err(decode_error)?;
-    if decoded.color_type == ColorType::Rgb {
+    let channels = decoded.color_type.samples();
+    if channels != 4 {
         for index in (0..pixels).rev() {
-            let rgb = [
-                rgba[3 * index],
-                rgba[3 * index + 1],
-                rgba[3 * index + 2],
-                255,
-            ];
-            rgba[4 * index..4 * index + 4].copy_from_slice(&rgb);
+            let sample = &rgba[channels * index..channels * (index + 1)];
+            let pixel = match *sample {
+                [gray] => [gray, gray, gray, 255],
+                [gray, alpha] => [gray, gray, gray, alpha],
+                [red, green, blue] => [red, green, blue, 255],
+                _ => return Err("PNG has an unknown pixel format".into()),
+            };
+            rgba[4 * index..4 * index + 4].copy_from_slice(&pixel);
         }
     }
     Ok((width, height, rgba))
@@ -961,7 +945,7 @@ pub(super) fn decode_linear_texture_png(
     {
         return Err("GLB metallic-roughness PNG must use 8-bit RGB or RGBA pixels".into());
     }
-    decode_pixels(decoder.read_info().map_err(decode_error)?)
+    decode_samples(decoder.read_info().map_err(decode_error)?)
 }
 
 pub(super) fn normalize_texture_png(bytes: &[u8]) -> Result<Image, String> {
@@ -1719,11 +1703,9 @@ mod tests {
     fn rejects_invalid_pngs_and_corrupted_asset_metadata() {
         let rgba = png(ColorType::Rgba, 1, 1, &[70, 12, 245, 128]);
         let grayscale = png(ColorType::Grayscale, 1, 1, &[12]);
-        assert!(
-            Document::from_png(&grayscale, "gray")
-                .unwrap_err()
-                .contains("8-bit RGB or RGBA")
-        );
+        let gray = Document::from_png(&grayscale, "gray").unwrap();
+        let (_, _, pixel) = decode_rgba(gray.asset_png(&asset_id(&gray)).unwrap(), true).unwrap();
+        assert_eq!(pixel, [12, 12, 12, 255]);
         assert!(Document::from_png(&rgba[..rgba.len() - 1], "cut").is_err());
         assert!(Document::from_png(&[0; 12], "bad").is_err());
         assert!(Document::from_png(&rgba, "@selection").is_err());
