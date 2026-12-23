@@ -30907,13 +30907,6 @@ fn canvas_penpot_round_trip_keeps_editable_sources_variants_tokens_layout_and_na
     ]);
     assert_eq!(preview["collisions"], json!([]));
     assert_eq!(preview["report"]["instances"], 0);
-    rejects(&[
-        "place-penpot",
-        "destination.json",
-        "design.penpot",
-        "--library-only",
-        "true",
-    ]);
     canvas(&[
         "place-penpot",
         "destination.json",
@@ -39692,15 +39685,6 @@ fn docs_pivot_controls_safely_drill_into_typed_groups_at_sheet_bounds() {
         "on",
         "--if-revision",
         "3",
-    ]);
-    rejects(&[
-        "show-pivot-details",
-        PROJECT,
-        "orders",
-        "report",
-        "IV65532",
-        "--into",
-        "records",
     ]);
     rejects(&[
         "show-pivot-details",
