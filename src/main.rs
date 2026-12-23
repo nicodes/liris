@@ -1517,9 +1517,9 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                 argument("id", "new-clip-id", true),
                 argument("source", "wav-aiff-flac-m4a-file-or-stdin", true),
             ],
-            vec![sample("start", true)],
-            "ID SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|SOURCE.m4a|- --start N",
-            "sound.json voice voice.wav --start 4800".into(),
+            audio::place_descriptions(),
+            audio::PLACE_USAGE,
+            "sound.json voice voice.wav --start 4800 --track dialogue --fade-in 480".into(),
         ),
         "record-pcm" | "record-midi" => audio::recording::describe(verb),
         "read-mixer" | "set-mix-track" | "add-mix-bus" | "remove-mix-bus" => audio::mixer::describe(verb),
@@ -4028,6 +4028,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             description["format"] = if verb == "import" {
                 json!(format!("{recordings}, or Standard MIDI"))
             } else {
+                description["batch_example"] = json!([{"op":"place_clip","id":"voice","path":"voice.wav","start":4800,"track":"dialogue","fade_in":480}]);
                 json!(recordings)
             };
             description["aiff"] = audio::aiff_help();
@@ -7747,6 +7748,10 @@ fn run() -> Result<Option<Value>> {
         ProjectEdit::Batch(batch) => batch.written_texts(),
         _ => Vec::new(),
     };
+    let clips = match &edit {
+        ProjectEdit::Batch(batch) => batch.placed_clips(),
+        _ => Vec::new(),
+    };
     // Ids can change when a placed model joins a scene, so the answer lists them.
     let known_objects = (workspace == Workspace::Sculpt && op == "place")
         .then(|| sculpt_cli::object_ids(&project))
@@ -7758,6 +7763,20 @@ fn run() -> Result<Option<Value>> {
         if ids.len() > 1 {
             result["ids"] = json!(ids);
         }
+    }
+    if let ("place", Workspace::Audio, [id, ..]) = (op.as_str(), workspace, args) {
+        let place = saved.document.audio_clip_place(id)?;
+        for (name, value) in place.as_object().into_iter().flatten() {
+            result[name] = value.clone();
+        }
+    }
+    // A later operation of the batch can remove a clip again.
+    let clips: Vec<_> = clips
+        .iter()
+        .filter_map(|id| saved.document.audio_clip_place(id).ok())
+        .collect();
+    if !clips.is_empty() {
+        result["clips"] = json!(clips);
     }
     let texts = saved.document.text_reports(&texts);
     if !texts.is_empty() {

@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Document, Sculpt, obj};
 use crate::raster::{
-    Image, MAX_RASTER_EDIT_PIXELS, TextureStroke, blank_fill, digest, encode_image,
-    normalize_texture_png, pixel_count, valid_digest,
+    Image, TextureStroke, batch_pixels, blank_fill, digest, encode_image, normalize_texture_png,
+    pixel_count, valid_digest,
 };
 
 mod layers;
@@ -336,10 +336,7 @@ impl Document {
         }
         let color = blank_fill(args.background.as_deref().unwrap_or("transparent"))
             .map_err(|_| "texture background must be transparent or #RRGGBB")?;
-        if *work + pixels > MAX_RASTER_EDIT_PIXELS {
-            return Err("Sculpt texture creation exceeds the raster pixel work limit".into());
-        }
-        *work += pixels;
+        *work = batch_pixels("Sculpt texture creation", *work, pixels)?;
         let rgba = color.repeat(pixels as usize);
         let image = encode_image(args.width, args.height, rgba)?;
         self.apply_texture(TexturePlacement::from_image(

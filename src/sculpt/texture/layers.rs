@@ -8,12 +8,12 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Document, Image, MAX_RASTER_EDIT_PIXELS, SCULPT_TEXTURE_MAX_PIXELS, Sculpt, Texture,
-    blank_fill, digest, encode_image, pixel_count, valid_digest,
+    Document, Image, SCULPT_TEXTURE_MAX_PIXELS, Sculpt, Texture, blank_fill, digest, encode_image,
+    pixel_count, valid_digest,
 };
 use crate::{
     present,
-    raster::{Assets, decode_texture_png},
+    raster::{Assets, batch_pixels, decode_texture_png},
 };
 
 mod channel;
@@ -328,10 +328,7 @@ fn validate_new(stack: &[Layer], id: &str, name: &str) -> Result<(), String> {
 }
 
 fn charge(work: &mut u64, pixels: u64) -> Result<(), String> {
-    if *work + pixels > MAX_RASTER_EDIT_PIXELS {
-        return Err("layered texture edit exceeds the raster pixel work limit".into());
-    }
-    *work += pixels;
+    *work = batch_pixels("layered texture edit", *work, pixels)?;
     Ok(())
 }
 

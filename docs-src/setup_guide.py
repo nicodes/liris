@@ -11,6 +11,7 @@ TASKS = (
     ("build", "Build and verify the native CLI in .artifacts/build/."),
     ("test", "Run the repository checks."),
     ("test:lint", "Check configuration, workflows, shell scripts, formatting, and Rust diagnostics."),
+    ("lint:rust", "Run Clippy for this machine, or for the Rust targets in LIRIS_LINT_TARGETS."),
     ("test:unit", "Run Rust library, CLI, and Studio tests."),
     ("test:security", "Scan the source and audit the Cargo lockfile."),
     ("test:docs", "Check example script syntax and download bytes. On Linux with Python 3.10 or later, also verify the guides, CLI descriptions, example replays, and generated site using the existing build."),

@@ -208,6 +208,7 @@ impl Document {
                 placements.push(WavPlacement {
                     clip,
                     wave: wave.clone(),
+                    track: None,
                 });
             }
         }

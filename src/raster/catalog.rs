@@ -7,8 +7,7 @@ use serde_json::{Value, json};
 use crate::{Document, present, valid_layer_id};
 
 use super::{
-    MAX_RASTER_EDIT_PIXELS, Raster, digest, jpeg, normalized_png_checked, valid_digest,
-    validate_dimensions,
+    Raster, batch_pixels, digest, jpeg, normalized_png_checked, valid_digest, validate_dimensions,
 };
 
 mod collection_export;
@@ -823,13 +822,8 @@ impl Document {
     ) -> Result<Photo, String> {
         let bytes = work.decode(&args.image_data)?;
         let mut account = |width, height| {
-            let total = processed_pixels.saturating_add(u64::from(width) * u64::from(height));
-            if total > MAX_RASTER_EDIT_PIXELS {
-                return Err(format!(
-                    "photo import exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit"
-                ));
-            }
-            *processed_pixels = total;
+            let pixels = u64::from(width) * u64::from(height);
+            *processed_pixels = batch_pixels("photo import", *processed_pixels, pixels)?;
             Ok(())
         };
         let mut raw_asset = None;
@@ -1122,7 +1116,9 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EditBatch, ProjectEdit, ProjectFile, png_render::encode_png};
+    use crate::{
+        EditBatch, ProjectEdit, ProjectFile, png_render::encode_png, raster::MAX_RASTER_EDIT_PIXELS,
+    };
 
     fn png() -> Vec<u8> {
         encode_png(12, 7, [100, 55, 17, 255].repeat(84)).unwrap()
