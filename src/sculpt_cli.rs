@@ -8,7 +8,7 @@ use std::{
 use liris::{
     Document, OBJ_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile,
     SCULPT_PNG_MAX_DIMENSION, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION,
-    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SculptRenderOptions, Snapshot,
+    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SculptInk, SculptRenderOptions, Snapshot,
     is_valid_sculpt_material_name,
 };
 use serde_json::{Value, json};
@@ -680,7 +680,7 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
 }
 
 pub(super) const CAMERA_POSE_SYNTAX: &str = "NAME [--projection ortho|perspective] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--target X,Y,Z] [--distance RADII]";
-pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv|material|roughness|metallic] [--camera NAME | --projection ortho|perspective --yaw DEGREES --pitch DEGREES --zoom FACTOR --target X,Y,Z --distance RADII] [--width N] [--height N] [--background #RRGGBB|transparent] [--lighting SETUP] [--frame N]";
+pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv|material|ink|roughness|metallic] [--camera NAME | --projection ortho|perspective --yaw DEGREES --pitch DEGREES --zoom FACTOR --target X,Y,Z --distance RADII] [--width N] [--height N] [--background #RRGGBB|transparent] [--lighting SETUP] [--line-width PX] [--line-color #RRGGBB] [--shade-color #RRGGBB] [--bands N] [--crease DEGREES] [--light-yaw DEGREES] [--light-pitch DEGREES] [--frame N]";
 
 pub(super) fn camera_pose_options() -> Vec<Value> {
     let defaults = SculptRenderOptions::default();
@@ -760,16 +760,36 @@ pub(super) fn edit_camera(verb: &str, args: &[String]) -> Result<Value> {
 pub(super) fn material_preview_help() -> Value {
     json!({
         "material":"Deterministic studio lighting with physically based shading, using the saved base color, roughness and metallic maps.",
+        "ink":"Flat bands of light with ink lines, like a comic. A line runs around each object, at each step in depth and at each sharp corner. The model needs no extra data. Set the look with --line-width, --line-color, --shade-color, --bands, --crease, --light-yaw and --light-pitch.",
         "roughness":"Unlit grayscale. Unpainted roughness defaults to 0.5.",
         "metallic":"Unlit grayscale. Unpainted metallic defaults to 0.",
         "scope":"Camera, projection and shared texture layer settings apply to these views."
     })
 }
 
+fn ink_option_help() -> [Value; 7] {
+    let ink = SculptInk::default();
+    [
+        json!({"name":"--line-width","type":"number","unit":"pixels","required":false,"minimum":0,"maximum":64,"default":"shorter side / 400","requires":"--view ink"}),
+        json!({"name":"--line-color","type":"hex-rgb","required":false,"default":ink.line_color,"requires":"--view ink"}),
+        json!({"name":"--shade-color","type":"hex-rgb","required":false,"default":ink.shade_color,"requires":"--view ink","description":"Multiplies the color where the light does not reach."}),
+        json!({"name":"--bands","type":"integer","required":false,"minimum":1,"maximum":8,"default":ink.bands,"requires":"--view ink","description":"Steps from light to dark. 1 is flat color."}),
+        json!({"name":"--crease","type":"number","unit":"degrees","required":false,"minimum":0,"maximum":180,"default":ink.crease,"requires":"--view ink","description":"The angle from which a corner gets a line. 180 draws no corner."}),
+        json!({"name":"--light-yaw","type":"number","unit":"degrees","required":false,"minimum":-36000,"maximum":36000,"default":ink.light_yaw,"requires":"--view ink","description":"The side that the light comes from, as the yaw of a camera there."}),
+        json!({"name":"--light-pitch","type":"number","unit":"degrees","required":false,"minimum":-90,"maximum":90,"default":ink.light_pitch,"requires":"--view ink"}),
+    ]
+}
+
 pub(super) fn render_option_help() -> Vec<Value> {
+    let mut options = view_option_help();
+    options.extend(ink_option_help());
+    options
+}
+
+fn view_option_help() -> Vec<Value> {
     let defaults = SculptRenderOptions::default();
     let mut options = vec![
-        json!({"name":"--view","type":"enum","required":false,"values":["shaded","color","wire","uv","material","roughness","metallic"],"default":defaults.view}),
+        json!({"name":"--view","type":"enum","required":false,"values":["shaded","color","wire","uv","material","ink","roughness","metallic"],"default":defaults.view}),
         json!({"name":"--camera","type":"exact-camera-name","required":false}),
         json!({"name":"--lighting","type":"sculpt-lighting-setup-id","required":false}),
         json!({"name":"--frame","type":"zero-based-timeline-frame","required":false}),
@@ -779,6 +799,10 @@ pub(super) fn render_option_help() -> Vec<Value> {
     ];
     options.extend(camera_pose_options());
     options
+}
+
+fn ink(options: &mut SculptRenderOptions) -> &mut SculptInk {
+    options.ink.get_or_insert_default()
 }
 
 pub(super) fn render_options<'a>(
@@ -818,6 +842,17 @@ pub(super) fn render_options<'a>(
                 )
             }
             "view" => options.view = value.into(),
+            "line-width" => ink(&mut options).line_width = Some(finite_number(key, value)?),
+            "line-color" => ink(&mut options).line_color = value.into(),
+            "shade-color" => ink(&mut options).shade_color = value.into(),
+            "bands" => {
+                ink(&mut options).bands = value
+                    .parse()
+                    .map_err(|_| "Expected a whole number from 1 to 8 for bands")?;
+            }
+            "crease" => ink(&mut options).crease = finite_number(key, value)?,
+            "light-yaw" => ink(&mut options).light_yaw = finite_number(key, value)?,
+            "light-pitch" => ink(&mut options).light_pitch = finite_number(key, value)?,
             "projection" => options.projection = value.into(),
             "background" => options.background = value.into(),
             _ => return Err(format!("Unknown Sculpt render option {key}")),
@@ -837,7 +872,7 @@ pub(super) fn render_options<'a>(
 pub(super) const FIT_SYNTAX: &str = "--if-revision N [--width N] [--height N] [--margin PX] [--object ID] [--frame N] [--camera NAME | --projection ortho|perspective --yaw DEGREES --pitch DEGREES --target X,Y,Z --distance RADII]";
 
 pub(super) fn fit_option_help() -> Vec<Value> {
-    let mut options = render_option_help();
+    let mut options = view_option_help();
     options.retain(|option| {
         !matches!(
             option["name"].as_str(),

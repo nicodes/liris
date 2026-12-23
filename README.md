@@ -6754,6 +6754,23 @@ liris sculpt render model.json layout.png --view uv --width 1024 --height 1024
 
 Use `-` for PNG on standard output. The CLI defaults to a transparent 960 × 720 shaded image. The 3D views take `--projection ortho` or `--projection perspective`. Yaw and pitch are in degrees. At zero the camera looks toward the mesh from positive Z. UV view uses the texture coordinates. All views accept `--zoom` from 0.25 through 12. Each side can be 1 to 4,096 pixels, with up to 4,194,304 pixels total. If overlapping faces exceed the rendering work limit, try a smaller output size or lower zoom.
 
+### Draw a model like a comic
+
+The `ink` view draws flat color in bands of light, with ink lines. Every model works, also one without textures. A line runs around each object, where one part stands in front of another, and at each sharp corner.
+
+```sh
+liris sculpt new crate.json
+liris sculpt edit-scene crate.json '{"operations":[{"action":"create_primitive","id":"crate","name":"Crate","primitive":{"kind":"box","width":0.9,"height":0.6,"depth":0.6}}]}' --if-revision 0
+liris sculpt render crate.json crate.png --view ink --yaw 35 --pitch 25
+liris sculpt render crate.json poster.png --view ink --yaw 35 --pitch 25 --bands 2 --line-width 5 --line-color '#201a33' --shade-color '#6d6a9c' --light-yaw -50
+```
+
+- `--line-width` is in pixels. Without it, the outline is the shorter side of the picture divided by 400. Lines at corners are thinner. Use 0 for no lines.
+- `--crease` is the angle in degrees from which a corner gets a line. A lower number gives more lines, and 180 leaves only the outlines.
+- `--bands` is the number of steps from light to dark. One band is flat color.
+- `--shade-color` multiplies the color of the darkest band. A blue or violet shade is colder than a gray one.
+- `--light-yaw` and `--light-pitch` say where the light comes from, as the angles of a camera at that place.
+
 ### Resume an offline Sculpt still
 
 Set `offline` to true for a tiled path render. Use a checkpoint directory for progress and recovery. Repeat with the same project revision, dimensions, camera, sample count and seed to reuse verified tiles.

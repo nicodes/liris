@@ -6,7 +6,9 @@ use super::camera::{self, Pose, Projection};
 use super::{Bounds, Document, EvaluatedMesh, Point, dot};
 
 mod fit;
+mod ink;
 pub use fit::SculptCameraFit;
+pub use ink::SculptInk;
 mod material;
 mod path;
 pub use path::{SculptOfflineWork, SculptPathOptions, SculptPathReport, ToneMapping};
@@ -45,6 +47,9 @@ pub struct SculptRenderOptions {
     pub background: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lighting: Option<String>,
+    /// The look of the ink view. Without it, the view has its default look.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ink: Option<SculptInk>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<u32>,
 }
@@ -65,6 +70,7 @@ impl Default for SculptRenderOptions {
             camera: None,
             background: "transparent".into(),
             lighting: None,
+            ink: None,
             frame: None,
         }
     }
@@ -97,14 +103,24 @@ impl SculptRenderOptions {
             "metallic" => View::Metallic,
             "wire" => View::Wire,
             "uv" => View::Uv,
+            "ink" => View::Ink,
             _ => return Err(
-                "Sculpt PNG view must be shaded, color, material, roughness, metallic, wire or uv"
+                "Sculpt PNG view must be shaded, color, material, ink, roughness, metallic, wire or uv"
                     .into(),
             ),
         };
         if self.lighting.is_some() && view != View::Material {
             return Err("Sculpt named lighting requires the material view".into());
         }
+        if self.ink.is_some() && view != View::Ink {
+            return Err("The settings of lines and bands require the ink view".into());
+        }
+        let ink = (view == View::Ink)
+            .then(|| {
+                let ink = self.ink.clone().unwrap_or_default();
+                ink.checked(self.width, self.height)
+            })
+            .transpose()?;
         let pose = Pose {
             projection: Projection::from_str(&self.projection)?,
             yaw: self.yaw,
@@ -135,7 +151,7 @@ impl SculptRenderOptions {
             target: pose.target,
             distance: pose.distance,
             background,
-            textures: Sampler::default(),
+            textures: Sampler::new(ink),
         })
     }
 }
@@ -159,6 +175,7 @@ enum View {
     Shaded,
     Color,
     Material,
+    Ink,
     Roughness,
     Metallic,
     Wire,
@@ -274,16 +291,23 @@ impl Document {
             }
             let mut offset = 0;
             let mut surfaces = Vec::new();
-            for (sculpt, mesh) in &objects {
+            for (number, (sculpt, mesh)) in objects.iter().enumerate() {
                 if config.view != View::Wire {
                     config
                         .textures
                         .append(Sampler::load(self, sculpt, mesh, config.view)?);
                 }
+                let first = surfaces.len();
                 surfaces.extend(surface_triangles(mesh, bounds, offset, &config));
+                for triangle in &mut surfaces[first..] {
+                    triangle.object = number as u8 + 1;
+                }
                 offset += mesh.materials.len();
             }
-            rasterize(&surfaces, &config)?
+            match config.textures.ink {
+                Some(ink) => ink::draw(&surfaces, &config, ink)?,
+                None => rasterize(&surfaces, &config)?,
+            }
         };
         Ok((pixels, config.projection.as_str()))
     }

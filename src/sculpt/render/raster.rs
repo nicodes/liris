@@ -8,7 +8,7 @@ const MAX_BAND_REFERENCES: usize = 2_000_000;
 const MAX_SCANLINES: usize = 12_000_000;
 const MAX_SAMPLES: usize = 128_000_000;
 const MAX_MATERIAL_SAMPLES: usize = 48_000_000;
-const SAMPLES_PER_PIXEL: usize = 4;
+pub(super) const SAMPLES_PER_PIXEL: usize = 4;
 const SUBPIXEL: [f64; 2] = [0.25, 0.75];
 const UV_HALF_WIDTH: f64 = 0.5;
 const LIGHTS: [(Point, f64); 3] = [
@@ -85,6 +85,8 @@ pub(super) struct Triangle {
     color: Point,
     material: usize,
     pub(super) tangents: Option<TangentFrame>,
+    /// The place of the object in the scene, from one. Only ink lines use it.
+    pub(super) object: u8,
 }
 
 pub(super) fn has_triangle_area([a, b, c]: [ScreenPoint; 3]) -> bool {
@@ -119,6 +121,7 @@ impl Triangle {
             color,
             material,
             tangents: None,
+            object: 0,
         })
     }
     fn coverage(&self, point: ScreenPoint) -> Option<(f64, Point)> {
@@ -196,7 +199,15 @@ impl RasterPrimitive for Triangle {
             if textures.is_hole(self.material, uv) {
                 return;
             }
+            let mut normal = [0; 3];
             let rgb = match view {
+                View::Ink => {
+                    let direction = interpolated_normal(self.vertices, weights, self.facing);
+                    normal = direction.map(|axis| (axis * 127.0).round() as i8);
+                    let base = textures.color(self.material, uv, self.color);
+                    let shade = textures.ink.expect("ink settings").shade(direction);
+                    std::array::from_fn(|channel| base[channel] * shade[channel])
+                }
                 View::Roughness | View::Metallic => [textures.scalar(self.material, uv, view); 3],
                 View::Material => {
                     let material = textures.material(self.material, uv, self.color);
@@ -231,6 +242,8 @@ impl RasterPrimitive for Triangle {
             *sample = Sample {
                 depth,
                 color: [r, g, b, 255],
+                normal,
+                object: self.object,
             };
         }
     }
@@ -324,14 +337,19 @@ impl RasterPrimitive for Segment {
 
 #[derive(Clone, Copy)]
 pub(super) struct Sample {
-    depth: f64,
-    color: [u8; 4],
+    pub(super) depth: f64,
+    pub(super) color: [u8; 4],
+    /// The direction of the surface from -127 to 127. Only the ink view sets it.
+    pub(super) normal: [i8; 3],
+    pub(super) object: u8,
 }
 
 impl Sample {
-    const CLEAR: Self = Self {
+    pub(super) const CLEAR: Self = Self {
         depth: f64::NEG_INFINITY,
         color: [0; 4],
+        normal: [0; 3],
+        object: 0,
     };
 }
 
@@ -423,6 +441,19 @@ pub(super) fn rasterize(
     primitives: &[impl RasterPrimitive],
     config: &Config,
 ) -> Result<Vec<u8>, String> {
+    let mut pixels = Vec::with_capacity(config.width as usize * config.height as usize * 4);
+    scan(primitives, config, |_, samples| {
+        resolve(samples, config.background, &mut pixels);
+    })?;
+    Ok(pixels)
+}
+
+/// Finds the front surface of every sample, and gives them in bands of rows.
+pub(super) fn scan(
+    primitives: &[impl RasterPrimitive],
+    config: &Config,
+    mut finish: impl FnMut(usize, &[Sample]),
+) -> Result<(), String> {
     let width = config.width as usize;
     let height = config.height as usize;
     let sample_limit = if config.view == View::Material {
@@ -431,7 +462,6 @@ pub(super) fn rasterize(
         MAX_SAMPLES
     };
     let bands = bin(primitives, config.width, config.height, sample_limit)?;
-    let mut pixels = Vec::with_capacity(width * height * 4);
     let mut samples =
         vec![Sample::CLEAR; width * height.min(BAND_HEIGHT as usize) * SAMPLES_PER_PIXEL];
     for (band, entries) in bands.into_iter().enumerate() {
@@ -466,12 +496,12 @@ pub(super) fn rasterize(
                 }
             }
         }
-        resolve(samples, config.background, &mut pixels);
+        finish(start, samples);
     }
-    Ok(pixels)
+    Ok(())
 }
 
-fn resolve(samples: &[Sample], background: [u8; 4], output: &mut Vec<u8>) {
+pub(super) fn resolve(samples: &[Sample], background: [u8; 4], output: &mut Vec<u8>) {
     for pixel in samples.chunks_exact(SAMPLES_PER_PIXEL) {
         let mut alpha = 0_u32;
         let mut premul = [0_u32; 3];

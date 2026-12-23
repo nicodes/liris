@@ -7273,6 +7273,7 @@ fn sculpt_renders_png_to_new_files_and_stdout_without_editing_project() {
             "wire",
             "uv",
             "material",
+            "ink",
             "roughness",
             "metallic"
         ])
