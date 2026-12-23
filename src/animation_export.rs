@@ -343,6 +343,19 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
         }
     }
 
+    for group in document
+        .groups
+        .iter()
+        .filter(|group| !hidden.contains(group.id.as_str()))
+    {
+        // A group may hold between two of its keys. Draw those frames again instead of proving it.
+        if let (Some(first), Some(last)) = (group.keyframes.first(), group.keyframes.last()) {
+            for frame in (first.frame + 1).max(from + 1)..=last.frame.min(to) {
+                changes[(frame - from) as usize] = true;
+            }
+        }
+    }
+
     let mut holds = Vec::new();
     let mut start = from;
     for (index, changed) in changes.into_iter().chain([true]).enumerate() {

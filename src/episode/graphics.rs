@@ -478,23 +478,16 @@ impl Document {
         &self,
         root: &crate::recordings::RecordingRoot,
         frame: u32,
+        [width, height]: [u32; 2],
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Vec<u8>, String> {
-        let (program, recording, source_time) = self.publication_source_time(frame)?;
-        let picture = self.episode_preview_picture(
-            root,
-            &program,
-            frame,
-            &recording,
-            source_time,
-            cancelled,
-        )?;
-        EpisodeGraphicsCompositor::new(self, &program)?.preview_on_picture(
-            frame,
-            picture.width,
-            picture.height,
-            &picture.png,
-        )
+        let program = self
+            .resolve_episode_program()?
+            .ok_or("Apply an approved episode first")?;
+        let picture =
+            self.episode_preview_picture(root, &program, frame, [width, height], cancelled)?;
+        EpisodeGraphicsCompositor::new(self, &program)?
+            .preview_on_picture(frame, width, height, &picture)
     }
 
     pub fn episode_graphics(&self) -> &[EpisodeGraphic] {

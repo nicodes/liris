@@ -53,14 +53,14 @@ fn command(verb: &str) -> Command {
                 EASE,
             ][..],
             "card 6 --x 12 --y 4 --width 46 --height 42 --opacity 0.7",
-            "Set a rectangular mask in the picture layer's local pixel coordinates. Its opacity is 0 to 1. The mask follows the layer's animated transform.",
+            "Set a rectangular mask in local pixel coordinates: from the top left of a layer, or from the origin of a group or composition. Its opacity is 0 to 1. The mask follows the animated transform of the picture.",
         ),
         "set-depth-key" => (
             "set_depth_key",
             LAYER_FRAME,
             &[("z", "number", true), EASE][..],
             "card 0 --z 0",
-            "Opt a picture layer into the camera and ambient rig. Positive scene depth lies farther from the front-facing camera.",
+            "Opt a picture into the camera and ambient rig. Positive scene depth lies farther from the front-facing camera.",
         ),
         "set-camera-key" => (
             "set_camera_key",
@@ -94,7 +94,7 @@ fn command(verb: &str) -> Command {
             ][..],
             &[("mode", "alpha|alpha-inverted|luma|luma-inverted", false)][..],
             "card shutter --mode alpha",
-            "Use a separate top-level picture layer as a track matte. While used as a matte, the source renders only into the matte. Use none to remove the link.",
+            "Use a separate picture as a track matte. Neither may contain the other. While used as a matte, the source renders only into the matte. Use none to remove the link.",
         ),
         "remove-motion-key" => (
             "remove_key",
@@ -111,7 +111,7 @@ fn command(verb: &str) -> Command {
             LAYER,
             &[][..],
             "card",
-            "Clear keyed mask, shape mask stack, matte and depth controls from one picture layer. Ordinary transform keys remain editable.",
+            "Clear keyed mask, shape mask stack, matte and depth controls from one picture. Ordinary transform keys remain editable.",
         ),
         "clear-motion" => (
             "clear",
@@ -151,20 +151,30 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         options.push(option(name, kind, required));
     }
     syntax.push_str(" [--if-revision N]");
-    Some(json!({
+    let mut description = json!({
         "verb":verb,"syntax":syntax,"arguments":arguments,"options":options,
         "examples":[format!("liris video {verb} shot.json {}",command.example).trim_end()],
         "behavior":command.behavior,
         "limits":{"layers":MOTION_MAX_LAYERS,"keys_per_channel":MOTION_MAX_KEYS,"artboard_pixels":MOTION_MAX_PIXELS},
         "time":"Frames start at zero. Each effect holds its first and last keys. Interpolation is linear by default and Hold acts on the outgoing segment.",
-        "scope":"Use one artboard and top-level picture layers. Mask geometry is rectangular. Camera projection uses front-facing 2.5D planes. Lighting is ambient SDR. Picture transforms use the existing set-key workflow.",
+        "scope":"Use one artboard. LAYER is the ID of any picture at any depth: a layer, a group, a symbol or a composition. The effect works on the whole picture. The clip mask of a group and multicam layers have no effects of their own. Mask geometry is rectangular. Camera projection uses front-facing 2.5D planes. Lighting is ambient SDR. Picture transforms use the existing set-key workflow.",
         "exchange":"PNG, rendered video, animated raster formats, and frames-mode Lottie include motion effects. Editable OTIO, FCPXML and vector Lottie report the unsupported effects.",
-        "batch":{"op":"edit_motion","edit":{"kind":"set_mask_key","layer":"card","key":{"frame":6,"value":{"x":12,"y":4,"width":46,"height":42,"opacity":0.7}}}},
-    }))
+    });
+    if command.edit != "read" {
+        // The batch form of the example above, made by the same code that runs it.
+        let example: Vec<_> = command
+            .example
+            .split_whitespace()
+            .map(|word| word.trim_matches('\'').to_owned())
+            .collect();
+        let (values, _) = parse(verb, &command, &example).expect("motion example parses");
+        let edit = change(command.edit, values).expect("motion example is an edit");
+        description["batch"] = json!({"op":"edit_motion","edit":edit});
+    }
+    Some(description)
 }
 
-pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<Option<Value>> {
-    let command = command(verb);
+fn parse(verb: &str, command: &Command, args: &[String]) -> Result<(Value, Option<u64>)> {
     let count = command.positions.len();
     if args.len() < count || !(args.len() - count).is_multiple_of(2) {
         return Err(format!(
@@ -202,6 +212,12 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
             return Err(format!("Missing --{name}"));
         }
     }
+    Ok((values, revision))
+}
+
+pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<Option<Value>> {
+    let command = command(verb);
+    let (values, revision) = parse(verb, &command, args)?;
     let frame = values["frame"].as_u64().map(|frame| frame as u32);
     let saved = if command.edit == "read" {
         let snapshot = project.read().map_err(|error| error.to_string())?;

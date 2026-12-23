@@ -317,22 +317,18 @@ impl Document {
             .cues
             .into_iter()
             .find(|item| item.cue.start_us <= time && time < item.cue.end_us);
-        let picture = self.episode_preview_picture(
-            root,
-            &output,
-            frame,
-            &recording,
-            source_time_us,
-            cancelled,
-        )?;
+        let [width, height] = self.episode_preview_size()?.map(f64::from);
+        let fit = (1280.0 / width).min(720.0 / height).min(1.0);
+        let size = [width, height].map(|side| ((side * fit / 2.0).round() as u32).max(1) * 2);
+        let picture = self.episode_preview_picture(root, &output, frame, size, cancelled)?;
         let png = match cue.as_ref().filter(|_| burn) {
             Some(cue) => crate::timeline::captions::burn_caption_on_picture(
-                &picture.png,
-                picture.width,
-                picture.height,
+                &picture,
+                size[0],
+                size[1],
                 cue.text(),
             )?,
-            None => picture.png,
+            None => picture,
         };
         let held_picture_frame = output
             .clip_at_frame(frame)

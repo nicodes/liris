@@ -184,6 +184,12 @@ impl Document {
             .iter()
             .filter(|group| nodes.contains(group.id.as_str()))
         {
+            if !source.keyframes.is_empty() {
+                return Err(format!(
+                    "Group {:?} has keys; choose static artwork",
+                    source.id
+                ));
+            }
             let mut group = source.clone();
             if roots.contains(group.id.as_str()) {
                 group.transform =

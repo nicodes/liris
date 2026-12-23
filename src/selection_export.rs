@@ -285,6 +285,7 @@ impl Document {
             let id = source.id.as_str();
             if self.compounds.contains_key(id)
                 || self.components.clipboard_member(id)
+                || !source.keyframes.is_empty()
                 || !(source.blend.is_normal() || source.blend.is_pass_through())
             {
                 return Err(format!(

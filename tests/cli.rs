@@ -8954,7 +8954,18 @@ fn video_easing_edits_target_sparse_channels_and_preserve_key_history() {
     assert_eq!(help["mutually_exclusive"], json!(["--ease", "--easing"]));
     assert_eq!(
         help["easing"]["presets"],
-        json!(["linear", "hold", "ease-in", "ease-out", "ease-in-out"])
+        json!([
+            "linear",
+            "hold",
+            "ease-in",
+            "ease-out",
+            "ease-in-out",
+            "back-in",
+            "back-out",
+            "back-in-out",
+            "bounce-out",
+            "spring"
+        ])
     );
     assert!(
         help["easing"]["channels"]
@@ -9074,7 +9085,7 @@ fn video_easing_edits_target_sparse_channels_and_preserve_key_history() {
         ],
         &["--ease", "bad", "--x", "3"],
         &["--ease", "[0,0,1]", "--x", "3"],
-        &["--ease", "[0,2,1,1]", "--x", "3"],
+        &["--ease", "[0,3,1,1]", "--x", "3"],
         &["--easing", "[]"],
         &["--easing", r#"{"y":"hold"}"#],
         &["--easing", r#"{"anchor-z":"hold"}"#],

@@ -141,7 +141,7 @@ use openraster::OpenRasterInfo;
 pub use otio::OTIO_MAX_BYTES;
 mod action_recipe;
 pub mod photo_action;
-pub use project::write_photo_action_preview;
+pub use project::write_new_png;
 pub use raster::{
     MASK_REFINE_MAX_PIXELS, MASK_REFINE_MAX_RADIUS, MASK_REFINE_MAX_ROUND_RADIUS, MaskRefinement,
     MaskRefinementFootprint, MaskRefinementPreview, MaskRefinementReport,
@@ -1207,6 +1207,7 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    PlaceImage(raster::batch_place::PlaceImage),
     PasteToArtboards {
         spec: PasteToArtboards,
     },
@@ -2634,7 +2635,8 @@ impl Change {
             | Self::DrawSelectionSet { .. }
             | Self::ObjectBlend { .. }
             | Self::EditDrawColors { .. }
-            | Self::EditPathEndpoints { .. } => None,
+            | Self::EditPathEndpoints { .. }
+            | Self::PlaceImage(_) => None,
         }
     }
 }
@@ -2947,6 +2949,7 @@ impl Document {
                         | Change::Precompose(_)
                         | Change::UnpackComposition(_)
                         | Change::PlaceComposition(_)
+                        | Change::PlaceImage(_)
                         | Change::SetCompositionInstance(_)
                         | Change::MoveToTrack { .. }
                         | Change::Slip { .. }
@@ -3532,6 +3535,7 @@ impl Document {
             Change::UnpackComposition(args) => self.unpack_composition(args)?,
             Change::DetachSymbol(args) => self.detach_symbol(args)?,
             Change::PlaceComposition(args) => self.place_composition(args)?,
+            Change::PlaceImage(place) => self.place_image(place)?,
             Change::SetCompositionInstance(args) => self.set_composition_instance(args)?,
             Change::EditComposition(args) => self.edit_composition(args)?,
             Change::EditDrawScene { edit } => self.edit_draw_scene(edit)?,

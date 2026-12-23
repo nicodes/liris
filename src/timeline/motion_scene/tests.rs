@@ -341,3 +341,201 @@ fn whole_stage_camera_frames_animated_picture_without_editing_layer_keys() {
     assert_eq!(pixels(&doc, 12), original);
     assert_eq!(doc.inspect_motion(Some(12)).unwrap()["scene"], Value::Null);
 }
+
+/// A wall and a roof in one group: 10 to 30 across and 10 to 40 down, then 20 to the right.
+fn make_house() -> Document {
+    let mut doc = make_scene();
+    doc.edit(&[
+        rect("wall", 10, 10, 20, 20, "#ce7140"),
+        rect("roof", 10, 30, 20, 10, "#402010"),
+        json!({"op":"group","id":"house","members":["wall","roof"]}),
+        json!({"op":"transform","id":"house","matrix":[1,0,0,1,20,0]}),
+    ])
+    .unwrap();
+    doc
+}
+
+fn camera(x: u32) -> Value {
+    edit(json!({"kind":"set_camera_key","key":{"frame":0,
+        "value":{"x":x,"y":40,"zoom":160,"distance":80}}}))
+}
+
+fn depth(layer: &str) -> Value {
+    edit(json!({"kind":"set_depth_key","layer":layer,"key":{"frame":0,"value":0}}))
+}
+
+fn matte(layer: &str, source: &str) -> Value {
+    edit(json!({"kind":"set_matte","layer":layer,"matte":{"source":source,"mode":"alpha"}}))
+}
+
+#[test]
+fn effects_treat_a_group_as_one_picture() {
+    let house = make_house();
+    assert_eq!(bounds(&pixels(&house, 0)), [30, 10, 50, 40]);
+
+    let mut masked = house.clone();
+    masked
+        .edit(&[edit(json!({"kind":"set_mask_key","layer":"house",
+            "key":{"frame":0,"value":{"x":10,"y":0,"width":10,"height":80,"opacity":1}}}))])
+        .unwrap();
+    assert_eq!(bounds(&pixels(&masked, 0)), [30, 10, 40, 40]);
+
+    let mut near = house.clone();
+    near.edit(&[depth("house"), camera(60)]).unwrap();
+    assert_eq!(bounds(&pixels(&near, 0)), [0, 0, 40, 40]);
+
+    let mut cut = house.clone();
+    cut.edit(&[
+        rect("hole", 35, 20, 50, 15, "#ffffff"),
+        matte("house", "hole"),
+    ])
+    .unwrap();
+    assert_eq!(bounds(&pixels(&cut, 0)), [35, 20, 50, 35]);
+
+    let mut soft = house.clone();
+    soft.edit(&[json!({"op":"edit_expression","edit":{"kind":"blur","layer":"house","radius":2}})])
+        .unwrap();
+    let soft = pixels(&soft, 0);
+    assert!(bounds(&soft)[0] < 30);
+    // One picture blurs as one: no seam between the wall and the roof.
+    assert_eq!(pixel(&soft, 40, 30)[3], 255);
+}
+
+#[test]
+fn effects_inside_a_moved_group_use_the_artboard() {
+    let mut flat = make_scene();
+    flat.edit(&[
+        rect("wall", 30, 10, 20, 20, "#ce7140"),
+        depth("wall"),
+        camera(60),
+    ])
+    .unwrap();
+    let mut nested = make_house();
+    nested
+        .edit(&[
+            json!({"op":"set","id":"roof","visible":false}),
+            depth("wall"),
+            camera(60),
+        ])
+        .unwrap();
+    assert_eq!(pixels(&nested, 0), pixels(&flat, 0));
+
+    // The source and the masked layer are in different groups with different places.
+    let mut cut = make_house();
+    cut.edit(&[
+        rect("hole", 0, 0, 10, 10, "#ffffff"),
+        rect("rest", 100, 0, 5, 5, "#ffffff"),
+        json!({"op":"group","id":"tools","members":["hole","rest"]}),
+        json!({"op":"transform","id":"tools","matrix":[2,0,0,2,35,5]}),
+        matte("wall", "hole"),
+    ])
+    .unwrap();
+    let cut = pixels(&cut, 0);
+    assert_eq!(pixel(&cut, 34, 20)[3], 0);
+    assert_eq!(pixel(&cut, 36, 20), [206, 113, 64, 255]);
+    assert_eq!(pixel(&cut, 34, 35)[3], 255);
+}
+
+#[test]
+fn effects_treat_a_composition_as_one_picture() {
+    let mut doc = make_scene();
+    doc.edit(&[
+        rect("wall", 30, 10, 20, 20, "#ce7140"),
+        rect("roof", 30, 30, 20, 10, "#402010"),
+        json!({"op":"precompose","id":"house","name":"House","instance":"home","layers":["wall","roof"]}),
+        depth("home"),
+        camera(60),
+    ])
+    .unwrap();
+    assert_eq!(bounds(&pixels(&doc, 0)), [0, 0, 40, 40]);
+    let sharp = pixels(&doc, 0);
+    doc.edit(&[json!({"op":"edit_expression","edit":{"kind":"blur","layer":"home","radius":3}})])
+        .unwrap();
+    assert_ne!(pixels(&doc, 0), sharp);
+}
+
+#[test]
+fn effects_refuse_cycles_double_depth_and_clip_masks() {
+    let mut doc = make_house();
+    let fails = |doc: &mut Document, edits: &[Value], text: &str| {
+        let error = doc.edit(edits).unwrap_err();
+        assert!(error.contains(text), "{error}");
+    };
+    fails(&mut doc, &[matte("wall", "house")], "separate pictures");
+    fails(&mut doc, &[matte("house", "wall")], "separate pictures");
+    fails(
+        &mut doc,
+        &[depth("house"), depth("wall")],
+        "has a depth already",
+    );
+    doc.edit(&[rect("hole", 0, 0, 10, 10, "#ffffff")]).unwrap();
+    fails(
+        &mut doc,
+        &[matte("wall", "hole"), matte("hole", "house")],
+        "cannot have or contain a track matte",
+    );
+    fails(
+        &mut doc,
+        &[
+            json!({"op":"clip","id":"house","mask":"wall"}),
+            depth("wall"),
+        ],
+        "clip mask",
+    );
+    fails(&mut doc, &[depth("nobody")], "unknown layer or group");
+}
+
+#[test]
+fn keys_move_turn_scale_and_fade_a_group() {
+    let key = |frame: u32, values: Value| {
+        let mut key = json!({"op":"set_key","id":"house","frame":frame});
+        key.as_object_mut()
+            .unwrap()
+            .extend(values.as_object().unwrap().clone());
+        key
+    };
+    let mut doc = make_house();
+    doc.edit(&[
+        key(0, json!({"x":0,"opacity":1})),
+        key(12, json!({"x":24,"opacity":0.5})),
+    ])
+    .unwrap();
+    assert_eq!(bounds(&pixels(&doc, 0)), [30, 10, 50, 40]);
+    assert_eq!(bounds(&pixels(&doc, 6)), [42, 10, 62, 40]);
+    assert_eq!(pixel(&pixels(&doc, 12), 60, 20)[3], 128);
+    // Only the evaluated frame moves. The saved place stays.
+    assert_eq!(doc.bounds("house").unwrap().x, 30.0);
+
+    let mut grown = make_house();
+    grown
+        .edit(&[key(0, json!({"scale_x":2,"scale_y":1}))])
+        .unwrap();
+    assert_eq!(bounds(&pixels(&grown, 0)), [20, 10, 60, 40]);
+    let mut turned = make_house();
+    turned
+        .edit(&[key(0, json!({"rotation":90,"anchor_x":10,"anchor_y":10}))])
+        .unwrap();
+    assert_eq!(bounds(&pixels(&turned, 0)), [0, 10, 30, 30]);
+    let mut gone = make_house();
+    gone.edit(&[key(0, json!({"scale_x":0}))]).unwrap();
+    assert!(pixels(&gone, 0).iter().all(|&value| value == 0));
+
+    assert!(
+        doc.edit(&[json!({"op":"ungroup","id":"house"})])
+            .unwrap_err()
+            .contains("remove the group's keys")
+    );
+    assert!(
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":6})])
+            .unwrap_err()
+            .contains("keyframe 12 on group")
+    );
+    assert!(doc.require_no_motion_exchange().is_err());
+    doc.edit(&[
+        json!({"op":"remove_key","id":"house","frame":0}),
+        json!({"op":"remove_key","id":"house","frame":12}),
+        json!({"op":"ungroup","id":"house"}),
+    ])
+    .unwrap();
+    assert_eq!(bounds(&pixels(&doc, 6)), [30, 10, 50, 40]);
+}

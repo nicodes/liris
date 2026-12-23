@@ -413,6 +413,7 @@ impl Build {
                 return Ok(None);
             }
             self.doc.groups.push(Group {
+                keyframes: Vec::new(),
                 object_blend: None,
                 id: id.clone(),
                 members,

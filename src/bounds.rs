@@ -54,6 +54,17 @@ impl Document {
     }
 }
 
+impl Document {
+    /// Measures the members of a group in the group's own coordinates, before its transform.
+    pub(crate) fn group_content_extent(&self, index: usize) -> Result<Extent, String> {
+        let hierarchy = Hierarchy::new(self)?;
+        let group = &self.groups[index];
+        let undo = group.transform.inverse()?;
+        node_extent(self, &hierarchy, Node::Group(index), undo)
+            .map_err(|error| format!("bounds for {:?}: {error}", group.id))
+    }
+}
+
 pub(super) fn parent_transform(
     document: &Document,
     hierarchy: &Hierarchy<'_>,

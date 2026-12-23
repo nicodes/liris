@@ -504,6 +504,7 @@ impl Importer<'_, '_> {
         }
         let target = Target::Group(self.document.groups.len());
         self.document.groups.push(Group {
+            keyframes: Vec::new(),
             object_blend: None,
             id,
             members,

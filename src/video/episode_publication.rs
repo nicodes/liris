@@ -96,8 +96,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         ),
         "preview-episode-caption" => (
             false,
-            " --frame N [--burn true|false] [--media-root DIR]",
-            "Show the approved picture, including a saved picture hold, with an optional burned-in cue.",
+            " --frame N [--burn true|false] [--media-root DIR] [--output FILE.png|-]",
+            "Show the approved picture, including a saved picture hold, with an optional burned-in cue. --output writes a new PNG file, or the PNG to stdout with -, in place of the base64 field.",
             "publication.json --frame 12 --burn true --media-root recordings --if-revision 7",
         ),
         _ => return None,
@@ -118,6 +118,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             option("frame", "zero-based-episode-frame", true),
             option("burn", "boolean", false),
             option("media-root", "local-directory", false),
+            option("output", "new-png-file-or-stdout", false),
         ]),
         _ => {}
     }
@@ -168,6 +169,7 @@ pub(crate) fn run(verb: &str, argv: &[String]) -> Result<Option<Value>> {
     let mut clip = None;
     let mut frame = None;
     let mut burn = None;
+    let mut png = None;
     let mut root = None;
     for pair in flags.chunks_exact(2) {
         match pair[0].as_str() {
@@ -215,6 +217,9 @@ pub(crate) fn run(verb: &str, argv: &[String]) -> Result<Option<Value>> {
             }
             "--media-root" if root.is_none() && verb == "preview-episode-caption" => {
                 root = Some(Path::new(&pair[1]))
+            }
+            "--output" if png.is_none() && verb == "preview-episode-caption" => {
+                png = Some(pair[1].as_str())
             }
             _ => return Err(invalid()),
         }
@@ -274,9 +279,9 @@ pub(crate) fn run(verb: &str, argv: &[String]) -> Result<Option<Value>> {
         },
         _ => return Err(invalid()),
     };
-    execute(&file, revision, request, root, &mut || false)
-        .map(Some)
-        .map_err(|error| error.to_string())
+    let value = execute(&file, revision, request, root, &mut || false)
+        .map_err(|error| error.to_string())?;
+    super::deliver_png(value, png)
 }
 
 pub(crate) fn execute(
