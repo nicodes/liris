@@ -389,6 +389,16 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
     }
     let refused = workspace.run(&["render-episode", project, "bad.mp4", "--from", "3"]);
     assert!(String::from_utf8_lossy(&refused.stderr).contains("The film has 2.002 seconds"));
+
+    // Look, change the project and look again with the same name.
+    let look = ["--from", "1", "--to", "1.5", "--draft", "true"];
+    let replace = ["--overwrite", "true"];
+    let again = workspace.run(&[&["render-episode", project, "part.mp4"][..], &look].concat());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("--overwrite true"));
+    film("part.mp4", &[&look[..], &replace].concat());
+    let master = film("one.mp4", &replace);
+    assert_ne!(master["job"], one["job"]);
+    assert_eq!(read("one.mp4"), read("many.mp4"));
 }
 
 #[test]

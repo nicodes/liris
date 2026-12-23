@@ -418,7 +418,7 @@ fn writes_file(description: &Value) -> bool {
     if list("options").any(|option| option["name"] == "--overwrite") {
         return false;
     }
-    description["verb"] == "queue-episode-render"
+    ["queue-episode-render", "render-episode"].contains(&description["verb"].as_str().unwrap_or(""))
         || list("arguments")
             .any(|item| has(&item["name"], &["output"]) && !has(&item["type"], &["material"]))
         || list("options").any(|item| {
