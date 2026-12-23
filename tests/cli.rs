@@ -6437,7 +6437,7 @@ fn docs_import_preserves_line_endings_and_reuses_existing_projects() {
 
     let empty = workspace
         .workspace_command("docs", &["import", "empty.json", "-"])
-        .stdin(std::process::Stdio::null())
+        .stdin(Stdio::null())
         .output()
         .unwrap();
     assert!(empty.status.success());
@@ -14040,6 +14040,69 @@ fn video_ripple_previews_and_commits_sequence_trims_with_shifted_layers() {
         video(&["inspect", PROJECT])["layers"][0]["span"],
         json!({"start":2,"end":5})
     );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_stopped_render_leaves_no_media_tool_and_no_folder() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+    let workspace = Workspace::new();
+    workspace.workspace_ok(
+        "video",
+        &["new", PROJECT, "--width", "24", "--height", "16"],
+    );
+    workspace.workspace_ok(
+        "video",
+        &["set-timeline", PROJECT, "--fps", "24", "--frames", "2"],
+    );
+    // This tool says that it runs and then never ends.
+    let tool = workspace.0.join("slow-tool");
+    let started = workspace.0.join("started");
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{0}.new'\nmv '{0}.new' '{0}'\nexec sleep 60\n",
+        started.display()
+    );
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    for signal in ["-TERM", "-KILL"] {
+        let mut liris = workspace
+            .workspace_command("video", &["render", PROJECT, "film.mp4"])
+            .env("LIRIS_FFMPEG", &tool)
+            .env("LIRIS_FFPROBE", &tool)
+            .env("TMPDIR", &workspace.0)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait("the tool did not start", &|| started.exists());
+        let process = fs::read_to_string(&started).unwrap();
+        let running = PathBuf::from(format!("/proc/{}", process.trim()));
+        assert!(running.exists());
+        let status = Command::new("kill")
+            .args([signal, &liris.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        liris.wait().unwrap();
+        wait("the tool still runs", &|| !running.exists());
+        wait("a folder is left", &|| {
+            !fs::read_dir(&workspace.0).unwrap().any(|entry| {
+                let name = entry.unwrap().file_name();
+                name.to_string_lossy().starts_with(".liris-codec-")
+            })
+        });
+        fs::remove_file(&started).unwrap();
+    }
 }
 
 #[test]

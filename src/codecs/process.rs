@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::guard::{Folder, Tool};
+
 pub(super) const LOG_LIMIT: u64 = 128 * 1024;
 /// A media tool that uses no processor time and writes nothing for this long hangs.
 const STALL_LIMIT: Duration = Duration::from_secs(90);
@@ -40,7 +42,7 @@ pub(crate) fn executable(variable: &str, name: &str) -> Option<PathBuf> {
         .find_map(|directory| absolute_file(&directory.join(&name)))
 }
 
-pub(crate) struct Scratch(PathBuf, Duration);
+pub(crate) struct Scratch(Folder, Duration);
 
 impl Scratch {
     pub(crate) fn new() -> Result<Self, String> {
@@ -51,16 +53,17 @@ impl Scratch {
         let path = fs::canonicalize(parent)
             .map_err(io_error)?
             .join(format!(".liris-codec-{}", uuid::Uuid::new_v4().simple()));
+        let path = Folder::new(path);
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             DirBuilder::new()
                 .mode(0o700)
-                .create(&path)
+                .create(&*path)
                 .map_err(io_error)?;
         }
         #[cfg(not(unix))]
-        DirBuilder::new().create(&path).map_err(io_error)?;
+        DirBuilder::new().create(&*path).map_err(io_error)?;
         Ok(Self(path, TIME_LIMIT))
     }
 
@@ -115,12 +118,12 @@ impl Scratch {
             Some((path, _)) => Stdio::from(File::create(path).map_err(io_error)?),
             None => Stdio::null(),
         };
-        let mut child = command
-            .current_dir(&self.0)
+        command
+            .current_dir(&*self.0)
             .stdin(input)
             .stdout(stdout_pipe)
-            .stderr(File::create(&diagnostics).map_err(io_error)?)
-            .spawn()
+            .stderr(File::create(&diagnostics).map_err(io_error)?);
+        let mut child = Tool::start(command)
             .map_err(|error| format!("cannot start the configured media tool: {error}"))?;
         let status = wait_for_child(
             &mut child,
@@ -157,12 +160,12 @@ impl Scratch {
         produce: impl FnOnce(&mut dyn FnMut(Arc<Vec<u8>>) -> Result<(), String>) -> Result<(), String>,
     ) -> Result<(), String> {
         let diagnostics = self.path("stderr.log");
-        let mut child = command
-            .current_dir(&self.0)
+        command
+            .current_dir(&*self.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(File::create(&diagnostics).map_err(io_error)?)
-            .spawn()
+            .stderr(File::create(&diagnostics).map_err(io_error)?);
+        let mut child = Tool::start(command)
             .map_err(|error| format!("cannot start the configured media tool: {error}"))?;
         let mut pipe = child.stdin.take().expect("media tool input pipe");
         let mut stopped = false;
@@ -222,13 +225,12 @@ impl Scratch {
         read: impl FnOnce(ChildStdout) -> Result<T, String> + Send,
     ) -> Result<T, String> {
         let diagnostics = self.path("stream-stderr.log");
-        let mut child = command
-            .current_dir(&self.0)
+        command
+            .current_dir(&*self.0)
             .stdin(input)
             .stdout(Stdio::piped())
-            .stderr(File::create(&diagnostics).map_err(io_error)?)
-            .spawn()
-            .map_err(io_error)?;
+            .stderr(File::create(&diagnostics).map_err(io_error)?);
+        let mut child = Tool::start(command).map_err(io_error)?;
         let pipe = child.stdout.take().expect("child stdout pipe");
         thread::scope(|scope| {
             let consumer = scope.spawn(move || read(pipe));
@@ -260,13 +262,13 @@ impl Scratch {
         if input.len() > 2048 {
             return Err("Local document tool input exceeds its limit".into());
         }
-        let mut child = command
-            .current_dir(&self.0)
+        command
+            .current_dir(&*self.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "Cannot start the configured local document tool")?;
+            .stderr(Stdio::null());
+        let mut child =
+            Tool::start(command).map_err(|_| "Cannot start the configured local document tool")?;
         let mut pipe = child.stdin.take().expect("private input pipe");
         thread::scope(|scope| {
             let feed = scope.spawn(move || pipe.write_all(input));
@@ -381,12 +383,6 @@ fn wait_for_child<const N: usize>(
                 return Err(io_error(error));
             }
         }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
