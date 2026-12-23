@@ -235,10 +235,8 @@ fn clips_frames(document: &Document, rate: f64) -> Result<u32> {
         .sculpt_animation()
         .map(|animation| &animation.clips);
     for (object, keys) in tracks.into_iter().flatten() {
-        let (clips, _) = document.sculpt_clips(object)?;
         for key in keys {
-            let length = clips.iter().find(|clip| clip.name == key.clip);
-            let seconds = length.map_or(0.0, |clip| clip.seconds) - key.from;
+            let seconds = document.sculpt_clip_seconds(object, &key.clip)? - key.from;
             let end = clip_end(key.frame, seconds, key.speed, rate);
             frames = frames.max(end.saturating_add(1).max(2));
         }
@@ -272,21 +270,14 @@ fn play(
         Some(text) => crate::finite_number(text, "--blend")?,
         None => 0.0,
     };
-    let length = document
-        .sculpt_clips(&object)?
-        .0
-        .iter()
-        .find(|saved| saved.name == clip)
-        .map(|saved| saved.seconds);
-    // The edit itself refuses an unknown clip and lists the known ones.
-    let known = length.unwrap_or(0.0);
-    let from = match (flags.get("--from"), length) {
-        (Some(text), Some(length)) => moment(text, length)?,
-        _ => 0.0,
+    let length = document.sculpt_clip_seconds(&object, clip)?;
+    let from = match flags.get("--from") {
+        Some(text) => moment(text, length)?,
+        None => 0.0,
     };
     let mut operations = Vec::new();
     let rate = document.timeline_fps().unwrap_or(30.0);
-    let end = clip_end(start, known - from, speed, rate);
+    let end = clip_end(start, length - from, speed, rate);
     let needed = end.saturating_add(1).max(2);
     // The timeline grows with the clips, until somebody chooses another length.
     let current = document.timeline_frames();
@@ -296,9 +287,7 @@ fn play(
     };
     if follows && current.is_none_or(|frames| frames < needed) {
         operations.push(json!({"op":"set_timeline","fps":rate,"frames":needed}));
-    } else if let Some(frames) = current.filter(|frames| start >= *frames)
-        && length.is_some()
-    {
+    } else if let Some(frames) = current.filter(|frames| start >= *frames) {
         return Err(format!(
             "--frame {start} is after the last frame of the timeline, {}. To make it longer, use liris sculpt set-timeline {} {}",
             frames - 1,

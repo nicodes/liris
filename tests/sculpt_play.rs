@@ -141,6 +141,8 @@ fn a_chosen_length_stays_and_the_error_names_the_command() {
         )),
         "{error}"
     );
+    let error = folder.fails("sculpt play h.json Jump --frame 30");
+    assert!(error.contains(r#"It has "Turn", "Rise""#), "{error}");
     let error = folder.fails("sculpt render h.json a.png --frame 30");
     assert!(
         error.contains("use set-timeline --fps 24 --frames 31"),
