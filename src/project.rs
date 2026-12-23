@@ -1953,10 +1953,14 @@ impl TryFrom<Vec<Value>> for EditBatch {
         values
             .into_iter()
             .enumerate()
-            .map(|(index, value)| {
-                Change::parse(&value).map_err(|error| {
-                    ProjectError::InvalidEdit(format!("change {}: {error}", index + 1))
-                })
+            .flat_map(|(index, value)| {
+                Change::parse_all(&value)
+                    .map(move |change| {
+                        change.map_err(|error| {
+                            ProjectError::InvalidEdit(format!("change {}: {error}", index + 1))
+                        })
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect::<Result<_, _>>()
             .map(Self)
@@ -1979,6 +1983,13 @@ impl EditBatch {
     #[cfg(test)]
     pub(crate) fn into_changes(self) -> Vec<Change> {
         self.0
+    }
+
+    /// The text layers that this batch writes.
+    pub fn written_texts(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.0.iter().filter_map(Change::written_text).collect();
+        ids.dedup();
+        ids
     }
 }
 

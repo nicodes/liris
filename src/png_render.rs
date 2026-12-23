@@ -35,7 +35,7 @@ pub const PNG_MAX_DIMENSION: u32 = 16_384;
 /// Maximum scaled output area, including 4096 by 2160 at scale 1.
 pub const PNG_MAX_PIXELS: u64 = 9_000_000;
 /// Maximum estimated simultaneous bytes for raster and composition surfaces.
-pub const PNG_MAX_SURFACE_BYTES: u64 = 128 * 1024 * 1024;
+pub const PNG_MAX_SURFACE_BYTES: u64 = 1024 * 1024 * 1024;
 
 pub(super) struct PngPlan<'a> {
     board: Option<&'a str>,
@@ -91,7 +91,8 @@ impl<'a> PngPlan<'a> {
 
         let (mut source_pixels, mut source_peak) = document.nested_raster_work()?;
         let hidden = document.nonrendering_group_members();
-        let appearance_peak = document.png_appearance_budget(scale.ceil() as u32, &hidden)?;
+        let appearance_peak =
+            document.png_appearance_budget(scale.ceil() as u32, pixels, &hidden)?;
         for raster in document
             .layers
             .iter()
@@ -131,6 +132,22 @@ impl<'a> PngPlan<'a> {
         self.width = (self.width & !1).max(2);
         self.height = (self.height & !1).max(2);
         self.pixels = u64::from(self.width) * u64::from(self.height);
+    }
+
+    fn check_surfaces(&self, root: &usvg::Group, asset_bytes: u64) -> Result<(), String> {
+        // resvg clips unfiltered composition surfaces to their target. Estimate
+        // peak scratch as though all isolated groups on a branch fill the board.
+        let estimate = self.pixels * (4 + scratch_bytes_per_pixel(root))
+            + self.source_peak * 8
+            + self.appearance_peak
+            + asset_bytes;
+        if estimate > PNG_MAX_SURFACE_BYTES {
+            return Err(format!(
+                "PNG composition exceeds {} MiB of raster surfaces",
+                PNG_MAX_SURFACE_BYTES / (1024 * 1024)
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn render_pixels(
@@ -173,19 +190,10 @@ impl<'a> PngPlan<'a> {
             .map_err(|error| format!("Cannot render document as PNG: {error}"))?;
         drop(svg);
 
-        // resvg clips unfiltered composition surfaces to their target. Estimate
-        // peak scratch as though all isolated groups on a branch fill the board.
-        let estimate = self.pixels * (4 + scratch_bytes_per_pixel(tree.root()))
-            + self.source_peak * 8
-            + self.appearance_peak
-            + native_assets.encoded_bytes
-            + native_assets.graded_bytes;
-        if estimate > PNG_MAX_SURFACE_BYTES {
-            return Err(format!(
-                "PNG composition exceeds {} MiB of raster surfaces",
-                PNG_MAX_SURFACE_BYTES / (1024 * 1024)
-            ));
-        }
+        self.check_surfaces(
+            tree.root(),
+            native_assets.encoded_bytes + native_assets.graded_bytes,
+        )?;
         let mut rgba = Vec::new();
         let rgba_len = (self.pixels * 4) as usize;
         rgba.try_reserve_exact(rgba_len)
@@ -494,27 +502,40 @@ mod tests {
 
     #[test]
     fn limits_large_nested_clipping_surfaces_before_rasterization() {
-        let mut document = Document::new(4096, 2160).unwrap();
-        let rectangle = |id| {
+        let rectangle = |id: &str| {
             json!({
                 "op":"create", "id":id, "kind":"rectangle",
                 "x":0, "y":0, "width":4096, "height":2160
             })
         };
-        document
-            .edit(&[
-                rectangle("art"),
-                rectangle("inner-mask"),
-                rectangle("outer-mask"),
-                json!({"op":"group","id":"inner","members":["art","inner-mask"]}),
-                json!({"op":"clip","id":"inner","mask":"inner-mask"}),
-                json!({"op":"group","id":"outer","members":["inner","outer-mask"]}),
-                json!({"op":"clip","id":"outer","mask":"outer-mask"}),
-            ])
-            .unwrap();
+        let nested = |depth: usize| {
+            let mut changes = vec![rectangle("art")];
+            let mut inner = "art".to_owned();
+            for level in 0..depth {
+                let (mask, group) = (format!("mask-{level}"), format!("group-{level}"));
+                changes.push(rectangle(&mask));
+                changes.push(json!({"op":"group","id":group,"members":[inner, mask]}));
+                changes.push(json!({"op":"clip","id":group,"mask":mask}));
+                inner = group;
+            }
+            let mut document = Document::new(4096, 2160).unwrap();
+            document.edit(&changes).unwrap();
+            PngPlan::new(&document, None, 1, None).and_then(|plan| {
+                // The limit counts surfaces, so the test needs no pixels of this size.
+                let svg = document.svg()?;
+                let tree = usvg::Tree::from_str(
+                    &svg,
+                    &usvg::Options::default(),
+                    &usvg::Resolvers::default(),
+                )
+                .map_err(|error| error.to_string())?;
+                plan.check_surfaces(tree.root(), 0)
+            })
+        };
+        assert!(nested(4).is_ok());
         assert_eq!(
-            document.render_png(None, 1, None).unwrap_err(),
-            "PNG composition exceeds 128 MiB of raster surfaces"
+            nested(40).unwrap_err(),
+            "PNG composition exceeds 1024 MiB of raster surfaces"
         );
     }
 }

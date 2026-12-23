@@ -154,6 +154,8 @@ pub(super) fn group_from_instance(
 ) -> Group {
     Group {
         keyframes: Vec::new(),
+        effects: layer.effects,
+        envelope: None,
         object_blend: None,
         id: layer.id,
         members,

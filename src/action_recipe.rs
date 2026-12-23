@@ -117,6 +117,15 @@ fn parse_step(value: &Value) -> Result<Step<'_>, ProjectError> {
                 .ok_or_else(|| invalid("expected a new layer ID"))?;
             (Some(id()?), Some(("new_id", checked_symbol(new)?)))
         }
+        "reorder"
+            if ["above", "below", "inside"]
+                .iter()
+                .any(|word| value.get(word).is_some()) =>
+        {
+            return Err(invalid(
+                "a recipe reorders with index or to; other names need a target role",
+            ));
+        }
         "move" | "move_point" | "set" | "reorder" => (Some(id()?), None),
         _ => {
             return Err(invalid(format!(

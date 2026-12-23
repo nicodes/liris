@@ -1135,6 +1135,9 @@ function mount() {
     picks:()=>groupPicks.size?[...groupPicks]:[focusedGroup||displayedLayer()?.id].filter(Boolean),
     layers:()=>[...layers.values()].filter(layer=>layer.kind!=='raster'&&!layer.instance
       && !drawCompoundSource(layer.id) && !drawCompoundEntry(layer.id) && groups.get(parents.get(layer.id))?.clip!==layer.id),
+    effectNodes:()=>[...groups.values(),...layers.values()].filter(node=>!node.adjustment
+      && !drawCompoundSource(node.id) && !drawCompoundEntry(node.id) && groups.get(parents.get(node.id))?.clip!==node.id),
+    effectSelection:()=>focusedGroup||displayedLayer()?.id,
     label:id=>nodeTitle(groups.get(id)||layers.get(id)||{id}),
     locked:item=>lockedNodes.has(item.id),
     patterns:()=>doc?.patterns??{},
@@ -1702,11 +1705,11 @@ function toggle(layer, key) {
 }
 
 function layerControls() {
-  const layer = displayedLayer(), index = layerIndex(layer)
+  const layer = displayedLayer(), index = roots.indexOf(layer?.id)
   const unavailable = !layer || itemLocked(layer) || parents.has(layer.id)
   const controls = [
     ['duplicate', 'copy', 'Duplicate layer', 'Control+d Meta+d', unavailable],
-    ['forward', 'chevron-up', 'Bring layer forward', 'Alt+ArrowUp', unavailable || index === doc.layers.length - 1],
+    ['forward', 'chevron-up', 'Bring layer forward', 'Alt+ArrowUp', unavailable || index === roots.length - 1],
     ['backward', 'chevron-down', 'Send layer backward', 'Alt+ArrowDown', unavailable || index === 0],
     ['delete', 'trash-2', linkedAudioForLayer(layer?.id) ? 'Unlink audio in Video before deleting' : 'Delete layer',
       'Delete Backspace', unavailable || Boolean(linkedAudioForLayer(layer?.id))],
@@ -5376,7 +5379,8 @@ let envelopeGuide, envelopeSource, envelopeControl, envelopeDraft, envelopeDrag,
 function envelopeFor(layer) { return doc?.draw_envelopes?.[layer?.id] }
 
 function envelopeLayer(layer) {
-  const mesh = envelopeFor(layer)
+  const mesh = envelopeFor(layer), bent = doc?.bent_paths?.[layer.id]
+  if (bent) return {...layer, ...bent, kind:'path'}
   if (!mesh || mode === 'draw' && envelopeSource === layer.id && doc.selection === layer.id) return layer
   const source = layers.get(layer.id) ?? layer
   return {...layer, kind:'path', d:mesh.path, view_width:source.width, view_height:source.height}
@@ -5412,9 +5416,9 @@ function envelopePinForms(layer, mesh, disabled) {
 
 function envelopeInspector(layer) {
   const mesh = envelopeFor(layer)
-  const eligible = layer.kind !== 'raster' && !layer.instance && !layer.typography && !layer.guide
-    && !layer.gradient && !layer.pattern && !layer.effects?.length && !layer.keyframes?.length
-    && !layer.span && layer.fill !== 'none' && (!layer.stroke || layer.stroke === 'none')
+  const eligible = layer.kind !== 'raster' && !layer.instance && !layer.guide && !layer.pattern
+    && !layer.keyframes?.length && !layer.span
+    && (layer.fill !== 'none' || layer.gradient || layer.stroke && layer.stroke !== 'none')
   if (mode !== 'draw' || !mesh && !eligible) return ''
   const locked = itemLocked(layer), status = `<p id="draw-envelope-error" role="alert" ${envelopeError ? '' : 'hidden'}>${escape(envelopeError)}</p>`
   if (!mesh) return `<section class="block" aria-label="Envelope"><button type="button" data-action="envelope-create" ${locked?'disabled':''}>Make envelope</button>${status}</section>`
@@ -36492,7 +36496,7 @@ function artwork(layer, attributes = {}, dashBudget) {
   // The server sends the filled shape of a stroke whose width changes.
   const ink=doc?.ink?.[layer.id]
   if (ink && common.stroke && common.stroke!=='none' && !Object.hasOwn(attributes,'stroke') &&
-      layers.get(layer.id)?.d===layer.d) {
+      envelopeSource!==layer.id && envelopeLayer(layers.get(layer.id) ?? layer).d===layer.d) {
     const line=svgEl('path',{d:ink,fill:common.stroke,stroke:'none'})
     if (layer.kind==='path') line.setAttribute('transform',shape.getAttribute('transform'))
     shape.setAttribute('stroke','none')
@@ -36658,7 +36662,7 @@ function scene(art, draft) {
         'pointer-events':'stroke','data-motion-guide':''}) : filled(layer)
       targets.set(id, shape)
       const element=place(shape, transformFor(layer))
-      return composite(drawLiveFilter(defs,layer.effects,doc.draw_appearance?.filters?.[id],element), layer)
+      return composite(drawLiveFilter(defs,doc.effect_filters?.[id],element), layer)
     }
     const mask = group.clip && layerAtFrame(group.clip)
     if (mask?.videoInactive || mask?.videoCollapsed || mask?.typography?.empty) return null
@@ -36703,7 +36707,8 @@ function scene(art, draft) {
         container.append(composite(place(outline, maskTransform), mask))
       }
     } else container.append(body)
-    return container
+    const filter = doc.effect_filters?.[id]
+    return filter ? composite(drawLiveFilter(defs, filter, container), group) : container
   }
   const boardArtwork = mode === 'canvas' && (publicationPage()?.artwork ?? publicationParent()?.artwork)
   const nodes = []
@@ -38509,8 +38514,8 @@ function layerChange(action) {
     if (linkedAudioForLayer(id)) { say('Unlink audio in Video before deleting this layer.'); return true }
     apply([{op: 'delete', id}])
   } else {
-    const index = layerIndex(layer) + (action === 'forward' ? 1 : -1)
-    if (index < 0 || index >= doc.layers.length) return false
+    const order = roots, index = order.indexOf(id) + (action === 'forward' ? 1 : -1)
+    if (index < 0 || index >= order.length) return false
     apply([{op: 'reorder', id, index}])
   }
   return true

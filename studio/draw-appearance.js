@@ -42,20 +42,19 @@ function drawAppearanceMarkup() {
       </form>
     </section>
     <section id="draw-appearance-effects" hidden>
-      <label>Shape<select id="draw-appearance-effect-layer"></select></label>
+      <label>Layer or group<select id="draw-appearance-effect-layer"></select></label>
       <label>Effect<select id="draw-appearance-effect"></select></label>
       <form id="draw-appearance-effect-form">
-        <label>Type<select name="kind"><option value="drop-shadow">Drop shadow</option><option value="gaussian-blur">Gaussian blur</option></select></label>
-        <div class="draw-appearance-fields" id="draw-appearance-shadow">
-          <label>Offset X<input name="x" type="number" min="-512" max="512" step="any" value="4" required></label>
-          <label>Offset Y<input name="y" type="number" min="-512" max="512" step="any" value="4" required></label>
-          <label>Blur<input name="blur" type="number" min="0" max="128" step="any" value="8" required></label>
-          <label>Color<input name="color" type="color" value="#000000"></label>
-          <label>Opacity<input name="opacity" type="number" min="0" max="1" step="any" value="0.35" required></label>
-        </div>
-        <div class="draw-appearance-fields" id="draw-appearance-blur" hidden>
-          <label>Radius<input name="radius" type="number" min="0" max="128" step="any" value="4" required></label>
-          <label class="draw-appearance-check"><input name="linear" type="checkbox">Linear RGB</label>
+        <label>Type<select name="kind"><option value="drop-shadow">Drop shadow</option><option value="gaussian-blur">Gaussian blur</option><option value="outline">Outline</option></select></label>
+        <div class="draw-appearance-fields" id="draw-appearance-effect-fields">
+          <label data-kinds="outline">Width<input name="width" type="number" min="0" max="128" step="any" value="4" required></label>
+          <label data-kinds="drop-shadow">Offset X<input name="x" type="number" min="-512" max="512" step="any" value="4" required></label>
+          <label data-kinds="drop-shadow">Offset Y<input name="y" type="number" min="-512" max="512" step="any" value="4" required></label>
+          <label data-kinds="drop-shadow">Blur<input name="blur" type="number" min="0" max="128" step="any" value="8" required></label>
+          <label data-kinds="drop-shadow outline">Color<input name="color" type="color" value="#000000"></label>
+          <label data-kinds="drop-shadow outline">Opacity<input name="opacity" type="number" min="0" max="1" step="any" value="0.35" required></label>
+          <label data-kinds="gaussian-blur">Radius<input name="radius" type="number" min="0" max="128" step="any" value="4" required></label>
+          <label data-kinds="gaussian-blur" class="draw-appearance-check"><input name="linear" type="checkbox">Linear RGB</label>
         </div>
         <div class="compound-action-row">
           <button type="submit" id="draw-appearance-save-effect" class="cta"></button>
@@ -76,8 +75,8 @@ function setupDrawAppearance(context) {
   const dialog = document.querySelector('#draw-appearance-dialog')
   const $ = name => dialog.querySelector('#draw-appearance-' + name)
   const form = name => $(name + '-form')
-  const defaults = {'drop-shadow':{x:4,y:4,blur:8,color:'#000000',opacity:.35},'gaussian-blur':{radius:4,linear:false}}
-  const effectLabels = {'drop-shadow':'Drop shadow','gaussian-blur':'Gaussian blur'}
+  const defaults = {'drop-shadow':{x:4,y:4,blur:8,color:'#000000',opacity:.35},'gaussian-blur':{radius:4,linear:false},outline:{width:4,color:'#ffffff',opacity:1}}
+  const effectLabels = {'drop-shadow':'Drop shadow','gaussian-blur':'Gaussian blur',outline:'Outline'}
   let session
 
   function options(node, choices, preferred = node.value) {
@@ -92,7 +91,8 @@ function setupDrawAppearance(context) {
     if (choices.some(([value]) => value === preferred)) node.value = preferred
   }
 
-  function layer(kind) { return context.layers().find(item => item.id === $(kind + '-layer').value) }
+  function choicesFor(kind) { return kind === 'effect' ? context.effectNodes() : context.layers() }
+  function layer(kind) { return choicesFor(kind).find(item => item.id === $(kind + '-layer').value) }
   function pattern() { return context.patterns()[$('tile').value] }
   function effects() { return layer('effect')?.effects ?? [] }
   function effectIndex() { return $('effect').value === '' ? -1 : Number($('effect').value) }
@@ -131,25 +131,26 @@ function setupDrawAppearance(context) {
   }
 
   function showEffectFields() {
-    const shadow = form('effect').elements.kind.value === 'drop-shadow'
-    for (const [key, shown] of [['shadow',shadow],['blur',!shadow]]) {
-      $(key).hidden = !shown
-      for (const input of $(key).querySelectorAll('input')) input.disabled = !shown
+    const kind = form('effect').elements.kind.value
+    for (const field of $('effect-fields').querySelectorAll('[data-kinds]')) {
+      field.hidden = !field.dataset.kinds.split(' ').includes(kind)
+      field.querySelector('input').disabled = field.hidden
     }
   }
 
   function effectDraft() {
     const effect = effects()[effectIndex()]
     const kind = effect?.kind ?? 'drop-shadow'
-    setFields(form('effect'), {...defaults['drop-shadow'],...defaults['gaussian-blur'],...effect,kind,
-      color:colorForPicker(effect?.color ?? '#000000')})
+    setFields(form('effect'), {...defaults['gaussian-blur'],...defaults.outline,...defaults['drop-shadow'],...effect,kind,
+      color:colorForPicker(effect?.color ?? defaults[kind].color ?? '#000000')})
     showEffectFields()
   }
 
   function sync() {
     if (!session) return
-    const choices = context.layers().map(item => [item.id, context.label(item.id)])
-    for (const kind of ['pattern','effect']) options($(kind+'-layer'),choices)
+    for (const kind of ['pattern','effect']) {
+      options($(kind+'-layer'),choicesFor(kind).map(item => [item.id, context.label(item.id)]))
+    }
     options($('tile'),[['','New swatch'],...Object.entries(context.patterns()).map(([id,tile]) => [id,tile.name])])
     options($('effect'),[['','New effect'],...effects().map((effect,index) =>
       [String(index), (index+1)+'. '+effectLabels[effect.kind]+(effect.enabled===false?' (bypassed)':'')])])
@@ -211,7 +212,7 @@ function setupDrawAppearance(context) {
     $('status').textContent=''
     error()
     sync()
-    for (const kind of ['pattern','effect']) $(kind+'-layer').value=selection?.id ?? $(kind+'-layer').value
+    for (const kind of ['pattern','effect']) $(kind+'-layer').value=(kind==='effect' && context.effectSelection()) || selection?.id || $(kind+'-layer').value
     const tile=selection?.pattern?.pattern
     $('tile').value=tile && Object.hasOwn(context.patterns(),tile)?tile:''
     $('effect').value=''
@@ -234,7 +235,11 @@ function setupDrawAppearance(context) {
   $('pattern-layer').addEventListener('change',()=>{bindingDraft();sync()})
   $('effect-layer').addEventListener('change',()=>{$('effect').value='';sync();effectDraft()})
   $('effect').addEventListener('change',()=>{effectDraft();sync()})
-  form('effect').elements.kind.addEventListener('change',showEffectFields)
+  form('effect').elements.kind.addEventListener('change',()=>{
+    const kind=form('effect').elements.kind.value
+    if (effectIndex()<0) setFields(form('effect'),defaults[kind])
+    showEffectFields()
+  })
   $('review').addEventListener('click',()=>{
     if (!session) return
     session.revision=context.revision()
@@ -314,28 +319,14 @@ function drawPatternPaint(defs, binding, document, sources, artwork, place) {
   return 'url(#'+id+')'
 }
 
-function drawLiveFilter(defs, effects, bounds, element) {
-  if (!bounds || !effects?.some(effect=>effect.enabled!==false)) return element
+// The server writes the filter, so that Studio shows the same recipe as an export.
+function drawLiveFilter(defs, recipe, element) {
+  if (!recipe) return element
   const id='studio-live-filter-'+defs.childElementCount
-  const filter=svgEl('filter',{id,...bounds,filterUnits:'userSpaceOnUse','color-interpolation-filters':'sRGB'})
-  let input='SourceGraphic'
-  for (const [i,effect] of effects.filter(effect=>effect.enabled!==false).entries()) {
-    const result='out'+i
-    if (effect.kind==='gaussian-blur') filter.append(svgEl('feGaussianBlur',{in:input,stdDeviation:effect.radius/2,
-      'color-interpolation-filters':effect.linear?'linearRGB':'sRGB',result}))
-    else {
-      filter.append(
-        svgEl('feGaussianBlur',{in:i===0?'SourceAlpha':input,stdDeviation:effect.blur/2,result:'blur'+i}),
-        svgEl('feOffset',{in:'blur'+i,dx:effect.x,dy:effect.y,result:'shadow'+i}),
-        svgEl('feFlood',{'flood-color':effect.color,'flood-opacity':effect.opacity,result:'color'+i}),
-        svgEl('feComposite',{in:'color'+i,in2:'shadow'+i,operator:'in',result:'paint'+i}),
-      )
-      const merge=svgEl('feMerge',{result})
-      merge.append(svgEl('feMergeNode',{in:'paint'+i}),svgEl('feMergeNode',{in:input}))
-      filter.append(merge)
-    }
-    input=result
-  }
+  const holder=svgEl('g',{})
+  holder.innerHTML=recipe
+  const filter=holder.firstElementChild
+  filter.id=id
   defs.append(filter)
   const wrapper=svgEl('g',{filter:'url(#'+id+')'})
   wrapper.append(element)

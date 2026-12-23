@@ -172,6 +172,8 @@ impl Importer<'_, '_> {
         }
         self.document.groups.push(Group {
             keyframes: Vec::new(),
+            effects: Vec::new(),
+            envelope: None,
             object_blend: None,
             id: id.clone(),
             members,

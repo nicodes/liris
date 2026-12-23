@@ -7,21 +7,15 @@ use super::{
     parse_transform, valid_layer_id,
 };
 use crate::draw_appearance::{
-    MAX_DRAW_EFFECTS, MAX_DRAW_PATTERNS,
-    effects::{EffectKind, LiveEffect},
+    MAX_DRAW_PATTERNS,
+    effects::{EffectKind, FilterBounds, LiveEffect, validate_effects, write_filter},
     pattern::{PatternFill, PatternTile, TileLayout},
 };
 
 pub(super) struct Appearance {
     pub(super) tiles: std::collections::BTreeMap<String, PatternTile>,
     bindings: HashMap<String, PatternFill>,
-    filters: HashMap<String, Filter>,
-}
-
-#[derive(Clone)]
-pub(super) struct Filter {
-    pub(super) bounds: [f64; 4],
-    pub(super) effects: Vec<LiveEffect>,
+    filters: HashMap<String, Vec<LiveEffect>>,
 }
 
 fn definition(node: Node<'_, '_>, tag: &str) -> bool {
@@ -251,7 +245,7 @@ impl Appearance {
         self.bindings.get(local_url(paint, true)?).cloned()
     }
 
-    pub(super) fn filter(&self, node: Node<'_, '_>) -> Result<Option<Filter>, String> {
+    pub(super) fn filter(&self, node: Node<'_, '_>) -> Result<Option<Vec<LiveEffect>>, String> {
         node.attribute("filter")
             .filter(|paint| *paint != "none")
             .map(|paint| {
@@ -369,126 +363,103 @@ fn motif(
     Ok(())
 }
 
-fn parse_filter(node: Node<'_, '_>) -> Result<Filter, String> {
-    attributes(
-        node,
-        &[
-            "id",
-            "filterUnits",
-            "x",
-            "y",
-            "width",
-            "height",
-            "color-interpolation-filters",
-        ],
-    )?;
-    if node.attribute("filterUnits") != Some("userSpaceOnUse")
-        || node.attribute("color-interpolation-filters") != Some("sRGB")
-    {
-        return Err("editable SVG filters require a user-space Liris blur or shadow recipe".into());
-    }
-    let bounds = [
-        number(node, "x", None)?,
-        number(node, "y", None)?,
-        number(node, "width", None)?,
-        number(node, "height", None)?,
-    ];
-    let parts = element_children(node).collect::<Vec<_>>();
+/// Reads the effects from the few values that differ between recipes, then compares the whole
+/// filter with the one that Liris writes for them.
+fn parse_filter(node: Node<'_, '_>) -> Result<Vec<LiveEffect>, String> {
+    let span = FilterBounds {
+        x: number(node, "x", None)?,
+        y: number(node, "y", None)?,
+        width: number(node, "width", None)?,
+        height: number(node, "height", None)?,
+    };
     let mut effects = Vec::new();
-    let mut cursor = 0;
-    let mut input = "SourceGraphic".to_owned();
-    while let Some(part) = parts.get(cursor).copied() {
-        if effects.len() >= MAX_DRAW_EFFECTS
-            || !part.has_tag_name("feGaussianBlur")
-            || element_children(part).next().is_some()
-        {
-            return Err("unsupported SVG filter primitive or effect count".into());
-        }
-        attributes(
-            part,
-            &[
-                "in",
-                "stdDeviation",
-                "color-interpolation-filters",
-                "result",
-            ],
-        )?;
-        let radius = 2.0 * number(part, "stdDeviation", None)?;
-        let index = effects.len();
-        let output = format!("out{index}");
-        let kind = if part.attribute("result") == Some(output.as_str())
-            && part.attribute("in") == Some(&input)
-        {
-            cursor += 1;
-            let linear = match part.attribute("color-interpolation-filters") {
-                Some("sRGB") => false,
-                Some("linearRGB") => true,
-                _ => return Err("unsupported SVG blur interpolation".into()),
-            };
-            EffectKind::GaussianBlur { radius, linear }
-        } else if let Some([_, offset, flood, composite, merge]) = parts.get(cursor..cursor + 5) {
-            let labels = [
-                format!("blur{index}"),
-                format!("shadow{index}"),
-                format!("color{index}"),
-                format!("paint{index}"),
-            ];
-            let merge_nodes = element_children(*merge).collect::<Vec<_>>();
-            attributes(*offset, &["in", "dx", "dy", "result"])?;
-            attributes(*flood, &["flood-color", "flood-opacity", "result"])?;
-            attributes(*composite, &["in", "in2", "operator", "result"])?;
-            attributes(*merge, &["result"])?;
-            for item in &merge_nodes {
-                attributes(*item, &["in"])?;
+    let mut soft = None;
+    let mut offset = None;
+    for part in element_children(node) {
+        let kind = match part.tag_name().name() {
+            "feGaussianBlur" => {
+                let radius = 2.0 * number(part, "stdDeviation", None)?;
+                if !part.attribute("result").unwrap_or("").starts_with("out") {
+                    soft = Some(radius);
+                    continue;
+                }
+                let linear = part.attribute("color-interpolation-filters") == Some("linearRGB");
+                EffectKind::GaussianBlur { radius, linear }
             }
-            if part.attribute("result") != Some(&labels[0])
-                || part.attribute("in") != Some(if index == 0 { "SourceAlpha" } else { &input })
-                || part.attribute("color-interpolation-filters").is_some()
-                || !offset.has_tag_name("feOffset")
-                || offset.attribute("in") != Some(&labels[0])
-                || offset.attribute("result") != Some(&labels[1])
-                || !flood.has_tag_name("feFlood")
-                || flood.attribute("result") != Some(&labels[2])
-                || !composite.has_tag_name("feComposite")
-                || composite.attribute("operator") != Some("in")
-                || composite.attribute("in") != Some(&labels[2])
-                || composite.attribute("in2") != Some(&labels[1])
-                || composite.attribute("result") != Some(&labels[3])
-                || !merge.has_tag_name("feMerge")
-                || merge.attribute("result") != Some(&output)
-                || merge_nodes.len() != 2
-                || !merge_nodes.iter().all(|node| {
-                    node.has_tag_name("feMergeNode") && element_children(*node).next().is_none()
-                })
-                || merge_nodes[0].attribute("in") != Some(&labels[3])
-                || merge_nodes[1].attribute("in") != Some(&input)
-                || [offset, flood, composite]
-                    .into_iter()
-                    .any(|node| element_children(*node).next().is_some())
-            {
-                return Err("unsupported SVG drop shadow recipe".into());
+            "feOffset" => {
+                offset = Some([number(part, "dx", None)?, number(part, "dy", None)?]);
+                continue;
             }
-            cursor += 5;
-            EffectKind::DropShadow {
-                x: number(*offset, "dx", None)?,
-                y: number(*offset, "dy", None)?,
-                blur: radius,
-                color: flood.attribute("flood-color").unwrap_or("").into(),
-                opacity: number(*flood, "flood-opacity", None)?,
+            "feFlood" => {
+                let color = part.attribute("flood-color").unwrap_or("").to_owned();
+                let opacity = number(part, "flood-opacity", None)?;
+                if part.attribute("data-liris-outline").is_some() {
+                    let width = number(part, "data-liris-outline", None)?;
+                    // This blur only rounds the corners of the outline.
+                    soft = None;
+                    EffectKind::Outline {
+                        width,
+                        color,
+                        opacity,
+                    }
+                } else if let (Some(blur), Some([x, y])) = (soft.take(), offset.take()) {
+                    EffectKind::DropShadow {
+                        x,
+                        y,
+                        blur,
+                        color,
+                        opacity,
+                    }
+                } else {
+                    return Err(UNKNOWN_FILTER.into());
+                }
             }
-        } else {
-            return Err("unsupported SVG blur or shadow recipe".into());
+            "feComposite" | "feMerge" | "feMorphology" | "feComponentTransfer" => continue,
+            _ => return Err(UNKNOWN_FILTER.into()),
         };
-        let effect = LiveEffect {
+        effects.push(LiveEffect {
             enabled: true,
             kind,
-        };
-        effect.validate()?;
-        effects.push(effect);
-        input = output;
+        });
     }
     if effects.is_empty() {
         return Err("SVG filter has no supported primitives".into());
     }
-    Ok(Filter { bounds, effects })
+    validate_effects(&effects)?;
+    let mut recipe = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
+    write_filter(
+        &mut recipe,
+        node.attribute("id").unwrap_or(""),
+        span,
+        &effects,
+    );
+    recipe.push_str("</svg>");
+    let recipe = roxmltree::Document::parse(&recipe).map_err(|error| error.to_string())?;
+    if element_children(recipe.root_element()).all(|written| same_element(written, node)) {
+        Ok(effects)
+    } else {
+        Err(UNKNOWN_FILTER.into())
+    }
+}
+
+const UNKNOWN_FILTER: &str =
+    "unsupported SVG filter; an editable filter is a Liris recipe of blurs, shadows and outlines";
+
+fn same_element(left: Node<'_, '_>, right: Node<'_, '_>) -> bool {
+    let same_value = |left: &str, right: &str| {
+        left == right
+            || matches!((left.parse::<f64>(), right.parse::<f64>()), (Ok(left), Ok(right)) if left == right)
+    };
+    left.tag_name() == right.tag_name()
+        && left.attributes().len() == right.attributes().len()
+        && left.attributes().all(|attribute| {
+            attribute.namespace().is_none()
+                && right
+                    .attribute(attribute.name())
+                    .is_some_and(|value| same_value(attribute.value(), value))
+        })
+        && element_children(left).count() == element_children(right).count()
+        && element_children(left)
+            .zip(element_children(right))
+            .all(|(left, right)| same_element(left, right))
 }

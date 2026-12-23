@@ -1,8 +1,8 @@
 use kurbo::{Point, Vec2};
 use serde::{Deserialize, Serialize};
 
-use super::{bounded, display_point, pair, point};
-use crate::{Layer, valid_layer_id};
+use super::{Area, bounded, display_point, pair, point};
+use crate::valid_layer_id;
 
 pub const MAX_ENVELOPE_PINS: usize = 8;
 const MIN_SEPARATION: f64 = 0.035;
@@ -122,8 +122,8 @@ pub(super) fn validate_source([u, v]: [f64; 2]) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn validate_target(layer: &Layer, position: Point) -> Result<(), String> {
-    if !display_point(layer, position).into_iter().all(bounded) {
+pub(super) fn validate_target(area: Area, position: Point) -> Result<(), String> {
+    if !display_point(area, position).into_iter().all(bounded) {
         return Err("Envelope pin target exceeds the allowed coordinate range".into());
     }
     Ok(())

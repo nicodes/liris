@@ -3432,6 +3432,13 @@ impl Studio {
         if ink.as_object().is_some_and(|ink| !ink.is_empty()) {
             document["ink"] = ink;
         }
+        let filters = snapshot
+            .document
+            .live_effect_filters()
+            .map_err(ApiError::invalid)?;
+        if !filters.is_empty() {
+            document["effect_filters"] = json!(filters);
+        }
         let mut reply = json_reply(StatusCode::OK, document);
         // Commits replace the project atomically. Publish a validator only
         // when the observed file remained the same throughout this read.

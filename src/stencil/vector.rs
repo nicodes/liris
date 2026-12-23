@@ -21,6 +21,14 @@ pub(super) fn import(svg: &str) -> Result<Stencil, String> {
     }
     let hierarchy = Hierarchy::new(&source)?;
     let hidden = source.nonrendering_group_members();
+    if let Some(group) = source.groups.iter().find(|group| {
+        !group.effects.is_empty() && group.visible && !hidden.contains(group.id.as_str())
+    }) {
+        return Err(format!(
+            "stencil SVG group {:?} has unsupported live effects",
+            group.id
+        ));
+    }
     let scale = MM_PER_INCH / STENCIL_DEFAULT_DPI;
     let mut shapes = Vec::new();
     for layer in source.layers.iter().filter(|layer| {

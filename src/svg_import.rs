@@ -193,6 +193,7 @@ struct PendingGroup<'a, 'input> {
     transform: Transform,
     has_mask_paint: bool,
     mask_id: Option<String>,
+    filter: Option<Vec<crate::draw_appearance::effects::LiveEffect>>,
 }
 
 fn at_element<T>(
@@ -353,6 +354,7 @@ impl Importer<'_, '_> {
             displayed: true,
             ..paint.clone()
         };
+        let filter = self.appearance.filter(group)?;
         let transform = group
             .attribute("transform")
             .map(parse_transform)
@@ -423,6 +425,7 @@ impl Importer<'_, '_> {
                 transform,
                 has_mask_paint,
                 mask_id,
+                filter,
             }),
         })
     }
@@ -443,6 +446,7 @@ impl Importer<'_, '_> {
             transform,
             has_mask_paint,
             mask_id,
+            filter,
         } = pending;
         if children.is_empty() && !has_mask_paint {
             if mask_id.is_some() {
@@ -453,40 +457,40 @@ impl Importer<'_, '_> {
             }
             return Ok(None);
         }
-        if let Some(filter) = self.appearance.filter(group)? {
-            if mask_id.is_some()
-                || presentation_matters
-                || transform.matrix != Matrix::IDENTITY
-                || children.len() != 1
-            {
-                return Err("editable SVG filters require a plain single-shape wrapper".into());
-            }
-            let Target::Layer(index) = children[0].target else {
-                return Err("editable SVG filters require a vector shape".into());
+        if let Some(filter) = filter {
+            let [child] = children.as_mut_slice() else {
+                return Err("editable SVG filters require a wrapper around one object".into());
             };
-            let layer = &mut self.document.layers[index];
-            if !layer.effects.is_empty() {
+            let (effects, child_blend) = match child.target {
+                Target::Layer(index) => {
+                    let layer = &mut self.document.layers[index];
+                    (&mut layer.effects, &layer.blend)
+                }
+                Target::Group(index) => {
+                    let group = &mut self.document.groups[index];
+                    (&mut group.effects, &group.blend)
+                }
+            };
+            // The wrapper repeats the blend mode of its object.
+            if mask_id.is_some()
+                || name.is_some()
+                || opacity != 1.0
+                || !displayed
+                || blend != Blend::PassThrough && blend != *child_blend
+                || transform.matrix != Matrix::IDENTITY
+            {
+                return Err("editable SVG filters require a plain wrapper".into());
+            }
+            if !effects.is_empty() {
                 return Err("nested SVG filters cannot remain editable".into());
             }
-            layer.effects = filter.effects;
-            let mut local = layer.clone();
-            let mut matrix = children[0].transform;
-            matrix.preserve_matrix();
-            matrix.apply_to_layer(&mut local)?;
-            let bounds = local.filter_bounds()?;
-            let actual = [bounds.x, bounds.y, bounds.width, bounds.height];
-            if actual
-                .into_iter()
-                .zip(filter.bounds)
-                .any(|(left, right)| (left - right).abs() > 1e-8_f64.max(left.abs() * 1e-10))
-            {
-                return Err("SVG filter region differs from the editable recipe".into());
-            }
+            *effects = filter;
+            return Ok(children.pop());
         }
         let preserve_filter_coordinates = transform.matrix != Matrix::IDENTITY
             && children.first().is_some_and(|child| match child.target {
                 Target::Layer(index) => !self.document.layers[index].effects.is_empty(),
-                Target::Group(_) => false,
+                Target::Group(index) => !self.document.groups[index].effects.is_empty(),
             });
         if children.len() == 1
             && mask_id.is_none()
@@ -505,6 +509,8 @@ impl Importer<'_, '_> {
         let target = Target::Group(self.document.groups.len());
         self.document.groups.push(Group {
             keyframes: Vec::new(),
+            effects: Vec::new(),
+            envelope: None,
             object_blend: None,
             id,
             members,

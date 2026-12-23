@@ -1,7 +1,8 @@
 mod smart;
 pub use smart::{
     ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetLinkReview, AssetVariant, LinkedAsset,
-    PreparedLinkedAsset, PreparedSmart, SMART_SOURCE_MAX_BYTES, SmartStackMode, VariantPreview,
+    PreparedLinkedAsset, PreparedSmart, SMART_SOURCE_MAX_BYTES, SlotEdit, SlotFit, SmartStackMode,
+    VariantPreview,
 };
 pub(crate) use smart::{MAX_SMART_SOURCE_EDITS, SmartInput, SmartPool, SmartRecord};
 mod mask;

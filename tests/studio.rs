@@ -14930,7 +14930,7 @@ fn studio_draw_appearance_shared_edits_lifecycle_and_svg_losses() {
         state["draw_appearance"]["tiles"]["cells"]["period"],
         json!([16.0, 16.0])
     );
-    assert!(state["draw_appearance"]["filters"]["panel"].is_object());
+    assert!(state["effect_filters"]["panel"].is_string());
     assert_eq!(
         state["draw_appearance"]["svg_losses"]
             .as_array()
@@ -14958,11 +14958,15 @@ fn studio_draw_appearance_shared_edits_lifecycle_and_svg_losses() {
     studio
         .post("/apply", json!({"revision":1,"changes":[disable]}))
         .assert_status(200);
-    assert!(studio.get("/state").json()["draw_appearance"]["filters"]["panel"].is_null());
+    assert!(studio.get("/state").json()["effect_filters"]["panel"].is_null());
     workspace.draw(&["undo", "main.json", "--if-revision", "2"]);
     assert_eq!(
         studio.get("/state").json()["draw_appearance"],
         state["draw_appearance"]
+    );
+    assert_eq!(
+        studio.get("/state").json()["effect_filters"],
+        state["effect_filters"]
     );
 }
 

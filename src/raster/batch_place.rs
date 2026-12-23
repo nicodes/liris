@@ -30,7 +30,11 @@ pub type ReadFile<'a> = dyn FnMut(&str, usize) -> Result<Vec<u8>, String> + 'a;
 /// Reads the pictures that a batch names. Each file is read and decoded once.
 pub(crate) fn load(changes: &mut [Change], read: &mut ReadFile<'_>) -> Result<(), String> {
     let mut images = HashMap::<String, Image>::new();
-    for (index, change) in changes.iter_mut().enumerate() {
+    // A placed object is one written change, followed by a change that Liris adds.
+    let written = changes
+        .iter_mut()
+        .filter(|change| !matches!(change, Change::Reorder { placed: true, .. }));
+    for (index, change) in written.enumerate() {
         let Change::PlaceImage(place) = change else {
             continue;
         };
@@ -89,12 +93,14 @@ mod tests {
     #[test]
     fn a_batch_places_pictures_between_shapes_and_reads_each_file_once() {
         let png = encode_image(4, 2, [10, 20, 30, 255].repeat(8)).unwrap().png;
-        let batch = vec![
+        let mut batch = vec![
             json!({"op":"create","id":"ground","kind":"rectangle","x":0,"y":0,"width":20,"height":20}),
             json!({"op":"place_image","id":"hero","source":"hero.png","x":3,"y":4}),
             json!({"op":"place_image","id":"small","source":"hero.png","width":2,"name":"Small hero"}),
             json!({"op":"create","id":"front","kind":"rectangle","x":0,"y":0,"width":2,"height":2}),
             json!({"op":"group","id":"all","members":["hero","small"]}),
+            json!({"op":"place_image","id":"back","source":"hero.png","below":"ground"}),
+            json!({"op":"place_image","id":"last","source":"hero.png","inside":"all"}),
         ];
         let mut reads = 0;
         let edits = EditBatch::with_files(batch.clone(), &mut |source, _| {
@@ -115,8 +121,8 @@ mod tests {
             .iter()
             .map(|layer| layer["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["ground", "hero", "small", "front"]);
-        let small = &state["layers"][2];
+        assert_eq!(ids, ["back", "ground", "hero", "small", "last", "front"]);
+        let small = &state["layers"][3];
         assert_eq!(
             (&small["width"], &small["height"]),
             (&json!(2.0), &json!(1.0))
@@ -126,6 +132,7 @@ mod tests {
 
         let error = Document::new(20, 20).unwrap().edit(&batch).unwrap_err();
         assert!(error.contains("command line"), "{error}");
+        batch[0]["to"] = json!("back");
         let error = EditBatch::with_files(batch, &mut |_, _| Err("no such file".into()))
             .err()
             .unwrap();

@@ -271,6 +271,10 @@ impl Export<'_> {
                     self.report
                         .warn("Canvas clip masks outside imported artboards were omitted");
                 }
+                if !group.effects.is_empty() {
+                    self.report
+                        .warn("Canvas gradients, patterns and effects were omitted");
+                }
                 if !matches!(group.blend, Blend::PassThrough | Blend::Normal) {
                     self.report
                         .warn("Canvas group blend modes were simplified to normal");

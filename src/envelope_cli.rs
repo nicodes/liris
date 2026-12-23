@@ -24,8 +24,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "make-envelope",
-        "ID [--rows N] [--columns N]",
-        "drawing.json badge --rows 2 --columns 2",
+        "ID [--bend PART] [--rows N] [--columns N]",
+        "drawing.json badge --bend 0.25",
     ),
     (
         "set-envelope-point",
@@ -45,15 +45,16 @@ pub(crate) fn verbs() -> impl Iterator<Item = &'static str> {
 }
 
 pub(crate) fn help() -> Value {
-    json!({"commands":verbs().collect::<Vec<_>>(),"rows":{"minimum":1,"maximum":4,"default":2},
-        "columns":{"minimum":1,"maximum":4,"default":2},
-        "scope":"A static solid-filled rectangle, ellipse or vector path without strokes or effects.",
-        "pins":{"maximum":liris::MAX_ENVELOPE_PINS,"source":"Strictly interior U and V in the original artwork bounds. A new pin holds the evaluated position at its source.","target":"Same pre-transform drawing units as mesh controls. Read returns both target and actual. Targets stay fixed when other pins move. The evaluated perimeter may bend.","scope":"Static vector envelopes. Pin writes require a revision and reject invalid sources, unstable interpolation and folding."},
+    json!({"commands":verbs().collect::<Vec<_>>(),"rows":{"minimum":1,"maximum":4,"default":2,"default_with_bend":1},
+        "columns":{"minimum":1,"maximum":4,"default":2,"default_with_bend":4},
+        "bend":"From -1 to 1. The middle rises by this part of the width and the sides stay upright. A negative number hangs the middle down.",
+        "scope":"A shape, live text or a group. One mesh bends all members of a group, also inside inner groups. Text stays editable: new words fill the same bent area. A stroke keeps its width. Pictures, symbols, pattern fills and animated members cannot bend.",
+        "pins":{"maximum":liris::MAX_ENVELOPE_PINS,"source":"Strictly interior U and V in the original artwork bounds. A new pin holds the evaluated position at its source.","target":"Same pre-transform drawing units as mesh controls. Read returns both target and actual. Targets stay fixed when other pins move. The evaluated perimeter may bend.","scope":"Pin writes require a revision and reject invalid sources, unstable interpolation and folding."},
         "control_space":"Zero-based row-major control indices. X and Y are drawing units before the layer and group matrices. Move a handle endpoint with right, left, down or up.",
         "source":"Normal path editing changes the source without removing the envelope. The inspection response includes both the source and its projected path. SVG and PNG include the projected artwork.",
         "release":"Restore the same editable source. Optionally keep the perimeter as a separate outline.",
         "expand":"Replace the live envelope and its source with the projected editable path.",
-        "batch":{"op":"envelope","edit":{"action":"create","id":"badge","rows":2,"columns":2}}})
+        "batch":{"op":"envelope","edit":{"action":"create","id":"badge","rows":1,"columns":4,"bend":0.25}}})
 }
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
@@ -77,6 +78,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     match verb {
         "make-envelope" => {
             options.extend([
+                crate::option("bend", "number-from-minus-1-to-1", false),
                 crate::option("rows", "integer-1-through-4", false),
                 crate::option("columns", "integer-1-through-4", false),
             ]);
@@ -162,15 +164,25 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
             "x":coordinate(&mut flags,"--x")?,"y":coordinate(&mut flags,"--y")?}),
         ("remove-envelope-pin", [id, pin]) => json!({"action":"remove_pin","id":id,"pin":pin}),
         ("make-envelope", [id]) => {
-            let axis = |value: Option<&str>| {
+            let bend = flags
+                .contains_key("--bend")
+                .then(|| coordinate(&mut flags, "--bend"))
+                .transpose()?;
+            let axis = |value: Option<&str>, standard| {
                 value
-                    .unwrap_or("2")
+                    .unwrap_or(standard)
                     .parse::<usize>()
                     .map_err(|_| "envelope axes require a positive integer")
             };
-            let rows = axis(flags.remove("--rows"))?;
-            let columns = axis(flags.remove("--columns"))?;
-            json!({"action":"create","id":id,"rows":rows,"columns":columns})
+            let rows = axis(
+                flags.remove("--rows"),
+                if bend.is_some() { "1" } else { "2" },
+            )?;
+            let columns = axis(
+                flags.remove("--columns"),
+                if bend.is_some() { "4" } else { "2" },
+            )?;
+            json!({"action":"create","id":id,"rows":rows,"columns":columns,"bend":bend.unwrap_or(0.0)})
         }
         ("set-envelope-point", [id, index]) => {
             let (x, y) = (

@@ -20,6 +20,9 @@ impl Document {
     ///
     /// Targets are `all`, `artboard`, `selection`, or `selection:ID[,ID…]`.
     pub fn view_bounds(&self, board: Option<&str>, target: &str) -> Result<ViewBounds, String> {
+        if let Some(bent) = self.with_bent_groups()? {
+            return bent.view_bounds(board, target);
+        }
         let boards = self.artboards();
         let board = match board {
             None => &boards[0],
@@ -98,6 +101,9 @@ impl Document {
         board: &Artboard,
         target: Option<&str>,
     ) -> Result<ViewBounds, String> {
+        if let Some(bent) = self.with_bent_groups()? {
+            return bent.fit_viewport(board, target);
+        }
         // A fit can be part of the same batch that supplies new dash geometry.
         self.validate_dash_work()?;
         let hierarchy = Hierarchy::new(self)?;
@@ -182,7 +188,7 @@ fn has_paint(document: &Document, hierarchy: &Hierarchy<'_>, node: Node) -> bool
     }
 }
 
-fn fit_extent(
+pub(crate) fn fit_extent(
     document: &Document,
     hierarchy: &Hierarchy<'_>,
     node: Node,

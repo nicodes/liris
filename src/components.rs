@@ -751,6 +751,8 @@ impl Document {
                 self.rebuild_component(&id, work)?;
                 self.groups.push(Group {
                     keyframes: Vec::new(),
+                    effects: Vec::new(),
+                    envelope: None,
                     object_blend: None,
                     id: id.clone(),
                     members: vec![member],

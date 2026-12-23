@@ -136,6 +136,16 @@ pub(super) struct Group {
     /// Keys move the whole group on top of its saved transform.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) keyframes: Vec<crate::timeline::Keyframe>,
+    /// Live effects of the drawn group, in the coordinates of its parent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) effects: Vec<crate::draw_appearance::effects::LiveEffect>,
+    /// One mesh that bends all members.
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) envelope: Option<crate::envelope::GroupEnvelope>,
 }
 
 fn full_opacity(opacity: &f64) -> bool {
@@ -439,6 +449,8 @@ impl Document {
         }
         self.groups.push(Group {
             keyframes: Vec::new(),
+            effects: Vec::new(),
+            envelope: None,
             object_blend: None,
             id,
             members,
@@ -504,6 +516,9 @@ impl Document {
         }
         if !group.keyframes.is_empty() {
             return Err("remove the group's keys before ungrouping it".into());
+        }
+        if group.envelope.is_some() {
+            return Err("release or expand the group's envelope before ungrouping it".into());
         }
         hierarchy.unlocked(self, id)?;
         let parent = hierarchy.parents.get(id).copied();
@@ -866,7 +881,11 @@ impl Document {
         parent: Matrix,
     ) -> Result<(), String> {
         let paints = render.paints;
-        match hierarchy.nodes[id] {
+        let node = hierarchy.nodes[id];
+        if let Node::Group(index) = node {
+            paints.open_effects(output, id, &self.groups[index].blend);
+        }
+        match node {
             Node::Layer(index) => {
                 self.layers[index].write_svg_rendered(
                     output,
@@ -939,6 +958,7 @@ impl Document {
                     }
                 }
                 output.push_str("  </g>\n");
+                paints.close_effects(output, id);
             }
         }
         Ok(())
@@ -953,11 +973,7 @@ impl Layer {
         raster_grid: Option<RasterGrid>,
         parent: Matrix,
     ) -> Result<(), String> {
-        let filter = paints.effects.get(&self.id);
-        if let Some(id) = filter {
-            writeln!(output, "  <g filter=\"url(#{id})\">")
-                .expect("writing to a String is infallible");
-        }
+        paints.open_effects(output, &self.id, &self.blend);
         let fixed_stroke = raster_grid.is_some() && self.uses_document_stroke();
         if let Some(fill) = raster_grid.and_then(|grid| grid.thin_rectangle(self, parent)) {
             let _ = write!(
@@ -986,9 +1002,7 @@ impl Layer {
             self.write_fixed_stroke(output, parent, false)?;
             output.push_str("  </g>\n");
         }
-        if filter.is_some() {
-            output.push_str("  </g>\n");
-        }
+        paints.close_effects(output, &self.id);
         Ok(())
     }
 
@@ -1210,7 +1224,7 @@ mod tests {
             json!({"op":"ungroup","id":"g"}),
             json!({"op":"clip","id":"g","mask":"two"}),
             json!({"op":"delete","id":"two"}),
-            json!({"op":"reorder","id":"three","index":1}),
+            json!({"op":"reorder","id":"three","inside":"g"}),
             json!({"op":"duplicate","id":"two","new_id":"another"}),
             json!({"op":"group","id":"g","members":["three","four"]}),
             json!({"op":"group","id":"outer","members":["one","three"]}),
