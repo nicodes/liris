@@ -14,8 +14,8 @@ pub const SEQUENCE_MIN_FRAMES: usize = 2;
 pub const SEQUENCE_MAX_FRAMES: usize = 1024;
 /// Maximum compressed input and normalized unique asset bytes per placement.
 pub const SEQUENCE_MAX_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum decoded pixels across every input frame, including repeated frames.
-pub const SEQUENCE_MAX_PIXELS: u64 = 72_000_000;
+/// Maximum decoded pixels across every input frame. Playback speed does not change them.
+pub const SEQUENCE_MAX_PIXELS: u64 = 240_000_000;
 const MAX_NAME_BYTES: usize = 512;
 mod retime;
 pub(crate) use retime::{DurationPolicy, Retime};
@@ -70,6 +70,19 @@ fn deserialize_frames<'de, D: Deserializer<'de>>(
     deserializer.deserialize_seq(Frames)
 }
 
+/// Refuses more pixels than a project can hold, and says what fits.
+pub(crate) fn check_pixels((width, height): (u32, u32), frames: usize) -> Result<(), String> {
+    let pixels = pixel_count(width, height);
+    if pixels * frames as u64 <= SEQUENCE_MAX_PIXELS {
+        return Ok(());
+    }
+    Err(format!(
+        "{frames} pictures of {width}x{height} have {} pixels. A clip in the project can have {SEQUENCE_MAX_PIXELS}, which is {} pictures of this size. For a longer film, link the file with liris video place-recording",
+        pixels * frames as u64,
+        SEQUENCE_MAX_PIXELS / pixels.max(1)
+    ))
+}
+
 impl Sequence {
     pub(super) fn validate_map(&self) -> Result<(), String> {
         let limits = usize::from(self.retime.is_none()) + 1..=SEQUENCE_MAX_FRAMES;
@@ -96,8 +109,11 @@ impl Sequence {
     }
 
     pub(super) fn within_pixel_limit(&self, frame_pixels: u64) -> bool {
-        let stored = self.retime.as_ref().map_or(0, Retime::source_frames);
-        frame_pixels * self.frames.len().max(stored) as u64 <= SEQUENCE_MAX_PIXELS
+        let stored = self
+            .retime
+            .as_ref()
+            .map_or(self.frames.len(), Retime::source_frames);
+        frame_pixels * stored as u64 <= SEQUENCE_MAX_PIXELS
     }
 
     pub(crate) fn bounds(&self) -> Result<(i64, i64), String> {
@@ -213,11 +229,7 @@ impl SequencePlacement {
                 ));
             }
             let (width, height) = dimensions;
-            if pixel_count(width, height) * frames.len() as u64 > SEQUENCE_MAX_PIXELS {
-                return Err(format!(
-                    "PNG sequence exceeds the {SEQUENCE_MAX_PIXELS} decoded pixel limit"
-                ));
-            }
+            check_pixels((width, height), frames.len())?;
             if x + f64::from(width) <= x || y + f64::from(height) <= y {
                 return Err("PNG sequence placement exceeds the coordinate precision".into());
             }
@@ -244,11 +256,7 @@ impl SequencePlacement {
             ));
         }
         validate_dimensions(dimensions.0, dimensions.1)?;
-        if pixel_count(dimensions.0, dimensions.1) * frames.len() as u64 > SEQUENCE_MAX_PIXELS {
-            return Err(format!(
-                "MOV exceeds the {SEQUENCE_MAX_PIXELS} decoded pixel limit"
-            ));
-        }
+        check_pixels(dimensions, frames.len())?;
         let mut assets = Assets::default();
         let mut normalized_bytes = 0;
         let mut digests = Vec::with_capacity(frames.len());
@@ -274,9 +282,7 @@ impl SequencePlacement {
         }
         validate_dimensions(width, height)?;
         let pixels = pixel_count(width, height);
-        if pixels * u64::from(count) > SEQUENCE_MAX_PIXELS {
-            return Err("decoded movie exceeds the sequence pixel limit".into());
-        }
+        check_pixels((width, height), count as usize)?;
         let mut assets = Assets::default();
         let mut bytes = 0;
         let mut digests = Vec::with_capacity(count as usize);
@@ -514,13 +520,12 @@ mod tests {
                 .unwrap()
                 .contains("16 MiB")
         );
-        let large = encode_png(320, 256, vec![0; 320 * 256 * 4]).unwrap();
-        assert!(
-            SequencePlacement::new(&repeated(900, &large), "ink", 0, 0.0, 0.0)
-                .err()
-                .unwrap()
-                .contains("decoded pixel limit")
-        );
+        let large = encode_png(640, 400, vec![0; 640 * 400 * 4]).unwrap();
+        let error = SequencePlacement::new(&repeated(1000, &large), "ink", 0, 0.0, 0.0)
+            .err()
+            .unwrap();
+        assert!(error.contains("256000000 pixels"), "{error}");
+        assert!(error.contains("937 pictures of this size"), "{error}");
         let wide = encode_png(
             crate::PNG_MAX_DIMENSION + 1,
             1,

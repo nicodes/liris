@@ -95,9 +95,7 @@ impl Document {
                 "WebP playback exceeds {ANIMATION_MAX_FRAMES} frames"
             ));
         }
-        if u64::from(count) * plan.png.pixels > ANIMATION_MAX_PIXELS
-            || u64::from(count) * plan.png.source_pixels > ANIMATION_MAX_PIXELS
-        {
+        if u64::from(count) * plan.png.pixels > ANIMATION_MAX_PIXELS {
             return Err(format!(
                 "WebP playback exceeds {ANIMATION_MAX_PIXELS} pixels"
             ));

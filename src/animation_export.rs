@@ -92,7 +92,7 @@ impl<'a> AnimationPlan<'a> {
         }
         let plan = Self::for_movie(document, options)?;
         let summary = plan.summary;
-        let pixels = plan.png.pixels.max(plan.png.source_pixels).max(1);
+        let pixels = plan.png.pixels.max(1);
         let most = u64::from(ANIMATION_MAX_FRAMES).min(ANIMATION_MAX_PIXELS / pixels);
         if u64::from(summary.frames) > most {
             return Err(format!(

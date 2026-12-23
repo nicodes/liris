@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use crate::{
-    Document, SEQUENCE_MAX_PIXELS,
+    Document,
     raster::{DurationPolicy, Raster, layer_footage},
     timeline::{LayerSpan, Timeline},
 };
@@ -67,14 +67,6 @@ impl Document {
             return Ok(());
         }
         let conformed = old.retimed(span, rate, reverse, preserve_pitch, duration)?;
-        let pixels = layer
-            .raster
-            .as_ref()
-            .expect("validated sequence layer")
-            .pixels();
-        if pixels * conformed.frames.len() as u64 > SEQUENCE_MAX_PIXELS {
-            return Err("retimed PNG sequence exceeds the decoded-pixel limit".into());
-        }
         let new = self.retimed_span(id, span, conformed.frames.len() as u32, ripple)?;
         self.apply_retime(index, new, ripple, |raster| {
             raster.asset.clone_from(&conformed.frames[0]);

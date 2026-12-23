@@ -2746,11 +2746,11 @@ liris photo export montage.json montage.svg
 
 For a JPEG file, use `liris photo import portrait.json photo.jpg` or `liris photo place montage.json portrait photo.jpeg --x 0 --y 0`. Liris recognizes `.jpg` and `.jpeg` regardless of case. For JPEG data on standard input, use `-` with `--format jpeg`. Both import and placement also accept `--format jpg`.
 
-Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It applies EXIF orientation, including mirrored orientations, before placing the pixels. It stores a normalized PNG and discards the original metadata. Use images prepared for sRGB. CMYK, YCCK and embedded ICC profiles are unsupported. To export edited pixels, choose PNG or JPEG, or use OpenRaster for editable layers.
+Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It applies EXIF orientation, including mirrored orientations, before placing the pixels. It stores a normalized PNG and discards the original metadata. If the file has an ICC profile, Liris converts the colors to sRGB. CMYK and YCCK are unsupported. To export edited pixels, choose PNG or JPEG, or use OpenRaster for editable layers.
 
-Use static 8-bit RGB or RGBA PNGs in sRGB. Liris treats untagged images as sRGB and rejects embedded ICC profiles, cICP tags and animation. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. Visible images together can use up to 36 million source pixels per render, counting each placement.
+Use any static PNG. Liris stores it as 8-bit RGBA in sRGB. If the file declares another color space, such as Display P3 or linear light, Liris converts the colors. Frames that FFmpeg writes from ordinary video keep their pixels. A picture with HDR color (PQ or HLG) is refused, because it needs a tone curve first. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. The images that one frame shows can have up to 360 million source pixels, counting each placement. Liris draws an image that is much smaller than its source from a reduced copy, and skips images outside the frame, so large cut-outs do not make a film slow.
 
-Liris embeds each distinct normalized PNG once across the project and its history. The asset pool allows up to 128 ordinary images and 1,024 additional PNGs used only for footage, with a combined limit of 72 million source pixels. The project size limit still applies. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
+Liris embeds each distinct normalized PNG once across the project and its history. The asset pool allows up to 128 ordinary images and 1,024 additional PNGs used only for footage, with a combined limit of 312 million source pixels. The project size limit still applies. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
 
 ### Correct radial lens distortion
 
@@ -3962,7 +3962,7 @@ liris video move-span edit.json closeup --start 7
 liris video sample edit.json --frame 7
 ```
 
-Use 2 to 1,024 same-size PNGs. Names must share a prefix and finish with consecutive numbers before the PNG extension. Frame numbers can start anywhere. The order is numeric, so `shot9.png` precedes `shot10.png`. The whole run must fit the timeline at one image per frame. The input files together and the unique normalized images each have a 16 MiB limit. The combined decoded area can be at most 72 million pixels, subject to the shared project asset limits.
+Use 2 to 1,024 same-size PNGs. Names must share a prefix and finish with consecutive numbers before the PNG extension. Frame numbers can start anywhere. The order is numeric, so `shot9.png` precedes `shot10.png`. The whole run must fit the timeline at one image per frame. The input files together and the unique normalized images each have a 16 MiB limit. The pictures together can have 240 million pixels, for example 260 pictures of 1280 × 720. For a longer film, use `place-recording`. It links the file and has no such limit.
 
 The project embeds its frames, so moving the source directory is safe after placement. Inspect `raster.sequence.frames` for the ordered image IDs and `raster.sequence.start` for the timeline position of the first source image. A trimmed sequence can move far enough left that its source starts before zero. Use `sample` to read the displayed image ID in `raster.frame_asset` at an active frame. The base artwork uses the first image.
 
@@ -4015,7 +4015,7 @@ The corner moves from (9, 13) to (34, 21). The final key offsets that movement b
 
 At 30 frames per second, a 900-frame image sequence lasts 30 seconds. For numbered PNGs in a folder called `beacon`, first make a timeline of that length, then use `liris video place-sequence project.json shot beacon`. Scrub to frame 899 in Studio or render it with `liris video render project.json last.png --frame 899`.
 
-Clip length and decoded pixel count are separate limits. A small 320 × 180 shot of 900 frames uses 51,840,000 decoded pixels. The same number of frames at 640 × 360 exceeds the 72 million pixel budget. The compressed size must also fit. Use smaller source images or split large material into separate projects.
+Clip length and decoded pixel count are separate limits. A 640 × 360 shot of 900 frames has 207,360,000 decoded pixels. The same number of frames at 1280 × 720 exceeds the limit of 240 million pixels. A slower speed repeats pictures and does not count them again. The compressed size must also fit. Use smaller source images or split large material into separate projects.
 
 ### Join a continuous footage cut
 
@@ -5253,7 +5253,7 @@ The default canvas is 1280 × 720. Focal positions run from 0 to 10000. A zoom o
 
 ### Capture a tagged SDR original
 
-When you use **Episode thumbnail**, supported tagged SDR originals are decoded to Photo-compatible sRGB at the native display size. The saved thumbnail retains the original recording digest and presentation timestamp. Changing the focal crop changes the composition while keeping the same captured raster.
+When you use **Episode thumbnail**, the frame is decoded at its native display size. It has the colors that a video player shows. HDR recordings are refused. The saved thumbnail retains the original recording digest and presentation timestamp. Changing the focal crop changes the composition while keeping the same captured raster.
 
 ```text
 liris photo preview-thumbnail cut.json --frame 7 --if-revision 5 --output original.png
@@ -5349,7 +5349,7 @@ liris video import picture.json - --format mov < silent.mov
 
 The image layer defaults to `video`. For a movie on standard input, specify `--format mov`. Standard input otherwise expects SVG.
 
-Use a self-contained, fixed-rate QuickTime file with one Motion JPEG video track and optional stereo 16-bit little-endian PCM at 44.1 or 48 kHz. This built-in reader rejects edit lists, rotated footage and external media references. For H.264 and AAC see the optional media tools below. Import accepts 1 to 1,024 frames, 72 million decoded pixels in total and files up to 32 MiB. Unique normalized images and the WAV asset each have a 16 MiB limit. The saved project must also fit in 32 MiB. For larger projects, export a shorter range or use a smaller artboard.
+Use a self-contained, fixed-rate QuickTime file with one Motion JPEG video track and optional stereo 16-bit little-endian PCM at 44.1 or 48 kHz. This built-in reader rejects edit lists, rotated footage and external media references. For H.264 and AAC see the optional media tools below. Import accepts 1 to 1,024 frames, 240 million decoded pixels in total and files up to 32 MiB. Unique normalized images and the WAV asset each have a 16 MiB limit. The saved project must also fit in 32 MiB. For larger projects, export a shorter range or use a smaller artboard.
 
 ### Set the speed of a clip
 
@@ -5411,7 +5411,7 @@ When the tools are available, try a short excerpt from the scene above. These co
 
 In Video, **Open movie** creates a project. **Place movie** adds footage to an existing timeline. Use **Export video** to download an MP4. In Audio, choose **Open audio** or **Place audio** for M4A and **Bounce** for AAC export. Compressed media is decoded locally. Reopening the native project does not require the codec tools.
 
-Use self-contained, fixed-rate H.264 in MP4 or MOV, with 8-bit 4:2:0 SDR picture, square pixels and no rotation. Video import accepts up to 1,024 frames, 72 million pixels and 32 MiB. MP4 output needs even dimensions. Movie audio uses stereo AAC-LC at 44.1 or 48 kHz. M4A also accepts mono. To read compressed movie bytes on standard input, specify `--format mp4`. For native exchange without these tools use Motion JPEG MOV and PCM WAV.
+Use self-contained, fixed-rate H.264 in MP4 or MOV, with 8-bit 4:2:0 SDR picture, square pixels and no rotation. Video import accepts up to 1,024 frames, 240 million pixels and 32 MiB. MP4 output needs even dimensions. Movie audio uses stereo AAC-LC at 44.1 or 48 kHz. M4A also accepts mono. To read compressed movie bytes on standard input, specify `--format mp4`. For native exchange without these tools use Motion JPEG MOV and PCM WAV.
 
 ### Keep sound with the picture
 

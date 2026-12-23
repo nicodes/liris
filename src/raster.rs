@@ -106,6 +106,7 @@ pub(crate) use footage::{Footage, layer_footage};
 pub use jpeg::JPEG_IMPORT_MAX_BYTES;
 pub(crate) use jpeg::normalize_cached_jpeg_placement;
 pub(crate) use jpeg::validate_cached_jpeg;
+pub(crate) use sequence::check_pixels as check_sequence_pixels;
 pub(crate) use sequence::{DurationPolicy, Retime, Sequence, SequencePlacement};
 pub use sequence::{
     SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
@@ -117,7 +118,7 @@ pub(crate) const MAX_RASTER_EDIT_PIXELS: u64 = 36_000_000;
 pub const PNG_MAX_STATIC_ASSETS: usize = 128;
 pub const PNG_MAX_FOOTAGE_ASSETS: usize = SEQUENCE_MAX_FRAMES;
 const MAX_ASSETS: usize = PNG_MAX_STATIC_ASSETS + PNG_MAX_FOOTAGE_ASSETS;
-const MAX_ASSET_PIXELS: u64 = 72_000_000;
+const MAX_ASSET_PIXELS: u64 = SEQUENCE_MAX_PIXELS + 72_000_000;
 pub(super) const RENDER_ASSET_PREFIX: &str = "liris-raster:";
 #[derive(Default)]
 pub(super) struct RasterIds {
@@ -1469,10 +1470,16 @@ impl Document {
                 .ok_or("missing raster SVG asset")?;
             write!(
                 output,
-                "  <image id=\"{id}\" width=\"{}\" height=\"{}\" href=\"",
+                "  <image id=\"{id}\" width=\"{}\" height=\"{}\"",
                 image.width, image.height
             )
             .expect("writing to a String is infallible");
+            // The renderer can use a reduced copy, which must fill the same area.
+            output.push_str(if embedded {
+                " href=\""
+            } else {
+                " preserveAspectRatio=\"none\" href=\""
+            });
             if embedded {
                 write!(
                     output,

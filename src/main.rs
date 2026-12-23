@@ -3912,8 +3912,9 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             ]);
         }
         "import" | "place" if workspace == Workspace::Photo => {
-            description["format"] =
-                json!("8-bit RGB or RGBA PNG, or 8-bit grayscale or three-channel JPEG");
+            description["format"] = json!(
+                "Any static PNG, or an 8-bit grayscale or three-channel JPEG. Colors become sRGB"
+            );
             description["jpeg"] = json!({"scope":photo::JPEG_SCOPE,"maximum_input_bytes":liris::JPEG_IMPORT_MAX_BYTES});
             description["examples"]
                 .as_array_mut()
