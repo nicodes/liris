@@ -25086,7 +25086,10 @@ fn canvas_publication_commands_are_verb_first_and_discoverable() {
         );
     }
     assert!(help["commands"].get("publication").is_none());
-    workspace.workspace_fails("canvas", &["describe", "publication"]);
+    workspace.workspace_fails("canvas", &["describe", "publications"]);
+    // The batch operation has the short name.
+    let operation = workspace.workspace_ok("canvas", &["describe", "publication"]);
+    assert_eq!(operation["fields"]["edit"]["choose_by"], "action");
 }
 
 #[test]

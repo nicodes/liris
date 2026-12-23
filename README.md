@@ -4971,6 +4971,23 @@ liris audio test-instrument song.json horn --key 62 --seconds 3
 
 Each note can have `cents` from -1200 to 1200, and `brightness` from -1 to 1. Brightness turns the sound above 2 kHz up or down by up to 24 dB. Use it to make quiet hits duller and loud hits brighter. Both work with every voice.
 
+### Build a song in one batch
+
+`liris audio apply` runs many operations as one revision and one undo step. If one operation is wrong, it changes nothing.
+
+```sh
+liris audio apply song.json '[
+  {"op":"place_clip","id":"rain","path":"rain.wav","start":0,"gain_db":-12},
+  {"op":"set_beat_sample","voice":"keys","path":"bell.wav"},
+  {"op":"add_pattern","id":"loop"},
+  {"op":"add_note","pattern":"loop","id":"n1","voice":"keys","start":0,"key":60}
+]'
+liris audio describe apply
+liris audio describe set_beat_synth
+```
+
+`describe apply` lists the operations for sound. `describe OPERATION` gives the fields of one operation, their types, which fields it needs and an example that you can copy. It works for the operations of every workspace. `place_clip` and `set_beat_sample` read a local file from `path`. A wrong operation name gives the three closest names.
+
 ### Open and add MIDI files
 
 Preview the song exported above, open it as a new project and add a second file two bars in. Use `-` for a MIDI source on standard input.

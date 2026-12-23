@@ -4534,6 +4534,10 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_texture",
                 "remove_mesh_map",
             ]);
+            if workspace == Workspace::Audio {
+                description["operations"] = json!(liris::audio_operations());
+                description["describe_operation"] = json!("liris audio describe OPERATION");
+            }
             if workspace == Workspace::Photo {
                 description["operations"]
                     .as_array_mut()
@@ -5210,7 +5214,10 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             } else {
                 source.as_bytes().to_vec()
             };
-            return serde_json::from_slice(&input).map_err(|e| e.to_string());
+            let mut changes: Vec<Value> =
+                serde_json::from_slice(&input).map_err(|e| e.to_string())?;
+            audio::operations::load_files(&mut changes)?;
+            return Ok(changes);
         }
         ("create", [kind, id, flags @ ..]) => {
             let mut p = props(flags)?;
@@ -6135,6 +6142,9 @@ fn run() -> Result<Option<Value>> {
     match input.as_slice() {
         [verb, flag] if matches!(flag.as_str(), "--help" | "-h") => {
             return Ok(Some(describe(workspace, verb)?));
+        }
+        [command, name] if command == "describe" && audio::operations::is_only(workspace, name) => {
+            return Ok(Some(audio::operations::describe(workspace.name(), name)?));
         }
         [command, verb] if command == "describe" => return Ok(Some(describe(workspace, verb)?)),
         [command, ..] if command == "describe" => {

@@ -765,6 +765,7 @@
       "Design an instrument and test one note",
       "Change tempo and instrument sounds",
       "Play a melody with samples",
+      "Build a song in one batch",
       "Open and add MIDI files"
     ],
     "references": {

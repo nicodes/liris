@@ -177,3 +177,22 @@ fn wrong_sample_settings_name_the_field_and_its_range() {
         assert!(error.contains(words), "{error}");
     }
 }
+
+#[test]
+fn a_batch_places_sound_files() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let data = STANDARD.encode(sine(440.0, 0.5));
+    let mut document = Document::new(8, 8).unwrap();
+    document
+        .edit(&[
+            json!({"op":"place_clip","id":"a","audio_data":data,"start":10,"gain_db":-6}),
+            json!({"op":"set_beat_sample","voice":"horn","audio_data":data}),
+        ])
+        .unwrap();
+    let clip = document.inspect()["audio"]["clips"][0].clone();
+    assert_eq!(
+        (&clip["start"], &clip["gain_db"]),
+        (&json!(10), &json!(-6.0))
+    );
+    assert!(document.test_note("horn", a4()).is_ok());
+}

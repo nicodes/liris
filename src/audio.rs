@@ -507,6 +507,13 @@ enum BounceContainer<'a> {
 }
 
 /// Prepared audio placement normalized to a WAV clip.
+pub(crate) fn decode(data: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| "audio_data needs base64 of a WAV, AIFF or FLAC file. In liris audio apply, give path instead".into())
+}
+
 pub struct WavPlacement {
     clip: Clip,
     wave: Wave,

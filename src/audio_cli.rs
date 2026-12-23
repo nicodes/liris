@@ -11,6 +11,7 @@ pub(crate) mod mixer;
 pub(crate) mod monitor;
 pub(crate) mod note;
 pub(crate) mod offline_clap;
+pub(crate) mod operations;
 pub(crate) mod return_test;
 pub(crate) mod roundtrip;
 pub(crate) mod take_timing;
