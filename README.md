@@ -6699,19 +6699,19 @@ The last three commands render the new position, undo the agent’s edit and ins
 
 ### Exchange an assembly as a binary glTF scene
 
-Choose **Export 3D model → Download scene GLB** for the visible assembly. The separate **Download GLB** action exports the active mesh. To bring a supported assembly back as a new project, choose **Open GLB scene as project…** in the project menu.
+Choose **Export 3D model → Download scene GLB** for the visible assembly. The separate **Download GLB** action exports the active mesh. To bring an assembly back as a new project, choose **Open OBJ or GLB as project…** in the project menu.
 
 ```sh
 liris sculpt new parcel.json
 liris sculpt edit-scene parcel.json '{"operations":[{"action":"create_primitive","id":"case","name":"Case","primitive":{"kind":"box","width":0.84,"height":0.42,"depth":0.56}},{"action":"create_primitive","id":"lid","name":"Lid","primitive":{"kind":"box","width":0.88,"height":0.09,"depth":0.6},"local":[[1,0,0,0],[0,1,0,0.255],[0,0,1,0]]},{"action":"reparent","id":"lid","parent":"case","keep_world":true}]}' --if-revision 0
 liris sculpt export-scene-glb parcel.json parcel.glb --if-revision 1
-liris sculpt import-scene-glb reopened-parcel.json parcel.glb
+liris sculpt import reopened-parcel.json parcel.glb
 liris sculpt read-scene reopened-parcel.json
 ```
 
 To export a single pose from an animated scene, pass `--frame N` or preview a frame before downloading. The file contains evaluated geometry, placements, composited color and supported packed roughness and metallic maps. Review the export summary for skipped hidden objects and omitted normal or occlusion maps.
 
-Keep the native project for cameras, lighting, editable texture layers, rigs and animation. Import accepts a single embedded static scene with up to 128 triangle mesh nodes. Files with external assets, transform-only nodes, skins, morphs or animation need preparation in the source application.
+Keep the native project for cameras, lighting, editable texture layers, rigs and animation. See [Open a binary glTF model](#open-a-binary-gltf-model) for what an import keeps.
 
 ### Render a mesh preview
 
@@ -6866,9 +6866,9 @@ A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz`
 
 For editable USD text choose **Download standalone USD** in Studio. Extract the ZIP and keep `model.usd` alongside its texture folder. In the CLI, use a new `.usd` or `.usda` path. Both select USDA text with Y-up geometry in metres. Companion textures go into a separate folder named for the destination. Move the scene and folder together. A standalone scene can include tangent-space normal and ambient occlusion maps. Streaming to `-` requires a scene with no texture files.
 
-These formats pack the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. Viewers can blend adjacent tile edges during filtering. The output includes base color, any saved roughness and metallic maps, positions, normals, triangle indices and texture coordinates. Keep the original project for editable strokes, assigned normal and occlusion maps, and history.
+These formats pack the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. A material with a cutout keeps its holes. A material with a repeated texture keeps its texture coordinates. Viewers can blend adjacent tile edges during filtering. The output includes base color, any saved roughness and metallic maps, positions, normals, triangle indices and texture coordinates. Keep the original project for editable strokes, assigned normal and occlusion maps, and history.
 
-Each atlas is limited to 8,192 pixels per side, with 16,777,216 pixels total across atlases and 32 MiB for each exported file. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
+Each atlas is limited to 8,192 pixels per side, with 33,554,432 pixels total across atlases and 32 MiB for each exported file. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
 
 ### Open a binary glTF model
 
@@ -6883,9 +6883,11 @@ liris sculpt place gallery.json streamed.glb --if-revision 0
 liris sculpt undo gallery.json
 ```
 
-The CLI recognizes binary glTF from the file header, including on standard input. Use a self-contained GLB 2.0 file up to 32 MiB with one static mesh on a single node. Apply node transforms before export. Use triangle primitives with positions, normals and a first set of texture coordinates.
+The CLI recognizes binary glTF from the file header, including on standard input. Use a self-contained GLB 2.0 file up to 32 MiB. Each mesh in the file becomes one object, up to 128. Its id comes from its name in the file: `Front Door` becomes `front-door`. Parents stay. A node without a mesh only moves its children. **Place mesh** adds the objects to the scene, and an id that is already in use gets a number.
 
-Embedded base-color PNGs become editable textures on tile 1001, one atlas per material up to 4096 pixels per side. Liris keeps material colors and imports base-color tints. An embedded metallic-roughness PNG restores both scalar channels on the base layer, with material factors applied. Use UV0 and matching dimensions for color and material maps. A material map can also accompany a solid base color. Use 8-bit RGB or RGBA PNGs. A packed material atlas costs four times its pixel count against the project limit on import, including both channels, the color layer and the composite. A single square atlas with these maps fits up to 2048 × 2048. Standalone roughness and metallic factors without a map are omitted. Normal, occlusion and emissive maps are omitted. Use opaque materials with textured UVs inside the unit square. External resources, animated meshes and skeletal rigs are unsupported.
+Read the `report` in the answer of `import`. It lists the objects, their sizes, the materials and the clips in the file. `skipped` names each part of the file that Liris does not show, where it is, and what the effect is. Optional glTF extensions, cameras, lights, emission, vertex colors and custom attributes are skipped. The import refuses only what it cannot show correctly: external files, mesh compression, other extensions that the file marks as required, and meshes with a skeleton. The error names the part of the file and what to do.
+
+Embedded PNG and JPEG base-color textures become editable textures on tile 1001, up to 4096 pixels per side. A metallic-roughness texture restores both scalar channels on the base layer, resized to the color texture if necessary. Materials without a texture keep their color, roughness and metallic values. Texture repeats, single-sided materials and alpha cutouts also stay. A blended material becomes a cutout, because Sculpt has no partial transparency. Normal and occlusion textures are omitted. All textures together hold up to 33,554,432 pixels. Materials that share a picture without layers count it once. A packed material texture costs four times its pixel count.
 
 ### Stack color layers on a texture
 

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt::{self, Write},
     sync::Arc,
 };
@@ -32,7 +33,8 @@ pub use mesh_map::{
 mod obj;
 pub use glb::{
     AnimatedGlbImportSummary, AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary,
-    GLB_MAX_BYTES, GlbPlacement, SceneGlbExport, SceneGlbSummary,
+    GLB_MAX_BYTES, GlbPlacement, ModelClip, ModelObject, ModelReport, SceneGlbExport,
+    SceneGlbSummary, SkippedFeature,
 };
 pub(crate) mod motion_review;
 pub(crate) mod procedural;
@@ -60,7 +62,9 @@ pub mod physics;
 mod pool;
 pub mod scene;
 use pool::MeshAsset;
+mod surface;
 mod uv;
+pub use surface::{MaterialSurface, TextureWrap};
 
 pub(crate) use pool::{MeshPool, MeshRecord};
 
@@ -290,6 +294,8 @@ pub(super) struct Sculpt {
     mesh_maps: Vec<mesh_map::MeshMap>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     material_colors: Vec<Option<Point>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    surfaces: BTreeMap<String, MaterialSurface>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     modifiers: Vec<modifiers::Modifier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -317,6 +323,7 @@ impl Sculpt {
             textures: Vec::new(),
             mesh_maps: Vec::new(),
             material_colors: Vec::new(),
+            surfaces: BTreeMap::new(),
             modifiers: Vec::new(),
             organic: None,
             hidden_in_evaluation: false,
@@ -410,11 +417,23 @@ struct EvaluatedMesh<'a> {
     material_indices: &'a [u32],
     #[serde(skip)]
     material_colors: &'a [Option<Point>],
+    /// The transform turns the mesh into its mirror image.
+    #[serde(skip)]
+    mirrored: bool,
+    #[serde(skip)]
+    surfaces: &'a BTreeMap<String, MaterialSurface>,
     materials: &'a [String],
     bounds: Bounds,
 }
 
 impl EvaluatedMesh<'_> {
+    fn surface(&self, material: usize) -> MaterialSurface {
+        self.surfaces
+            .get(&self.materials[material])
+            .copied()
+            .unwrap_or_default()
+    }
+
     fn material_srgb(&self, index: usize) -> Point {
         self.material_colors
             .get(index)
@@ -503,6 +522,8 @@ impl Document {
             triangles: &mesh.triangles,
             material_indices: &mesh.material_indices,
             material_colors: &sculpt.material_colors,
+            mirrored: false,
+            surfaces: &sculpt.surfaces,
             materials: &mesh.materials,
             bounds: sculpt.summary.bounds,
         })

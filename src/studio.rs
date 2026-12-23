@@ -6334,10 +6334,6 @@ impl Post {
                     .transpose()?;
                 Ok(Self::ImportMesh(MeshInput::AnimatedSceneGlb(fps)))
             }
-            "/import-scene-glb" if query.is_none() => Ok(Self::ImportMesh(MeshInput::SceneGlb)),
-            "/import-scene-glb" => Err(ApiError::invalid(
-                "Scene GLB import does not take query options",
-            )),
             "/import-glb" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Glb)),
             "/import-glb" => Err(ApiError::invalid("GLB import does not take query options")),
             "/import-obj" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Obj)),
@@ -9844,11 +9840,8 @@ where
             OBJ_IMPORT_MAX_BYTES,
             "Choose an OBJ file of at most 8 MiB",
         ),
-        Post::ImportMesh(MeshInput::Glb | MeshInput::SceneGlb | MeshInput::AnimatedSceneGlb(_))
-        | Post::PlaceMesh(
-            MeshInput::Glb | MeshInput::SceneGlb | MeshInput::AnimatedSceneGlb(_),
-            ..,
-        ) => (
+        Post::ImportMesh(MeshInput::Glb | MeshInput::AnimatedSceneGlb(_))
+        | Post::PlaceMesh(MeshInput::Glb | MeshInput::AnimatedSceneGlb(_), ..) => (
             crate::sculpt_cli::GLB_MEDIA_TYPE,
             MeshInput::Glb.maximum(),
             "Choose a GLB file of at most 32 MiB",

@@ -294,128 +294,6 @@ fn determinant(matrix: SceneTransform) -> f64 {
     dot(a, cross(b, c))
 }
 
-impl Document {
-    /// Opens a bounded static GLB scene containing editable triangle mesh nodes.
-    pub fn from_scene_glb(bytes: &[u8]) -> Result<Self, String> {
-        let (root, bin) = super::read::read(bytes)?;
-        if !root.animations.is_empty() {
-            return Err(
-                "Animated GLB requires import-animated-scene-glb to preserve motion".into(),
-            );
-        }
-        Self::from_parsed_scene_glb(&root, bin)
-    }
-
-    pub(super) fn from_parsed_scene_glb(
-        root: &super::read::Root,
-        bin: &[u8],
-    ) -> Result<Self, String> {
-        use super::GlbPlacement;
-        use crate::sculpt::{
-            MAX_TRIANGLES, MAX_VERTICES, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_PIXELS,
-            scene::{ImportedSceneMesh, MAX_OBJECTS},
-        };
-
-        if root.scene != 0
-            || root.scenes.len() != 1
-            || !(1..=MAX_OBJECTS).contains(&root.nodes.len())
-            || !(1..=root.nodes.len()).contains(&root.meshes.len())
-        {
-            return Err("Scene GLB requires one scene with 1–128 mesh nodes".into());
-        }
-        for material in &root.materials {
-            material.validate_scene_maps()?;
-        }
-        let roots = &root.scenes[0].nodes;
-        let references = roots.len()
-            + root
-                .nodes
-                .iter()
-                .map(|node| node.children.len())
-                .sum::<usize>();
-        if roots.is_empty() || references != root.nodes.len() {
-            return Err(
-                "Scene GLB does not contain a forest of uniquely referenced objects".into(),
-            );
-        }
-        let mut visited = vec![false; root.nodes.len()];
-        let mut meshes_used = vec![false; root.meshes.len()];
-        let mut parents = vec![None; root.nodes.len()];
-        let mut stack: Vec<_> = roots.iter().rev().map(|&node| (node, None)).collect();
-        while let Some((index, parent)) = stack.pop() {
-            let node = root
-                .nodes
-                .get(index)
-                .ok_or("Scene GLB has an invalid node reference")?;
-            if mem::replace(&mut visited[index], true) {
-                return Err("Scene GLB has a node cycle or multiple parents".into());
-            }
-            let mesh = node.mesh.ok_or(
-                "Sculpt cannot import a scene GLB transform-only node as an editable mesh",
-            )?;
-            *meshes_used
-                .get_mut(mesh)
-                .ok_or("Scene GLB has an invalid mesh reference")? = true;
-            parents[index] = parent;
-            stack.extend(
-                node.children
-                    .iter()
-                    .rev()
-                    .map(|&child| (child, Some(index))),
-            );
-        }
-        if visited.contains(&false) || meshes_used.contains(&false) {
-            return Err("Scene GLB contains nodes or meshes outside its selected scene".into());
-        }
-
-        let mut doc = Self::new(1920, 1080)?;
-        let mut scene_assets = mem::take(&mut doc.assets);
-        let mut objects = Vec::with_capacity(root.nodes.len());
-        let (mut vertices, mut triangles, mut textures, mut texture_pixels) = (0, 0, 0, 0);
-        for (index, node) in root.nodes.iter().enumerate() {
-            let local = read_local_transform(node)?;
-            let name = node
-                .name
-                .clone()
-                .unwrap_or_else(|| format!("Object {}", index + 1));
-            doc.apply_glb(GlbPlacement::from_mesh(
-                root,
-                bin,
-                node.mesh.expect("validated mesh node"),
-            )?)?;
-            let sculpt = doc.sculpt.take().expect("GLB mesh placed");
-            vertices += sculpt.summary.vertices;
-            triangles += sculpt.summary.triangles;
-            textures += sculpt.textures.len();
-            texture_pixels += sculpt
-                .textures
-                .iter()
-                .map(|texture| texture.pixel_cost())
-                .sum::<u64>();
-            if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES {
-                return Err("Scene GLB exceeds the Sculpt scene geometry budget".into());
-            }
-            if textures > SCULPT_TEXTURE_MAX_COUNT || texture_pixels > SCULPT_TEXTURE_MAX_PIXELS {
-                return Err("Scene GLB exceeds the Sculpt scene texture budget".into());
-            }
-            // Placing textures keeps only assets referenced by the current
-            // document. Retain each mesh's images until its object is installed.
-            scene_assets.merge(&mem::take(&mut doc.assets));
-            objects.push(ImportedSceneMesh {
-                index,
-                name,
-                parent: parents[index],
-                local,
-                sculpt,
-            });
-        }
-        doc.assets = scene_assets;
-        doc.install_imported_sculpt_scene(objects)?;
-        doc.refresh_texture_assets()?;
-        Ok(doc)
-    }
-}
-
 pub(super) fn read_local_transform(node: &super::read::Node) -> Result<SceneTransform, String> {
     use crate::sculpt::animation::SculptPose;
     let local = if let Some(matrix) = node.matrix {
@@ -424,7 +302,7 @@ pub(super) fn read_local_transform(node: &super::read::Node) -> Result<SceneTran
             || node.scale.is_some()
             || [matrix[3], matrix[7], matrix[11], matrix[15]] != [0.0, 0.0, 0.0, 1.0]
         {
-            return Err("Scene GLB requires a valid node matrix or TRS properties".into());
+            return Err("the node has an invalid matrix, or a matrix and also a translation, rotation or scale".into());
         }
         SceneTransform(std::array::from_fn(|row| {
             std::array::from_fn(|col| matrix[col * 4 + row])
@@ -432,7 +310,7 @@ pub(super) fn read_local_transform(node: &super::read::Node) -> Result<SceneTran
     } else {
         let rotation = node.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]);
         if (rotation.into_iter().map(|v| v * v).sum::<f64>() - 1.0).abs() > 1e-5 {
-            return Err("Scene GLB rotation must be a unit quaternion".into());
+            return Err("the node rotation is not a unit quaternion".into());
         }
         let scale = node.scale.unwrap_or([1.0; 3]);
         let mut matrix = SculptPose {
@@ -449,12 +327,6 @@ pub(super) fn read_local_transform(node: &super::read::Node) -> Result<SceneTran
         matrix
     };
     local.inverse()?;
-    if !is_trs(local) {
-        return Err(
-            "Scene GLB node matrices must be decomposable to translation, rotation and scale"
-                .into(),
-        );
-    }
     Ok(local)
 }
 
@@ -512,7 +384,7 @@ mod tests {
         }
         let exported = source.export_scene_glb(None).unwrap();
         assert_eq!(exported.summary.objects, 3);
-        let imported = Document::from_scene_glb(&exported.bytes).unwrap();
+        let imported = Document::from_glb(&exported.bytes).unwrap();
 
         let path =
             std::env::temp_dir().join(format!("sculpt-textured-scene-{}", uuid::Uuid::new_v4()));
@@ -530,12 +402,12 @@ mod tests {
         let reexport = reopened.export_scene_glb(None).unwrap();
         assert_eq!(reexport.summary.objects, 3);
 
-        for mut scene in [reopened, Document::from_scene_glb(&reexport.bytes).unwrap()] {
+        for mut scene in [reopened, Document::from_glb(&reexport.bytes).unwrap()] {
             let inspection = scene.inspect_sculpt_scene().unwrap();
             assert_eq!(inspection.objects.len(), 3);
             assert!(!inspection.objects[2].has_textures);
             let mut channels = Vec::new();
-            for (object, expected) in [("object-1", warm), ("object-2", cool)] {
+            for (object, expected) in [("copper", warm), ("ceramic", cool)] {
                 select(&mut scene, object);
                 let png = scene.texture_png("surface", 1001).unwrap();
                 let pixels = decode_texture_png(png).unwrap();

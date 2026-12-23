@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::super::{
-    Document, EvaluatedMesh, Point, Sculpt, SculptMeshMap, Uv,
+    Document, EvaluatedMesh, MaterialSurface, Point, Sculpt, SculptMeshMap, Uv,
     texture::{Channel, Texture},
 };
 use super::{View, material::Lighting};
@@ -12,6 +12,7 @@ pub(super) struct Sampler {
     images: Vec<Image>,
     maps: Vec<MapImage>,
     slots: Vec<Vec<Slot>>,
+    surfaces: Vec<MaterialSurface>,
     pub(super) lighting: Option<Box<Lighting>>,
 }
 
@@ -52,6 +53,11 @@ impl Sampler {
     ) -> Result<Self, String> {
         let mut sampler = Self::default();
         sampler.slots.resize_with(mesh.materials.len(), Vec::new);
+        sampler.surfaces = mesh
+            .materials
+            .iter()
+            .map(|material| sculpt.surface(material))
+            .collect();
         if sculpt.textures.is_empty() && (view != View::Material || sculpt.mesh_maps.is_empty()) {
             return Ok(sampler);
         }
@@ -62,7 +68,8 @@ impl Sampler {
                 .iter()
                 .position(|name| name == &texture.material)
                 .ok_or("Sculpt texture refers to an unknown material")?;
-            let color = if matches!(view, View::Shaded | View::Color | View::Material) {
+            let cutout = sampler.surfaces[material].cutout.is_some();
+            let color = if cutout || matches!(view, View::Shaded | View::Color | View::Material) {
                 let index = if let Some(&index) = decoded.get(texture.asset.as_str()) {
                     index
                 } else {
@@ -154,6 +161,7 @@ impl Sampler {
         self.images.append(&mut other.images);
         self.maps.append(&mut other.maps);
         self.slots.append(&mut other.slots);
+        self.surfaces.append(&mut other.surfaces);
     }
 
     pub(super) fn has_material(&self, material: usize) -> bool {
@@ -162,8 +170,47 @@ impl Sampler {
             .is_some_and(|slots| !slots.is_empty())
     }
 
+    pub(super) fn single_sided(&self, material: usize) -> bool {
+        self.surfaces
+            .get(material)
+            .is_some_and(|surface| surface.single_sided)
+    }
+
+    pub(super) fn has_cutout(&self, material: usize) -> bool {
+        self.surfaces
+            .get(material)
+            .is_some_and(|surface| surface.cutout.is_some())
+    }
+
+    /// Whether the material is open at this point of its color texture.
+    pub(super) fn is_hole(&self, material: usize, uv: Uv) -> bool {
+        let Some(cutout) = self
+            .surfaces
+            .get(material)
+            .and_then(|surface| surface.cutout)
+        else {
+            return false;
+        };
+        self.slot_uv(material, uv)
+            .and_then(|(slot, [u, v])| Some(self.images[slot.color?].alpha(u, v) < cutout))
+            .unwrap_or(false)
+    }
+
+    /// Roughness and metallic where the material has no texture for them.
+    fn scalar_defaults(&self, material: usize) -> [f64; 2] {
+        self.surfaces
+            .get(material)
+            .copied()
+            .unwrap_or_default()
+            .scalars()
+    }
+
     fn slot_uv(&self, material: usize, [u, v]: Uv) -> Option<(&Slot, Uv)> {
-        let (tile, local) = texture_tile_uv([u, v])?;
+        let wrap = self.surfaces.get(material).and_then(|surface| surface.wrap);
+        let (tile, local) = match wrap {
+            Some([wrap_u, wrap_v]) => (1001, [wrap_u.apply(u), wrap_v.apply(v)]),
+            None => texture_tile_uv([u, v])?,
+        };
         let slots = self.slots.get(material)?;
         let index = slots.binary_search_by_key(&tile, |slot| slot.tile).ok()?;
         Some((&slots[index], local))
@@ -172,7 +219,9 @@ impl Sampler {
     pub(super) fn color(&self, material: usize, uv: Uv, fallback: Point) -> Point {
         self.slot_uv(material, uv)
             .map_or(fallback, |(slot, [u, v])| {
-                self.sample_color(slot, [u, v], fallback, |value| f64::from(value) / 255.0)
+                self.sample_color(material, slot, [u, v], fallback, |value| {
+                    f64::from(value) / 255.0
+                })
             })
     }
 
@@ -185,14 +234,15 @@ impl Sampler {
     pub(super) fn material(&self, material: usize, uv: Uv, fallback: Point) -> MaterialSample {
         let mut result = MaterialSample {
             color: fallback,
-            scalars: Slot::DEFAULT,
+            scalars: self.scalar_defaults(material),
             normal: None,
             ao: 1.0,
         };
         if let Some((slot, uv)) = self.slot_uv(material, uv) {
             let table = &self.lighting.as_ref().expect("material lighting").linear;
-            result.color = self.sample_color(slot, uv, fallback, |value| table[value as usize]);
-            result.scalars = slot.scalars(uv);
+            result.color =
+                self.sample_color(material, slot, uv, fallback, |value| table[value as usize]);
+            result.scalars = slot.scalars(uv, result.scalars);
             result.normal = slot.maps[0].map(|index| self.maps[index].normal(uv));
             result.ao = slot.maps[1].map_or(1.0, |index| self.maps[index].occlusion(uv));
         }
@@ -201,12 +251,14 @@ impl Sampler {
 
     pub(super) fn scalar(&self, material: usize, uv: Uv, view: View) -> f64 {
         let plane = usize::from(view == View::Metallic);
+        let default = self.scalar_defaults(material)[plane];
         self.slot_uv(material, uv)
-            .map_or(Slot::DEFAULT[plane], |(slot, uv)| slot.scalar(plane, uv))
+            .map_or(default, |(slot, uv)| slot.scalar(plane, uv, default))
     }
 
     fn sample_color(
         &self,
+        material: usize,
         slot: &Slot,
         [u, v]: Uv,
         fallback: Point,
@@ -216,6 +268,14 @@ impl Sampler {
             return fallback;
         };
         let [r, g, b, a] = self.images[index].bilinear_with(u, v, transfer);
+        // At the edge of a hole the color is that of the solid pixels.
+        if self.has_cutout(material) {
+            return if a > 0.0 {
+                [r / a, g / a, b / a]
+            } else {
+                fallback
+            };
+        }
         std::array::from_fn(|axis| [r, g, b][axis] + fallback[axis] * (1.0 - a))
     }
 }
@@ -252,26 +312,22 @@ impl MapImage {
 }
 
 impl Slot {
-    const DEFAULT: [f64; 2] = [0.5, 0.0];
-
-    fn scalar(&self, plane: usize, uv: Uv) -> f64 {
-        self.planes[plane]
-            .as_ref()
-            .map_or(Self::DEFAULT[plane], |values| {
-                let (indices, weights) = footprint(self.width, self.height, uv);
-                sample_plane(values, indices, weights)
-            })
+    fn scalar(&self, plane: usize, uv: Uv, default: f64) -> f64 {
+        self.planes[plane].as_ref().map_or(default, |values| {
+            let (indices, weights) = footprint(self.width, self.height, uv);
+            sample_plane(values, indices, weights)
+        })
     }
 
-    fn scalars(&self, uv: Uv) -> [f64; 2] {
+    fn scalars(&self, uv: Uv, default: [f64; 2]) -> [f64; 2] {
         if self.planes.iter().all(Option::is_none) {
-            return Self::DEFAULT;
+            return default;
         }
         let (indices, weights) = footprint(self.width, self.height, uv);
         std::array::from_fn(|plane| {
             self.planes[plane]
                 .as_ref()
-                .map_or(Self::DEFAULT[plane], |values| {
+                .map_or(default[plane], |values| {
                     sample_plane(values, indices, weights)
                 })
         })
@@ -338,6 +394,15 @@ impl Image {
         self.bilinear_with(u, v, |value| f64::from(value) / 255.0)
     }
 
+    fn alpha(&self, u: f64, v: f64) -> f64 {
+        let (pixels, weights) = footprint(self.width, self.height, [u, v]);
+        pixels
+            .into_iter()
+            .zip(weights)
+            .map(|(pixel, weight)| f64::from(self.rgba[pixel * 4 + 3]) / 255.0 * weight)
+            .sum()
+    }
+
     fn bilinear_with(&self, u: f64, v: f64, transfer: impl Fn(u8) -> f64) -> [f64; 4] {
         let (pixels, weights) = footprint(self.width, self.height, [u, v]);
         let mut result = [0.0; 4];
@@ -366,9 +431,18 @@ mod tests {
             width: 2,
             height: 2,
         };
-        assert_eq!(tile.scalars([0.25, 0.75]), [0.0, 0.0]);
-        assert_eq!(tile.scalars([0.25, 0.25]), [1.0, 0.0]);
-        assert_eq!(tile.scalars([0.375, 0.75]), [0.25, 0.0]);
+        assert_eq!(
+            tile.scalars([0.25, 0.75], MaterialSurface::SCALARS),
+            [0.0, 0.0]
+        );
+        assert_eq!(
+            tile.scalars([0.25, 0.25], MaterialSurface::SCALARS),
+            [1.0, 0.0]
+        );
+        assert_eq!(
+            tile.scalars([0.375, 0.75], MaterialSurface::SCALARS),
+            [0.25, 0.0]
+        );
     }
 
     #[test]

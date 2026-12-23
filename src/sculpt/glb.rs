@@ -2,19 +2,26 @@ use std::{collections::HashMap, io::Write};
 
 use serde_json::{Value, json};
 
-use super::{Document, EvaluatedMesh, Point, cross, normalize, sub};
+use super::{Document, EvaluatedMesh, MaterialSurface, Point, TextureWrap, cross, normalize, sub};
 use crate::bounded_output::LimitedOutput;
 
 mod animated;
 mod motion_import;
 pub use motion_import::AnimatedGlbImportSummary;
+mod accessor;
+mod image;
 mod import;
+mod model;
+#[cfg(test)]
+mod open_tests;
 mod read;
 mod scene;
 use super::atlas::{self, Atlas};
 pub use animated::{AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary};
-pub use import::GlbPlacement;
 pub(super) use import::linear_to_srgb;
+pub(super) use model::object_id;
+pub use model::{GlbPlacement, ModelClip, ModelObject, ModelReport};
+pub use read::SkippedFeature;
 pub use scene::{SceneGlbExport, SceneGlbSummary};
 
 pub const GLB_MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -27,6 +34,7 @@ struct Metadata {
     primitives: Vec<Value>,
     textures: Vec<Value>,
     images: Vec<Value>,
+    samplers: Vec<Value>,
     animations: Vec<Value>,
 }
 
@@ -135,36 +143,64 @@ impl Buffer {
         name: &str,
         fallback: Point,
         linear: Option<Point>,
+        surface: MaterialSurface,
         atlas: Option<&Atlas>,
     ) -> Result<usize, String> {
-        let mut pbr = json!({"metallicFactor":0,"roughnessFactor":1});
+        let [roughness, metallic] = surface.scalars();
+        let mut pbr = json!({"metallicFactor":metallic,"roughnessFactor":roughness});
+        let wrap = surface.wrap;
         if let Some(atlas) = atlas {
             let color = atlas.png.as_deref().expect("GLB atlas has a color map");
-            pbr["baseColorTexture"] = json!({"index": self.texture(name, color)?});
+            pbr["baseColorTexture"] = json!({"index": self.texture(name, color, wrap)?});
             if let Some(packed) = &atlas.packed {
-                let index = self.texture(&format!("{name} metallic roughness"), packed)?;
+                let index = self.texture(&format!("{name} metallic roughness"), packed, wrap)?;
                 pbr["metallicRoughnessTexture"] = json!({"index": index});
                 pbr["metallicFactor"] = json!(1);
+                pbr["roughnessFactor"] = json!(1);
             }
         } else {
             let [r, g, b] = linear.unwrap_or_else(|| fallback.map(srgb_to_linear));
             pbr["baseColorFactor"] = json!([r, g, b, 1.0]);
         }
         let index = self.meta.materials.len();
-        self.meta
-            .materials
-            .push(json!({"name":name,"doubleSided":true,"pbrMetallicRoughness":pbr}));
+        let mut material =
+            json!({"name":name,"doubleSided":!surface.single_sided,"pbrMetallicRoughness":pbr});
+        if let Some(cutout) = surface.cutout.filter(|_| atlas.is_some()) {
+            material["alphaMode"] = json!("MASK");
+            material["alphaCutoff"] = json!(cutout);
+        }
+        self.meta.materials.push(material);
         Ok(index)
     }
 
-    fn texture(&mut self, name: &str, bytes: &[u8]) -> Result<usize, String> {
+    fn texture(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        wrap: Option<[TextureWrap; 2]>,
+    ) -> Result<usize, String> {
+        let [wrap_s, wrap_t] = wrap
+            .unwrap_or([TextureWrap::Clamp; 2])
+            .map(|wrap| match wrap {
+                TextureWrap::Repeat => 10497,
+                TextureWrap::Mirror => 33648,
+                TextureWrap::Clamp => 33071,
+            });
+        let sampler = json!({"magFilter":9729,"minFilter":9729,"wrapS":wrap_s,"wrapT":wrap_t});
+        let known = self.meta.samplers.iter().position(|item| *item == sampler);
+        let sampler = known.unwrap_or_else(|| {
+            self.meta.samplers.push(sampler);
+            self.meta.samplers.len() - 1
+        });
         let image = self.meta.images.len();
         let view = self.add_view(None, |out| out.write_all(bytes))?;
         self.meta
             .images
             .push(json!({"name":name,"bufferView":view,"mimeType":"image/png"}));
         let texture = self.meta.textures.len();
-        self.meta.textures.push(json!({"source":image,"sampler":0}));
+        self.meta
+            .textures
+            .push(json!({"source":image,"sampler":sampler}));
         Ok(texture)
     }
 
@@ -197,8 +233,7 @@ impl Buffer {
         if !meta.textures.is_empty() {
             root["textures"] = json!(meta.textures);
             root["images"] = json!(meta.images);
-            root["samplers"] =
-                json!([{"magFilter":9729,"minFilter":9729,"wrapS":33071,"wrapT":33071}]);
+            root["samplers"] = json!(meta.samplers);
         }
         if !meta.animations.is_empty() {
             root["animations"] = json!(meta.animations);
@@ -305,6 +340,7 @@ impl Primitive {
             name,
             mesh.material_srgb(material),
             mesh.material_colors.get(material).copied().flatten(),
+            mesh.surface(material),
             atlas,
         )?;
         buffer.meta.primitives.push(
@@ -430,10 +466,9 @@ mod tests {
         let (root, bin) = decode(&bytes);
         assert_eq!(root["materials"][0]["name"], "Mark");
         assert_eq!(root["materials"][1]["name"], "Flat");
-        assert_eq!(
-            root["materials"][1]["pbrMetallicRoughness"]["metallicFactor"],
-            0
-        );
+        let flat = &root["materials"][1]["pbrMetallicRoughness"];
+        assert_eq!(flat["metallicFactor"], 0.0);
+        assert_eq!(flat["roughnessFactor"], 0.5);
         let linear = root["materials"][1]["pbrMetallicRoughness"]["baseColorFactor"][0]
             .as_f64()
             .unwrap();
@@ -562,7 +597,7 @@ mod tests {
             reader.next_frame(&mut data).unwrap();
             assert_eq!(&data[..3], &rgb);
         }
-        let imported = Document::from_scene_glb(&export.bytes).unwrap();
+        let imported = Document::from_glb(&export.bytes).unwrap();
         let prior = doc.inspect_sculpt_scene().unwrap();
         let reopened = imported.inspect_sculpt_scene().unwrap();
         assert_eq!(reopened.objects[1].parent, Some(reopened.objects[0].id));
@@ -572,7 +607,6 @@ mod tests {
             assert!(actual.has_textures);
         }
         assert_eq!(imported.export_scene_glb(None).unwrap().bytes, export.bytes);
-        assert!(Document::from_glb(&export.bytes).is_err());
     }
 
     #[test]
@@ -592,9 +626,18 @@ mod tests {
         assert!(export.summary.affine_transforms_baked);
         assert!(root["nodes"][0].get("mesh").is_none());
         assert_eq!(root["nodes"][0]["children"], json!([1]));
-        let local = transform_point(&root["nodes"][1], scene_vertex(&root, bin, 1, 2));
+        let vertex = scene_vertex(&root, bin, 1, 2);
+        let local = transform_point(&root["nodes"][1], vertex);
         assert_eq!(transform_point(&root["nodes"][0], local), [4.0, 24.5, 42.0]);
-        assert!(Document::from_scene_glb(&export.bytes).is_err());
+        // The empty parent moves the child and is not an object itself.
+        let imported = Document::from_glb(&export.bytes).unwrap();
+        let scene = imported.inspect_sculpt_scene().unwrap();
+        assert_eq!(scene.objects.len(), 1);
+        assert_eq!(
+            (scene.objects[0].id, scene.objects[0].parent),
+            ("child", None)
+        );
+        assert_eq!(scene.objects[0].world.position(vertex), [4.0, 24.5, 42.0]);
     }
 
     #[test]
@@ -694,11 +737,12 @@ mod tests {
         assert_eq!(report.duration_numerator, 4004);
         assert_eq!(report.editable_keys, 4);
         assert!(Document::from_animated_scene_glb(&export.bytes, Some(24.0)).is_err());
-        assert!(Document::from_scene_glb(&export.bytes).is_err());
-        assert!(Document::from_glb(&export.bytes).is_err());
+        let (still, model) = Document::from_glb_with_report(&export.bytes).unwrap();
+        assert!(still.sculpt_animation().is_none());
+        assert_eq!(model.clips.len(), 1);
         let imported: Document =
             serde_json::from_value(serde_json::to_value(import).unwrap()).unwrap();
-        let track = &imported.sculpt_animation().unwrap().objects["object-2"];
+        let track = &imported.sculpt_animation().unwrap().objects["child"];
         assert_eq!(
             track[1].interpolation,
             crate::sculpt::animation::SculptInterpolation::Hold
@@ -724,7 +768,7 @@ mod tests {
         }
         assert_eq!(
             imported.inspect_sculpt_scene().unwrap().objects[1].parent,
-            Some("object-1")
+            Some("parent")
         );
         assert!(
             doc.export_animated_scene_glb(AnimatedGlbRange { start: 0, end: 6 })

@@ -1104,12 +1104,6 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             "[--x X] [--y Y] [--z Z] [--scale S] [--rotate-x RX] [--rotate-y RY] [--rotate-z RZ]",
             "scene.json --x 3 --scale 2 --rotate-z 90".into(),
         ),
-        "import-scene-glb" if workspace == Workspace::Sculpt => (
-            vec![argument("source","glb-file-or-stdin",true)],
-            vec![],
-            "SOURCE.glb|-",
-            "scene.json scene.glb".into(),
-        ),
         "import-animated-scene-glb" if workspace == Workspace::Sculpt => (
             vec![argument("source","glb-file-or-stdin",true)],
             vec![option("fps","decimal-or-positive-fraction",false)],
@@ -3487,10 +3481,12 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
         }
         "import" | "place" if workspace == Workspace::Sculpt => {
             description["behavior"] = if verb == "import" {
-                json!("Imports one OBJ or GLB mesh as a new project. Use - for stdin.")
+                json!(
+                    "Opens an OBJ mesh or a GLB model as a new project. A GLB can hold many objects, and the answer has a report of what it holds and what is skipped. Use - for stdin."
+                )
             } else {
                 json!(
-                    "Places one mesh in the existing project as a single edit. Placement requires a project without a mesh. Use - for stdin."
+                    "Adds a model to the project as a single edit. A GLB adds its objects to the scene. An OBJ requires a project without a mesh. Use - for stdin."
                 )
             };
             description["limits"] = json!({"maximum_input_bytes": OBJ_IMPORT_MAX_BYTES,"maximum_glb_input_bytes":liris::GLB_MAX_BYTES});
@@ -3587,7 +3583,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
         "export-animated-scene-glb" if workspace == Workspace::Sculpt => {
             description["animated_glb"] = sculpt_cli::animated_glb_help();
         }
-        "export-scene-glb" | "import-scene-glb" if workspace == Workspace::Sculpt => {
+        "export-scene-glb" if workspace == Workspace::Sculpt => {
             description["scene_glb"] = sculpt_cli::scene_glb_help();
         }
         "read-scene" | "edit-scene" | "object-mesh" if workspace == Workspace::Sculpt => {
@@ -7340,10 +7336,7 @@ fn run() -> Result<Option<Value>> {
             | "read-highlight-rules"
             | "check-list-validation"
     );
-    let creates_project = matches!(
-        op.as_str(),
-        "new" | "import" | "import-scene-glb" | "import-animated-scene-glb"
-    );
+    let creates_project = matches!(op.as_str(), "new" | "import" | "import-animated-scene-glb");
     if expected.is_some() && creates_project {
         return Err("Revision checks require an existing project".into());
     }
@@ -7377,10 +7370,10 @@ fn run() -> Result<Option<Value>> {
                 let (document, details) = sculpt_cli::import_animated_scene_glb(&project, args)?;
                 report = Some(details);
                 document
-            } else if op == "import-scene-glb" {
-                sculpt_cli::import_scene_glb(&project, args)?
             } else {
-                sculpt_cli::import(&project, args)?
+                let (document, details) = sculpt_cli::import(&project, args)?;
+                report = details;
+                document
             }
         } else if workspace == Workspace::Docs {
             docs_cli::import(&project, args)?
@@ -7635,6 +7628,10 @@ fn run() -> Result<Option<Value>> {
         ProjectEdit::Batch(batch) => batch.written_texts(),
         _ => Vec::new(),
     };
+    // Ids can change when a placed model joins a scene, so the answer lists them.
+    let known_objects = (workspace == Workspace::Sculpt && op == "place")
+        .then(|| sculpt_cli::object_ids(&project))
+        .transpose()?;
     let saved = project.update(expected, edit).map_err(|e| e.to_string())?;
     let mut result = json!({"revision":saved.revision,"action":op});
     let texts = saved.document.text_reports(&texts);
@@ -7649,6 +7646,15 @@ fn run() -> Result<Option<Value>> {
     }
     if let Some(count) = removed_slide_links {
         result["removed_slide_links"] = json!(count);
+    }
+    if let Some(known) = known_objects {
+        let scene = saved.document.inspect_sculpt_scene()?;
+        let added = scene
+            .objects
+            .iter()
+            .filter(|object| !known.contains(object.id))
+            .map(|object| json!({"id":object.id,"name":object.name,"parent":object.parent}));
+        result["objects"] = added.collect();
     }
     if workspace == Workspace::Sculpt && op == "edit-scene" {
         result["scene"] = json!(saved.document.inspect_sculpt_scene()?);

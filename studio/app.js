@@ -514,7 +514,6 @@ function mount() {
         <button type="button" data-action="sheet-open-delimited">${icon('grid-2x2')}Open CSV, TSV, XLSX, XLSM or ODS…</button>
         <small class="muted docs-file-scope">${docxScope}</small>
         <button type="button" data-action="sculpt-open-motion" aria-haspopup="dialog">${icon('boxes')}Open animated GLB as project…</button>
-        <button type="button" data-action="sculpt-open-scene">${icon('boxes')}Open GLB scene as project…</button>
         <button type="button" data-action="sculpt-open">${icon('boxes')}Open OBJ or GLB as project…</button>
         <button type="button" data-action="sculpt-place">${icon('plus')}Place OBJ or GLB…</button>
         <a data-board-export href="${projectPrefix}/export.svg" download="${escape(project.filename)}">${icon('download')}Download SVG</a>
@@ -530,7 +529,6 @@ function mount() {
     <input id="place-wav-file" type="file" accept=".wav,.bwf,.aif,.aiff,.aifc,.flac,.m4a,audio/wav,audio/x-wav,audio/aiff,audio/x-aiff,audio/flac,audio/x-flac,audio/mp4" hidden>
     <input id="sculpt-texture-file" type="file" accept=".png,image/png" hidden>
     <input id="sculpt-mesh-map-file" type="file" accept=".png,image/png" hidden>
-    <input id="open-scene-glb-file" type="file" accept=".glb,model/gltf-binary" hidden>
     <input id="open-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="place-obj-file" type="file" accept=".obj,.glb,model/obj,model/gltf-binary" hidden>
     <input id="open-pptx-file" type="file" accept=".pptx,.potx,.ppsx,${slidesPptxType}" hidden>
@@ -1389,7 +1387,6 @@ function mount() {
   $('#sculpt-motion-import').addEventListener('cancel', event => {
     if ($('#sculpt-motion-import-submit').disabled) event.preventDefault()
   })
-  $('#open-scene-glb-file').addEventListener('change', event => importSculptMesh(event, false, true))
   $('#open-obj-file').addEventListener('change', event => importSculptMesh(event, false))
   $('#place-obj-file').addEventListener('change', event => importSculptMesh(event, true))
   setupSculptViewport()
@@ -33032,7 +33029,7 @@ function sculptTextureInspector() {
 }
 
 let textureEditor
-const sculptTextureDimensions = {side: 4096, pixels: 16_777_216, slots: 16}
+const sculptTextureDimensions = {side: 4096, pixels: 33_554_432, slots: 64}
 
 const sculptMeshMapKinds={'normal':'Tangent-space normal','ambient-occlusion':'Ambient occlusion'}
 let sculptMeshMapKind='normal', sculptMeshMapFileTarget, sculptMeshMapRequest, sculptMeshMapStatus=''
@@ -35011,7 +35008,7 @@ function chooseSculptMesh(action) {
   if (place) sculptPlace = {revision: doc.revision}
   const menu = $('#project-menu')
   if (menu.matches(':popover-open')) menu.hidePopover()
-  $(place ? '#place-obj-file' : action === 'sculpt-open-scene' ? '#open-scene-glb-file' : '#open-obj-file').click()
+  $(place ? '#place-obj-file' : '#open-obj-file').click()
 }
 
 function openSculptMotionImport() {
@@ -35071,7 +35068,7 @@ async function importSculptMotion(event) {
   }
 }
 
-async function importSculptMesh(event, place, scene = false) {
+async function importSculptMesh(event, place) {
   const input = event.currentTarget, file = input.files[0], placement = sculptPlace
   input.value = ''
   if (place) sculptPlace = null
@@ -35086,8 +35083,8 @@ async function importSculptMesh(event, place, scene = false) {
   }
   const format=file.name.match(/\.(obj|glb)$/i)?.[1].toLowerCase()
   const binary=format==='glb'
-  if ((scene && !binary) || !format || !file.size || file.size>(binary?32*1024*1024:meshMaxBytes)) {
-    setSculptError(scene || binary?'Choose a nonempty GLB file of at most 32 MiB.':
+  if (!format || !file.size || file.size>(binary?32*1024*1024:meshMaxBytes)) {
+    setSculptError(binary?'Choose a nonempty GLB file of at most 32 MiB.':
       format==='obj'?'Choose a nonempty OBJ file of at most 8 MiB.':'Choose a .obj or .glb mesh file.')
     return
   }
@@ -35096,7 +35093,7 @@ async function importSculptMesh(event, place, scene = false) {
   const options = {method: 'POST', headers: {'Content-Type': binary?'model/gltf-binary':'text/plain', 'X-Liris-Filename': encodeURIComponent(file.name)}, body: file}
   try {
     if (!place) {
-      const created = await request(scene ? '/import-scene-glb' : '/import-'+format, options)
+      const created = await request('/import-'+format, options)
       if (!/^\/projects\/[a-f0-9]{32}\/$/.test(created.url)) throw new Error('Studio did not return a valid project')
       if (hasMediaImportDrafts()) {
         setSculptError('The new mesh is in Projects. Save or discard your drafts before switching.')
@@ -35206,7 +35203,7 @@ async function exportSculptModel(format, range) {
 
 async function sculptAction(action, value) {
   if (action === 'sculpt-open-motion') { openSculptMotionImport(); return }
-  if (['sculpt-open', 'sculpt-open-scene', 'sculpt-place'].includes(action)) { chooseSculptMesh(action); return }
+  if (['sculpt-open', 'sculpt-place'].includes(action)) { chooseSculptMesh(action); return }
   if (mode !== 'sculpt') return
   if (action === 'sculpt-tab' && ['transform', 'textures', 'geometry'].includes(value)) {
     sculptInspectorTab = value

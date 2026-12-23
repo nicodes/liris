@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    import::Rows,
+    accessor, model,
     read::{self, AnimationSampler, Node, Root},
     scene::read_local_transform,
 };
@@ -35,6 +35,9 @@ pub struct AnimatedGlbImportSummary {
     pub objects: usize,
     pub animated_objects: usize,
     pub editable_keys: usize,
+    /// Optional parts of the file that Sculpt does not show.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<read::SkippedFeature>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +97,14 @@ impl Property {
         }
     }
 
+    fn name(self) -> &'static str {
+        match self {
+            Self::Translation => "translation",
+            Self::Rotation => "rotation",
+            Self::Scale => "scale",
+        }
+    }
+
     fn set(self, pose: &mut SculptPose, values: [f64; 4]) {
         let [x, y, z, _] = values;
         match self {
@@ -124,34 +135,28 @@ impl Channel {
             "LINEAR" => false,
             _ => return Err("Animated GLB supports LINEAR and STEP interpolation".into()),
         };
-        let (kind, components) = match property {
-            Property::Rotation => ("VEC4", 4),
-            _ => ("VEC3", 3),
-        };
         let limit = (*samples_left).min(MAX_FRAMES * 2 + 1);
-        let times = Rows::new(root, bin, sampler.input, "SCALAR", 1, limit)?;
-        let values = Rows::new(root, bin, sampler.output, kind, components, limit)?;
-        let plain_floats = |index: usize| {
-            let accessor = &root.accessors[index];
-            !accessor.normalized
-                && root.buffer_views[accessor.buffer_view]
-                    .byte_stride
-                    .is_none()
-        };
-        if times.component != 5126
-            || values.component != 5126
-            || times.count != values.count
-            || !plain_floats(sampler.input)
-            || !plain_floats(sampler.output)
-        {
-            return Err(
-                "Animated GLB samplers require matching packed float32 input and output".into(),
-            );
-        }
-        *samples_left -= times.count;
-        let times: Vec<_> = (0..times.count)
-            .map(|i| times.floating::<1>(i)[0] as f32)
+        let use_of = || format!("animation {} channel", property.name());
+        let times: Vec<_> = accessor::read::<1>(root, bin, sampler.input, limit, &use_of)?
+            .into_iter()
+            .map(|[time]| time as f32)
             .collect();
+        let values: Vec<[f64; 4]> = match property {
+            Property::Rotation => accessor::read::<4>(root, bin, sampler.output, limit, &use_of)?,
+            _ => accessor::read::<3>(root, bin, sampler.output, limit, &use_of)?
+                .into_iter()
+                .map(|[x, y, z]| [x, y, z, 0.0])
+                .collect(),
+        };
+        if times.len() != values.len() {
+            return Err(format!(
+                "{}: it has {} times for {} values",
+                use_of(),
+                times.len(),
+                values.len()
+            ));
+        }
+        *samples_left -= times.len();
         if times.iter().any(|t| !t.is_finite() || *t < 0.0)
             || times.windows(2).any(|pair| pair[0] >= pair[1])
         {
@@ -160,16 +165,11 @@ impl Channel {
             );
         }
 
-        let mut samples = Vec::with_capacity(values.count);
-        for i in 0..values.count {
-            let sample = if components == 4 {
-                let q = values.floating::<4>(i);
-                require_unit_rotation(q)?;
-                q
-            } else {
-                let [x, y, z] = values.floating::<3>(i);
-                [x, y, z, 0.0]
-            };
+        let mut samples = Vec::with_capacity(values.len());
+        for sample in values {
+            if matches!(property, Property::Rotation) {
+                require_unit_rotation(sample)?;
+            }
             let mut pose = SculptPose::default();
             property.set(&mut pose, sample);
             pose.local_matrix()?;
@@ -261,39 +261,6 @@ fn base_pose(node: &Node) -> Result<SculptPose, String> {
     Ok(pose)
 }
 
-fn validate_materials(root: &Root) -> Result<(), String> {
-    for primitive in root.meshes.iter().flat_map(|mesh| &mesh.primitives) {
-        let material = primitive
-            .material
-            .and_then(|index| root.materials.get(index))
-            .ok_or("Animated GLB requires an explicit supported material on every primitive")?;
-        if material.double_sided != Some(true) {
-            return Err("Animated GLB cannot preserve single-sided material culling".into());
-        }
-        let pbr = &material.pbr_metallic_roughness;
-        for assignment in [&pbr.base_color_texture, &pbr.metallic_roughness_texture]
-            .into_iter()
-            .flatten()
-        {
-            let texture = &root.textures[assignment.index];
-            let supported = texture.sampler.is_some_and(|index| {
-                let sampler = &root.samplers[index];
-                sampler.mag_filter == Some(9729)
-                    && sampler.min_filter == Some(9729)
-                    && sampler.wrap_s == Some(33071)
-                    && sampler.wrap_t == Some(33071)
-            });
-            if !supported {
-                return Err(
-                    "Animated GLB textures require linear filtering and clamp-to-edge sampling"
-                        .into(),
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
 impl Document {
     /// Opens one embedded GLB transform clip as editable integer-frame keys.
     /// A general GLB requires an explicit sampling rate. A Liris GLB can use
@@ -302,7 +269,7 @@ impl Document {
         bytes: &[u8],
         fps: Option<f64>,
     ) -> Result<(Self, AnimatedGlbImportSummary), String> {
-        let (root, bin) = read::read(bytes)?;
+        let (root, bin, skipped) = read::read(bytes)?;
         let [animation] = root.animations.as_slice() else {
             return Err("Animated GLB import requires exactly one transform animation clip".into());
         };
@@ -355,8 +322,10 @@ impl Document {
         let mut source_seconds = 0.0_f64;
         for entry in &animation.channels {
             let property = Property::read(&entry.target.path)?;
-            let node = channels
-                .get_mut(entry.target.node)
+            let node = entry
+                .target
+                .node
+                .and_then(|node| channels.get_mut(node))
                 .ok_or("Invalid animated GLB target node")?;
             let slot = &mut node[property as usize];
             if slot.is_some() {
@@ -399,8 +368,22 @@ impl Document {
             return Err("Animated GLB exceeds 4096 editable keys or the node-frame work limit. Use a shorter clip.".into());
         }
 
-        validate_materials(&root)?;
-        let mut doc = Self::from_parsed_scene_glb(&root, bin)?;
+        if let Some(index) = root.nodes.iter().position(|node| node.mesh.is_none()) {
+            return Err(format!(
+                "{} has no mesh. An animated import needs a mesh on each node.",
+                root.node_label(index)
+            ));
+        }
+        let opened = model::open(&root, bin, skipped)?;
+        let mut doc = opened.document;
+        let ids = opened
+            .ids
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| {
+                id.ok_or_else(|| format!("{} is not shown by the scene", root.node_label(index)))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let geometry = doc
             .sculpt_states()
             .map(|state| state.summary.vertices + state.summary.triangles)
@@ -443,7 +426,7 @@ impl Document {
                 });
             }
             locals.push(transforms);
-            tracks.objects.insert(format!("object-{}", index + 1), keys);
+            tracks.objects.insert(ids[index].clone(), keys);
         }
 
         // The scene importer already checked that this graph is a forest. Test
@@ -454,8 +437,7 @@ impl Document {
             .map(|&root| (root, None))
             .collect();
         while let Some((node, parent)) = stack.pop() {
-            let id = format!("object-{}", node + 1);
-            let state = doc.sculpt_object_state(&id)?;
+            let state = doc.sculpt_object_state(&ids[node])?;
             for frame in 0..frames as usize {
                 let local = locals[node][frame];
                 let world =
@@ -499,6 +481,7 @@ impl Document {
                 objects: root.nodes.len(),
                 animated_objects,
                 editable_keys: animated_objects * frames as usize,
+                skipped: opened.report.skipped,
             },
         ))
     }

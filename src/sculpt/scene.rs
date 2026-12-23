@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use super::geometry::{GeometryGraph, GeometryRecipe};
 use super::{
-    Bounds, Document, EvaluatedMesh, MAX_COORD, MAX_TRIANGLES, MAX_VERTICES, MeshAsset, Point,
-    Sculpt, bounded, cross, dot, normalize, sub,
+    Bounds, Document, EvaluatedMesh, MAX_COORD, MeshAsset, Point, Sculpt, bounded, cross, dot,
+    normalize, sub,
 };
 
 mod primitive;
@@ -36,6 +36,12 @@ impl Default for SceneTransform {
 impl SceneTransform {
     pub fn translation([x, y, z]: [f64; 3]) -> Self {
         Self([[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z]])
+    }
+
+    /// Whether the transform swaps left and right, which turns triangles over.
+    pub(super) fn mirrors(self) -> bool {
+        let [a, b, c] = [self.linear_row(0), self.linear_row(1), self.linear_row(2)];
+        dot(a, cross(b, c)) < 0.0
     }
 
     fn linear_row(self, row: usize) -> Point {
@@ -559,6 +565,8 @@ impl<'a> ObjectGeometry<'a> {
             triangles: &mesh.triangles,
             material_indices: &mesh.material_indices,
             material_colors: &self.sculpt.material_colors,
+            mirrored: self.world.mirrors(),
+            surfaces: &self.sculpt.surfaces,
             materials: &mesh.materials,
             bounds,
         })
@@ -598,9 +606,9 @@ impl<'a> ObjectGeometry<'a> {
 }
 
 pub(super) struct ImportedSceneMesh {
-    pub(super) index: usize,
+    pub(super) id: String,
     pub(super) name: String,
-    pub(super) parent: Option<usize>,
+    pub(super) parent: Option<String>,
     pub(super) local: SceneTransform,
     pub(super) sculpt: Sculpt,
 }
@@ -610,20 +618,70 @@ impl Document {
         &mut self,
         objects: Vec<ImportedSceneMesh>,
     ) -> Result<(), String> {
-        let id = |index| format!("object-{}", index + 1);
         let mut scene = Scene::empty();
         for object in objects {
             scene.push_mesh(
-                id(object.index),
+                object.id,
                 object.name,
                 object.local,
                 object.sculpt,
                 &mut self.sculpt,
             );
-            scene.objects.last_mut().expect("just pushed").parent = object.parent.map(id);
+            scene.objects.last_mut().expect("just pushed").parent = object.parent;
         }
         self.sculpt_scene = Some(Arc::new(scene));
         self.validate_sculpt_scene()
+    }
+
+    /// Adds the objects of another scene under new ids where an id is taken.
+    pub(super) fn append_sculpt_scene(&mut self, mut other: Self) -> Result<(), String> {
+        let added = other
+            .sculpt_scene
+            .take()
+            .ok_or("the added model has no Sculpt scene")?;
+        let mut scene = match &self.sculpt_scene {
+            Some(scene) => (**scene).clone(),
+            None if self.sculpt.is_some() => Scene::legacy(),
+            None => Scene::empty(),
+        };
+        let mut used: BTreeSet<_> = scene.objects.iter().map(|item| item.id.clone()).collect();
+        let ids: BTreeMap<_, _> = added
+            .objects
+            .iter()
+            .map(|item| (item.id.clone(), super::glb::object_id(&item.id, &mut used)))
+            .collect();
+        for mut object in Arc::unwrap_or_clone(added).objects {
+            let sculpt = object
+                .parked
+                .take()
+                .or_else(|| other.sculpt.take())
+                .ok_or("the added model has no active mesh")?;
+            object.id = ids[&object.id].clone();
+            object.parent = object.parent.map(|parent| ids[&parent].clone());
+            if scene.objects.is_empty() {
+                scene.active.clone_from(&object.id);
+                self.sculpt = Some(sculpt);
+            } else {
+                object.parked = Some(sculpt);
+            }
+            scene.objects.push(object);
+        }
+        self.assets.merge(&other.assets);
+        self.mesh_assets.merge(&other.mesh_assets);
+        self.sculpt_scene = Some(Arc::new(scene));
+        self.validate_sculpt_scene()?;
+        self.refresh_texture_assets()
+    }
+
+    pub(super) fn sculpt_scene_bounds(&self) -> Result<SceneBounds, String> {
+        let scene = self.inspect_sculpt_scene()?;
+        Bounds::of(
+            scene
+                .objects
+                .iter()
+                .flat_map(|object| [object.bounds.min, object.bounds.max]),
+        )
+        .map(SceneBounds::from)
     }
 
     pub(crate) fn sculpt_states(&self) -> impl Iterator<Item = &Sculpt> {
@@ -637,36 +695,28 @@ impl Document {
             scene.validate(self.sculpt.as_ref())?;
             let mut vertices = 0;
             let mut triangles = 0;
-            let mut opted_in = false;
-            let mut textures = 0;
-            let mut texture_pixels = 0;
+            let mut textures = Vec::new();
+            let mut map_pixels = 0;
             let mut maps = 0;
             for sculpt in self.sculpt_states() {
                 vertices += sculpt.summary.vertices;
                 triangles += sculpt.summary.triangles;
-                opted_in |= sculpt.summary.vertices > MAX_VERTICES
-                    || sculpt.summary.triangles > MAX_TRIANGLES;
-                textures += sculpt.textures.len();
-                texture_pixels += sculpt.mesh_map_pixels()
-                    + sculpt
-                        .textures
-                        .iter()
-                        .map(super::texture::Texture::pixel_cost)
-                        .sum::<u64>();
+                textures.extend(&sculpt.textures);
+                map_pixels += sculpt.mesh_map_pixels();
                 maps += sculpt.mesh_maps.len();
             }
-            let [vertex_limit, triangle_limit] = if opted_in {
-                [
-                    super::density::DENSE_MAX_VERTICES,
-                    super::density::DENSE_MAX_TRIANGLES,
-                ]
-            } else {
-                [MAX_VERTICES, MAX_TRIANGLES]
-            };
+            let [vertex_limit, triangle_limit] = [
+                super::density::DENSE_MAX_VERTICES,
+                super::density::DENSE_MAX_TRIANGLES,
+            ];
             if vertices > vertex_limit || triangles > triangle_limit {
-                return Err("Sculpt scene exceeds the mesh vertex or triangle limit".into());
+                return Err(format!(
+                    "The Sculpt scene has {vertices} vertices and {triangles} triangles. It can hold {vertex_limit} and {triangle_limit}."
+                ));
             }
-            if textures > super::SCULPT_TEXTURE_MAX_COUNT
+            let texture_count = textures.len();
+            let texture_pixels = map_pixels + super::texture::texture_pixels(textures);
+            if texture_count > super::SCULPT_TEXTURE_MAX_COUNT
                 || texture_pixels > super::SCULPT_TEXTURE_MAX_PIXELS
                 || maps > super::SCULPT_MESH_MAP_MAX_COUNT
             {
@@ -936,6 +986,9 @@ impl Document {
         }
         updated.summary = summary;
         updated.material_tiles = Some(Arc::clone(&asset.material_tiles));
+        updated
+            .surfaces
+            .retain(|name, _| updated.summary.materials.contains(name));
         updated.mesh_maps.clear();
         updated.asset.clone_from(&digest);
         let mut candidate = self.clone();

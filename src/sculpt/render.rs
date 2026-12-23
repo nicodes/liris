@@ -440,6 +440,12 @@ fn surface_triangles(
                 },
                 slot,
             )?;
+            if config.view != View::Wire
+                && triangle.faces_away() != mesh.mirrored
+                && config.textures.single_sided(slot)
+            {
+                return None;
+            }
             if config.view == View::Material && config.textures.has_normal_map(slot) {
                 triangle.tangents = super::bake::TangentFrame::new(
                     indices.map(|index| mesh.positions[index as usize]),

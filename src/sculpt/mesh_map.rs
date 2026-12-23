@@ -230,11 +230,7 @@ impl Document {
             old.material == slot.material && old.tile == slot.tile && old.map == slot.map
         });
         let previous = index.map_or(0, |index| sculpt.mesh_maps[index].cost());
-        let color_pixels: u64 = sculpt
-            .textures
-            .iter()
-            .map(super::texture::Texture::pixel_cost)
-            .sum();
+        let color_pixels = super::texture::texture_pixels(&sculpt.textures);
         if color_pixels + sculpt.mesh_map_pixels() - previous + slot.cost()
             > SCULPT_TEXTURE_MAX_PIXELS
         {
