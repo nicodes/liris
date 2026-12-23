@@ -4,6 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::{
     ProjectEdit, ProjectError, ProjectFile,
     episode::graphics::{EpisodeGraphicsCompositor, GraphicEdit},
+    recordings::RecordingRoot,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -78,7 +79,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 "hold_at":"The scene waits on this frame. The frames after it play at the end of the graphic, so one project fits each length.",
                 "playback":["hold","loop"],
                 "artboard":"The first artboard by default.",
-                "placement":"The full picture by default. The scene keeps its proportions."
+                "placement":"The full picture by default. The scene keeps its proportions.",
+                "recordings":"The drawing can show recordings from place-recording, also transparent ones. They stay outside the project. The episode keeps their paths and digests, and their folder relative to its own file."
             },
         }),
     )
@@ -134,7 +136,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         }
     }
     if let Some(edit) = &mut spec {
-        GraphicEdit::read_scene(edit, &mut |path, limit| {
+        GraphicEdit::read_scene(edit, &ProjectFile::new(path), &mut |path, limit| {
             super::episode_plan::read_file(Path::new(path), limit)
         })?;
     }
@@ -177,7 +179,7 @@ pub(crate) fn execute(
             Err(ProjectError::Conflict { current_revision })
         }
     };
-    let snapshot = file.read()?;
+    let mut snapshot = file.read()?;
     guard(snapshot.revision)?;
     match request {
         Request::Read => Ok(json!({
@@ -212,6 +214,10 @@ pub(crate) fn execute(
                 .resolve_episode_program()
                 .map_err(invalid)?
                 .ok_or_else(|| invalid("Apply an approved episode first".into()))?;
+            if let Some(root) = root {
+                let root = RecordingRoot::new(root).map_err(invalid)?;
+                file.connect_media(&mut snapshot.document, Some(&root));
+            }
             let mut compositor =
                 EpisodeGraphicsCompositor::new(&snapshot.document, &program).map_err(invalid)?;
             let png = if source {

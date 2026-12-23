@@ -3667,7 +3667,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                 "Writes evaluated geometry as OBJ, binary glTF, standalone USD or portable USDZ. The filename extension selects the format. Textured standalone USD writes relative companion assets. Stdout defaults to raw OBJ."
             );
             description["scope"] = json!(sculpt_cli::SCOPE);
-            description["file_response"] = json!(["revision", "output", "bytes"]);
+            description["file_response"] = json!(["revision", "output", "bytes", "left_out"]);
             description["glb"] = sculpt_cli::glb_help();
             description["usdz"] = sculpt_cli::usdz_help();
             description["usd"] = sculpt_cli::usd_help();
@@ -4028,6 +4028,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             description["format"] = if verb == "import" {
                 json!(format!("{recordings}, or Standard MIDI"))
             } else {
+                description["batch_example"] = json!([{"op":"place_clip","id":"voice","path":"voice.wav","start":4800,"track":"dialogue","fade_in":480}]);
                 json!(recordings)
             };
             description["aiff"] = audio::aiff_help();

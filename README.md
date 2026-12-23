@@ -5600,7 +5600,7 @@ A graphic can be a Liris project. Draw a name tag, an arrow or a full title in C
 ```
 
 - Transparent parts of the drawing show the film.
-- The drawing cannot have a layer from `place-recording`. Use `place-sequence` for moving pictures in it.
+- The drawing can show a recording, also a transparent one. Render a character with `liris sculpt render-frames hero.json hero.mov`, put it into the drawing with `liris video place-recording name-tag.json hero hero.mov`, and use the drawing as the scene. The movie stays where it is, and the episode keeps a link to it. If the file changed or is not there, the build and the render stop and name it.
 - `text` gives new words to editable text layers, by layer ID. One name tag serves each name.
 - With `hold_at` the drawing waits on this frame. The frames after it play at the end of the graphic, so one animation fits each length. Without it the drawing stays on its last frame. `"playback": "loop"` repeats it.
 - The drawing fills the picture by default and keeps its proportions. Use `placement` for a smaller box.
@@ -7040,13 +7040,13 @@ liris sculpt export stripe.json painted.usdz --if-revision 3
 liris sculpt export stripe.json painted.usd --if-revision 3
 ```
 
-A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file, unless you add `--overwrite true`.
+A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. An export does not write the skeleton, the clips or the other objects of the project. The answer of the command names what is missing in `left_out`. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file, unless you add `--overwrite true`.
 
 For editable USD text choose **Download standalone USD** in Studio. Extract the ZIP and keep `model.usd` alongside its texture folder. In the CLI, use a new `.usd` or `.usda` path. Both select USDA text with Y-up geometry in metres. Companion textures go into a separate folder named for the destination. Move the scene and folder together. A standalone scene can include tangent-space normal and ambient occlusion maps. Streaming to `-` requires a scene with no texture files.
 
-These formats pack the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. A material with a cutout keeps its holes. A material with a repeated texture keeps its texture coordinates. Viewers can blend adjacent tile edges during filtering. The output includes base color, any saved roughness and metallic maps, positions, normals, triangle indices and texture coordinates. Keep the original project for editable strokes, assigned normal and occlusion maps, and history.
+If a material has one color texture without transparent pixels, or with a cutout, the export contains the original picture. Materials with the same picture share one copy. In all other cases, these formats pack the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. A material with a cutout keeps its holes. A material with a repeated texture keeps its texture coordinates. Viewers can blend adjacent tile edges during filtering. The output includes base color, any saved roughness and metallic maps, positions, normals, triangle indices and texture coordinates. Keep the original project for editable strokes, assigned normal and occlusion maps, and history.
 
-Each atlas is limited to 8,192 pixels per side, with 33,554,432 pixels total across atlases and 32 MiB for each exported file. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
+Each atlas is limited to 8,192 pixels per side, with 33,554,432 pixels total across atlases and 32 MiB for each exported file. Original pictures and shared copies do not count. If an export needs too many pixels, the error names the material and its size. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
 
 ### Open a binary glTF model
 
