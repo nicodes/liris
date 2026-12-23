@@ -8,7 +8,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::{
     ProjectError, ProjectFile, Snapshot,
     episode::{EpisodeEdit, EpisodePictureHold, EpisodeProposal},
-    recordings::RecordingRoot,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -152,14 +151,14 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "blend":["encoded","linear_light"],
             "default":"Encoded for new dissolves. Omit to retain the current blend when editing the same pair.",
             "timing":"Both modes retain the half-open centered interval, scene timing and audio. Encoded reaches full incoming on the last included frame. Linear light reaches it at the end boundary.",
-            "media":"Linear light needs verified matching tagged SDR with BT.709 primaries, square pixels, and sRGB or BT.709 transfer. Picture is opaque. Existing graphics are composited afterward.",
+            "media":"Two different recordings, and linear light, need square pixels, BT.709 primaries and the same sRGB or BT.709 transfer. A recording without a color tag counts as BT.709. Picture is opaque. Existing graphics are composited afterward.",
         });
     }
     if matches!(verb, "edit-episode-choice" | "apply-episode") {
         description["replacement"] = json!({
             "action":"replace_source",
             "source":{"recording":"linked-recording-id","start_us":"integer microseconds","end_us":"exclusive integer microseconds"},
-            "media_root":"Use --media-root DIR or LIRIS_MEDIA_ROOT. The replacement must be an available unchanged linked recording. Apply verifies changed sources again.",
+            "media_root":"--media-root DIR names the folder of the recordings. Without it, Liris looks in the folder that the project keeps, LIRIS_MEDIA_ROOT and the project folder. The replacement must be an available unchanged linked recording. Apply verifies changed sources again.",
             "approval":"The shot keeps its ID, output duration and speed. Replacing the source resets its decision to Pending. Review and explicitly accept the replacement before applying.",
             "discard":{"action":"discard_replacement","id":"arrival"},
             "discard_all":{"action":"discard_all_replacements"},
@@ -325,11 +324,9 @@ pub(crate) fn execute(
     }
     if let Request::PreviewPictureHold { id, hold } = request {
         let revision = require_revision()?;
-        let root = match media_root {
-            Some(path) => RecordingRoot::new(path),
-            None => RecordingRoot::from_env(),
-        }
-        .map_err(invalid)?;
+        let root = project
+            .recording_root(&snapshot.document, media_root)
+            .map_err(invalid)?;
         let preview = snapshot
             .document
             .preview_episode_picture_hold(&root, revision, &id, hold, &mut || false)

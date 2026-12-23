@@ -129,6 +129,13 @@ impl SceneLibrary {
     /// Embeds a project without its history, sound and episode. Returns its digest.
     pub(super) fn embed(&mut self, bytes: &[u8]) -> Result<String, String> {
         let mut document = project::read_embedded_scene(bytes)?;
+        // The copy keeps no links to recordings, so such a layer would make the
+        // project of the episode unreadable.
+        if let Some((layer, recording)) = document.first_footage() {
+            return Err(format!(
+                "The scene shows the recording {recording:?} in the layer {layer:?}. An episode cannot show a recording inside a scene. Put its pictures into the scene with place-sequence"
+            ));
+        }
         document.episode = None;
         document.audio = None;
         document.recordings = Default::default();

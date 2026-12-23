@@ -76,11 +76,7 @@ fn jobs_option() -> Value {
 }
 
 fn root_option() -> Value {
-    option(
-        "media-root",
-        "local-directory (defaults to LIRIS_MEDIA_ROOT)",
-        false,
-    )
+    option("media-root", crate::video::MEDIA_ROOT, false)
 }
 
 const RENDER_SYNTAX: &str = " [--draft true] [--from SECONDS] [--to SECONDS] [--burn-captions true|false] [--mastering true [--max-makeup-db N] [--aac-headroom-db N] [--recover-limiter-loss true]]";
@@ -260,11 +256,8 @@ impl<'a> Flags<'a> {
         Ok(jobs)
     }
 
-    fn root(&mut self) -> Result<RecordingRoot> {
-        match self.values.remove("--media-root") {
-            Some(path) => RecordingRoot::new(path),
-            None => RecordingRoot::from_env(),
-        }
+    fn root(&mut self) -> Option<&'a Path> {
+        self.values.remove("--media-root").map(Path::new)
     }
 
     fn end(&self) -> Result<()> {
@@ -302,10 +295,11 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         ("run-episode-render", [id, flags @ ..]) => {
             let mut flags = Flags::new(verb, flags)?;
             let jobs = flags.jobs()?;
-            let root = flags.root()?;
+            let given = flags.root();
             flags.end()?;
+            let (_, root) = open(path, given)?;
             let job = EpisodeRenderQueue::new(path)?.run(id, &root, jobs)?;
-            return Ok(Some(finished(path, &job)));
+            return Ok(Some(finished(path, &job, given)));
         }
         ("list-episode-renders", []) => Request::List,
         ("cancel-episode-render", [id]) => Request::Cancel { id: id.clone() },
@@ -316,22 +310,23 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     execute(path, request).map(Some)
 }
 
+/// The revision of a project, and the folder with its recordings.
+fn open(project: &Path, given: Option<&Path>) -> Result<(u64, RecordingRoot)> {
+    let file = ProjectFile::new(project);
+    let snapshot = file.read().map_err(|error| error.to_string())?;
+    let root = file.recording_root(&snapshot.document, given)?;
+    Ok((snapshot.revision, root))
+}
+
 /// Queues and renders a film. Only a finished film leaves a job behind.
 fn render_film(path: &Path, film: &str, mut flags: Flags<'_>) -> Result<Value> {
     let options = flags.render_options()?;
     let jobs = flags.jobs()?;
-    let root = flags.root()?;
+    let given = flags.root();
     let revision: Option<u64> = flags.take("--if-revision")?;
     flags.end()?;
-    let revision = match revision {
-        Some(revision) => revision,
-        None => {
-            ProjectFile::new(path)
-                .read()
-                .map_err(|error| error.to_string())?
-                .revision
-        }
-    };
+    let (current, root) = open(path, given)?;
+    let revision = revision.unwrap_or(current);
     let queue = EpisodeRenderQueue::new(path)?;
     let look = options.draft || options.from.is_some() || options.to.is_some();
     let job = match queue.unfinished(film)? {
@@ -376,14 +371,21 @@ fn render_film(path: &Path, film: &str, mut flags: Flags<'_>) -> Result<Value> {
     Ok(result)
 }
 
-fn finished(path: &Path, job: &EpisodeRenderJob) -> Value {
+fn finished(path: &Path, job: &EpisodeRenderJob, given: Option<&Path>) -> Value {
     let mut result = json!({"job":job});
     if matches!(job.status, JobState::Failed | JobState::Cancelled) {
-        result["next"] = json!(format!(
-            "Remove the cause, then run liris video run-episode-render {} {}. It continues after the last finished part.",
-            path.display(),
+        let mut next = format!(
+            "liris video run-episode-render {} {}",
+            super::shell_word(&path.to_string_lossy()),
             job.id
-        ));
+        );
+        if let Some(folder) = given {
+            next.push_str(" --media-root ");
+            next.push_str(&super::shell_word(&folder.to_string_lossy()));
+        }
+        result["next"] = json!(next);
+        result["note"] =
+            json!("Remove the cause first. The render continues after the last finished part.");
     }
     result
 }
@@ -412,8 +414,9 @@ pub(crate) fn execute(path: &Path, request: Request) -> Result<Value> {
         }
         Request::List => json!({"jobs":queue.list()?}),
         Request::Run { id } => {
-            let root = RecordingRoot::from_env()?;
-            finished(path, &queue.start(id, root, liris::default_render_jobs())?)
+            let (_, root) = open(path, None)?;
+            let job = queue.start(id, root, liris::default_render_jobs())?;
+            finished(path, &job, None)
         }
         Request::Cancel { id } => json!({"job":queue.cancel(&id)?}),
         Request::Inspect { id } => json!({"job":queue.inspect(&id)?}),

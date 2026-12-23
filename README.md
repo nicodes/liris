@@ -763,7 +763,7 @@ liris video apply-episode edit.json --if-revision 8
 liris video preview-episode-caption edit.json --if-revision 9 --frame 24 --burn false
 ```
 
-Encoded keeps the existing gradual mix of encoded picture values and reaches full incoming on the final included frame. Linear light uses the verified sRGB or BT.709 transfer and reaches full incoming at the exclusive end. Both use the same centered edit, timing and sound. Linear light requires matching tagged square-pixel SDR recordings with BT.709 primaries. For compatible untagged material from one recording, choose Encoded. You can also normalize and verify the source color tags before attaching new copies. Episode graphics keep their existing alpha compositing after the picture blend.
+Encoded keeps the existing gradual mix of encoded picture values and reaches full incoming on the final included frame. Linear light uses the verified sRGB or BT.709 transfer and reaches full incoming at the exclusive end. Both use the same centered edit, timing and sound. Linear light needs square pixels, BT.709 primaries and the same sRGB or BT.709 transfer in both recordings. A recording without a color tag counts as BT.709. For other material from one recording, choose Encoded, or convert the recording first. Episode graphics keep their existing alpha compositing after the picture blend.
 
 ### Open editable object motion from GLB
 
@@ -5264,6 +5264,8 @@ Choose `proxy`, `lt`, `standard`, `hq`, `4444` or `4444xq`. The renderer supplie
 
 Keep long takes in a media folder. Choose a folder containing only footage you intend to make available. Set `LIRIS_MEDIA_ROOT` before starting Studio or pass `--media-root DIR` to individual CLI commands. A project stores a relative path, a stable recording ID, a SHA-256 digest and stream metadata. Moving the whole folder only requires updating the root on the machine.
 
+A project can keep its media folder, relative to the project file. `build-episode` saves it. Without `--media-root`, a command looks in the folder that the project keeps, in `LIRIS_MEDIA_ROOT` and in the folder of the project, and takes the one with the most recordings of the project. A media folder can contain `..`, but no symbolic link.
+
 In Video, open **Recordings**. Choose **Browse folder**, pick a movie and select **Probe file** to review it. **Source ID** lets you provide a name that another tool can reuse. Choose **Attach** to save the link. Use **Check file** to distinguish a missing file from changed content.
 
 With a self-contained `intro.mp4` in a dedicated media folder, use a shell like Bash to link it to a new project.
@@ -5305,7 +5307,7 @@ liris video render interview.json film.mp4
 
 Draw above the layer, move and scale it with keys, and use blend modes, opacity and clip grades. To mask it, put it in a group with a shape and use `clip`. It also works inside a composition. `set-span`, `move-span`, `split-layer`, `slip`, `roll`, `slide` and `ripple` keep the unused parts of the recording. A batch can add many shots at once with the operation `place_recording`, which takes the ID of a linked recording. The sound of the recording is not placed.
 
-Every render command looks for the recording in `LIRIS_MEDIA_ROOT` and then in the folder of the project. Use `render --media-root DIR` for another folder. Liris compares the file with the saved digest, then reads it as a stream through FFmpeg. Rec. 709 SDR sources of up to 9 million pixels in one picture are supported. Transparent parts of a source with alpha, such as ProRes 4444, show the layers below. HDR sources are refused. In an SVG export or in Studio, a footage layer whose recording is absent shows a grey rectangle.
+Every render command looks for the recording in the media folder that the project keeps, in `LIRIS_MEDIA_ROOT` and then in the folder of the project. Use `render --media-root DIR` for another folder. Liris compares the file with the saved digest, then reads it as a stream through FFmpeg. Rec. 709 SDR sources of up to 9 million pixels in one picture are supported. Transparent parts of a source with alpha, such as ProRes 4444, show the layers below. HDR sources are refused. In an SVG export or in Studio, a footage layer whose recording is absent shows a grey rectangle.
 
 ### Check a picture and its sound at the same source time
 
@@ -5511,9 +5513,11 @@ Open **Render episode** in Video. Choose a new MP4 filename beside the project. 
 One command renders the film:
 
 ```text
-liris video render-episode episode.json look.mp4 --draft true --from 12 --to 20 --media-root ./recordings
-liris video render-episode episode.json crossing.mp4 --media-root ./recordings
+liris video render-episode episode.json look.mp4 --draft true --from 12 --to 20
+liris video render-episode episode.json crossing.mp4
 ```
+
+If the project does not find its recordings, add `--media-root DIR` with their folder.
 
 - `--draft true` gives half the width and height with fast compression. `--from` and `--to` are seconds of the film. Use them to look at your cut before you render all of it.
 - Liris makes several parts of the film at one time. `--jobs N` sets how many. The default is half of the processor cores, and the film does not depend on the number.
@@ -5576,6 +5580,10 @@ Write the full episode in one JSON file and run one command. Liris makes the pro
 liris video build-episode harbor.json harbor-plan.json
 ```
 
+`media_root` is the folder of the recordings, relative to the plan. It can go up, as in `../footage`. Without it, recordings are relative to the plan, or to `LIRIS_MEDIA_ROOT` if you set it. The project keeps this folder, so the next commands find the recordings without an option.
+
+A dissolve takes pictures of both recordings: half of its frames after the first shot and half before the second one. If a recording does not have them, nothing is saved. The error names the shot, the recording, the missing frames and the times that work. A recording without a color tag, for example from a browser, counts as BT.709, and the answer says so under `warnings`.
+
 A graphic with `clip` shows from second `from` to second `to` of that clip and follows it. Without `clip`, the seconds count from the start of the film.
 
 Then look at the film with `liris video render-episode harbor.json look.mp4 --draft true`.
@@ -5592,6 +5600,7 @@ A graphic can be a Liris project. Draw a name tag, an arrow or a full title in C
 ```
 
 - Transparent parts of the drawing show the film.
+- The drawing cannot have a layer from `place-recording`. Use `place-sequence` for moving pictures in it.
 - `text` gives new words to editable text layers, by layer ID. One name tag serves each name.
 - With `hold_at` the drawing waits on this frame. The frames after it play at the end of the graphic, so one animation fits each length. Without it the drawing stays on its last frame. `"playback": "loop"` repeats it.
 - The drawing fills the picture by default and keeps its proportions. Use `placement` for a smaller box.
@@ -5790,7 +5799,7 @@ Existing projects with embedded assets reopen as before. The newer pooled projec
 
 ### Center a dissolve on an episode cut
 
-In Video, open **Episode cut → Review**. On an outgoing included shot, choose an even duration from 2 to 60 frames and save the dissolve to the next included shot. Both recordings need enough picture before and after the cut. Distinct recordings need matching tagged SDR color and square pixels.
+In Video, open **Episode cut → Review**. On an outgoing included shot, choose an even duration from 2 to 60 frames and save the dissolve to the next included shot. Both recordings need enough picture before and after the cut. Two different recordings need the same size, square pixels, BT.709 color primaries, and the same transfer: BT.709 or sRGB. A recording without a color tag counts as BT.709. For other recordings, the error names the value that must change: convert the recording first.
 
 ```text
 liris video edit-episode-choice episode.json --if-revision 7 --spec '{"action":"dissolve","id":"arrival","to":"room","frames":12}'

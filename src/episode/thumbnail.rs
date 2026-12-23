@@ -38,14 +38,16 @@ impl Default for ThumbnailCrop {
 
 impl ThumbnailCrop {
     fn validate(self) -> Result<(), String> {
-        if self.focus_x_bp > BASIS
-            || self.focus_y_bp > BASIS
-            || !(BASIS..=4 * BASIS).contains(&self.zoom_bp)
-        {
-            return Err(
-                "Focal point must be within 0–10,000 and zoom within 10,000–40,000 basis points"
-                    .into(),
-            );
+        for (field, value, least, most) in [
+            ("focus_x_bp", self.focus_x_bp, 0, BASIS),
+            ("focus_y_bp", self.focus_y_bp, 0, BASIS),
+            ("zoom_bp", self.zoom_bp, BASIS, 4 * BASIS),
+        ] {
+            if !(least..=most).contains(&value) {
+                return Err(format!(
+                    "{field} is {value}, the limits are {least} to {most} (hundredths of a percent)"
+                ));
+            }
         }
         Ok(())
     }

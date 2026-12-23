@@ -2745,7 +2745,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             }
             if workspace == Workspace::Video {
                 options.push(option("burn-captions", "enabled-caption-track-id", false));
-                options.push(option("media-root", "local-directory (defaults to LIRIS_MEDIA_ROOT, then the project folder)", false));
+                options.push(option("media-root", crate::video::MEDIA_ROOT, false));
             }
             (
                 vec![argument(
@@ -6422,7 +6422,7 @@ fn run() -> Result<Option<Value>> {
         }
         _ => {}
     }
-    revision_guard::complete(workspace, &mut input);
+    revision_guard::complete(workspace, &mut input)?;
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
         && artwork_views_cli::VERBS.contains(&input[0].as_str())
     {

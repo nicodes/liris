@@ -512,9 +512,9 @@ const EpisodeStudio = (() => {
         request({action:'edit',edit:{action:'dissolve',id,to:next.clip.id,frames:Number(frames.value),blend:blend.value}})
       })
       if (next && next.clip.source.recording !== source.recording) {
-        editor.append(node('span','Preview and render verify matching tagged SDR color for these recordings.'))
+        editor.append(node('span','Preview and render check that both recordings have the same color transfer. A recording without a color tag counts as BT.709.'))
       }
-      const hint = node('small','Linear light blends matched, tagged SDR footage and reaches full incoming picture at the end boundary.')
+      const hint = node('small','Linear light blends BT.709 or sRGB footage and reaches full incoming picture at the end boundary.')
       hint.id = `episode-dissolve-blend-${id}`
       blend.setAttribute('aria-describedby',hint.id)
       editor.append(hint)

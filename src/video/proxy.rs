@@ -5,10 +5,7 @@ use std::{
 
 use liris::{
     ProjectError, ProjectFile,
-    recordings::{
-        RecordingRoot,
-        proxy::{OriginalPresence, ProxyCache, ProxyProgress, ProxyResolution},
-    },
+    recordings::proxy::{OriginalPresence, ProxyCache, ProxyProgress, ProxyResolution},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -77,11 +74,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     ];
     if action.reads_root() {
         syntax.push_str(" [--media-root DIR]");
-        options.push(option(
-            "media-root",
-            "local-directory (defaults to LIRIS_MEDIA_ROOT)",
-            false,
-        ));
+        options.push(option("media-root", crate::video::MEDIA_ROOT, false));
     }
     if action.builds() {
         syntax.push_str(" [--progress]");
@@ -186,13 +179,11 @@ pub(crate) fn execute(
         None => ProxyCache::from_env(),
     }
     .map_err(invalid)?;
-    let root = || match location.root {
-        Some(path) => RecordingRoot::new(path),
-        None => RecordingRoot::from_env(),
-    };
     let data = match request.action {
         Action::Create | Action::Rebuild => {
-            let root = root().map_err(invalid)?;
+            let root = project
+                .recording_root(&snapshot.document, location.root)
+                .map_err(invalid)?;
             let metadata = cache
                 .build(
                     &root,
@@ -205,15 +196,10 @@ pub(crate) fn execute(
             json!({"status":"available","proxy":metadata})
         }
         Action::Inspect => {
-            let original =
-                if location.root.is_some() || std::env::var_os("LIRIS_MEDIA_ROOT").is_some() {
-                    match root() {
-                        Ok(root) => ProxyCache::original_presence(Some(&root), source),
-                        Err(_) => OriginalPresence::Unsafe,
-                    }
-                } else {
-                    OriginalPresence::RootNotConfigured
-                };
+            let original = match project.known_recording_root(&snapshot.document, location.root) {
+                Ok(root) => ProxyCache::original_presence(root.as_ref(), source),
+                Err(_) => OriginalPresence::Unsafe,
+            };
             let status = match cache.open(source) {
                 ProxyResolution::Ready(proxy) => {
                     json!({"status":"available","proxy":proxy.metadata()})

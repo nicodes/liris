@@ -51,7 +51,7 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
             [name, value] if name == "--alpha" && coverage.is_none() => {
                 coverage = Some(alpha(value)?)
             }
-            _ => return Err("Invalid or repeated video scopes option".into()),
+            _ => return Err(super::refused_option("read-scopes", flags, &pair[0])),
         }
     }
     let revision = revision.ok_or("Supply --if-revision")?;

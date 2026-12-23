@@ -8,7 +8,7 @@ use std::{
 use liris::{
     ProjectEdit, ProjectError, ProjectFile, Snapshot,
     recordings::{
-        RecordingEdit, RecordingRoot,
+        RecordingEdit,
         transcript::{
             ALIGNMENT_MAX_WINDOW_US, ALIGNMENT_PRESETS, LocalAlignmentPreview, LocalTranscription,
             MAX_TRANSCRIPT_INPUT, RETRY_EXTRA_SECONDS, RETRY_MAX_DEPTH, RETRY_MAX_SPLITS,
@@ -462,10 +462,8 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             let expected =
                 revision.ok_or_else(|| "Alignment preview requires --if-revision".to_owned())?;
             let required = |key| flags.get(key).copied().ok_or_else(invalid);
-            let root = match flags.get("--media-root") {
-                Some(path) => RecordingRoot::new(Path::new(path)),
-                None => RecordingRoot::from_env(),
-            }?;
+            let root = project
+                .recording_root(&snapshot.document, flags.get("--media-root").map(Path::new))?;
             let mut report = preview_alignment(
                 &root,
                 source,
@@ -489,10 +487,8 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 );
             }
             let path = |key| flags.get(key).map(PathBuf::from).ok_or_else(invalid);
-            let root = match flags.get("--media-root") {
-                Some(path) => RecordingRoot::new(Path::new(path)),
-                None => RecordingRoot::from_env(),
-            }?;
+            let root = project
+                .recording_root(&snapshot.document, flags.get("--media-root").map(Path::new))?;
             let options = LocalTranscription {
                 executable: path("--whisper")?,
                 model: path("--model")?,

@@ -223,8 +223,17 @@ impl BrandKit {
 
 impl<A> Kit<A> {
     fn validate_style(&self) -> Result<(), String> {
-        if self.format != FORMAT || self.style.version == 0 || !valid_id(&self.style.id) {
-            return Err("A brand kit needs format 1, an ID and a positive version".into());
+        if self.format != FORMAT {
+            return Err(format!(
+                "format is {}, this Liris reads {FORMAT}",
+                self.format
+            ));
+        }
+        if self.style.version == 0 {
+            return Err("style.version is 0, the least is 1".into());
+        }
+        if !valid_id(&self.style.id) {
+            return Err(format!("style.id {:?} is not a valid ID", self.style.id));
         }
         validate_colors(&self.style.palette.colors)?;
         for color in [

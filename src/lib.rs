@@ -514,6 +514,8 @@ pub struct Document {
     tracks: Option<Arc<SavedTracks>>,
     captions: Option<Arc<CaptionTracks>>,
     recordings: Arc<[recordings::RecordingSource]>,
+    /// The folder of the recordings, relative to the project file.
+    media_root: Option<String>,
     episode: Option<Arc<episode::Episode>>,
     multicam: Option<Arc<timeline::multicam::Multicam>>,
     multicam_frame: Option<timeline::multicam::RenderedFrame>,
@@ -614,6 +616,8 @@ struct DocumentData {
     captions: Option<CaptionTracks>,
     #[serde(default)]
     recordings: Vec<recordings::RecordingSource>,
+    #[serde(default, deserialize_with = "present")]
+    media_root: Option<String>,
     #[serde(default)]
     recording_transcripts: std::collections::BTreeMap<String, String>,
     #[serde(default, deserialize_with = "present")]
@@ -893,6 +897,7 @@ impl DocumentData {
             tracks: data.tracks.map(Arc::new),
             captions: data.captions.map(Arc::new),
             recordings: data.recordings.into(),
+            media_root: data.media_root,
             episode: data.episode.map(Arc::new),
             multicam: data.multicam.map(Arc::new),
             multicam_frame: None,
@@ -1006,6 +1011,8 @@ struct DocumentView<'a> {
     captions: Option<&'a CaptionTracks>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     recordings: Vec<recordings::RecordingSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media_root: Option<&'a str>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     recording_transcripts: std::collections::BTreeMap<&'a str, &'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2804,6 +2811,7 @@ impl Document {
             tracks: None,
             captions: None,
             recordings: Vec::new(),
+            media_root: None,
             recording_transcripts: Default::default(),
             episode: None,
             multicam: None,
@@ -3312,6 +3320,7 @@ impl Document {
             tracks: self.tracks.as_deref(),
             captions: self.captions.as_deref(),
             recordings: self.recordings.to_vec(),
+            media_root: self.media_root.as_deref(),
             recording_transcripts: Default::default(),
             episode: self.episode.as_deref().map(|episode| episode.view(false)),
             multicam: self.multicam.as_deref(),
@@ -4659,6 +4668,9 @@ impl Document {
     fn validate_document(&self, check_tracks: bool) -> Result<(), String> {
         self.validate_arrangement_workspace()?;
         recordings::validate(&self.recordings)?;
+        if let Some(folder) = &self.media_root {
+            recordings::validate_media_root(folder)?;
+        }
         self.validate_episode()?;
         if !valid_dimension(self.width) || !valid_dimension(self.height) {
             return Err(format!(

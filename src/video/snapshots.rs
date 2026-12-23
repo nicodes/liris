@@ -129,7 +129,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             [flag, value] if !take && flag == "--wipe" && wipe.is_none() => {
                 wipe = Some(value.as_str())
             }
-            _ => return Err("Unexpected, invalid or repeated Video snapshot option".into()),
+            _ => return Err(super::refused_option(verb, flags, &args[0])),
         }
     }
     let frame = frame.ok_or("Supply --frame")?;

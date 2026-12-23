@@ -127,7 +127,15 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         syntax.push_str(" [--media-root DIR]");
         options.push(option(
             "media-root",
-            "local-directory (defaults to LIRIS_MEDIA_ROOT)",
+            match verb {
+                "browse-recordings" | "probe-recording" => {
+                    "local-directory (defaults to LIRIS_MEDIA_ROOT)"
+                }
+                "recording-status" => super::MEDIA_ROOT,
+                _ => {
+                    "local-directory (defaults to LIRIS_MEDIA_ROOT, then the folder that the project keeps, then the project folder)"
+                }
+            },
             false,
         ));
     }
@@ -236,12 +244,15 @@ pub(crate) fn execute(
 ) -> std::result::Result<Value, ProjectError> {
     let project_required = || ProjectError::InvalidEdit("Choose a project".into());
     let invalid = ProjectError::InvalidEdit;
+    // A path that is not in the project yet starts at the folder that the command got.
+    let given = || match explicit_root {
+        Some(path) => Some(RecordingRoot::new(path)),
+        None => RecordingRoot::given_by_env(),
+    };
     let root = || {
-        match explicit_root {
-            Some(path) => RecordingRoot::new(path),
-            None => RecordingRoot::from_env(),
-        }
-        .map_err(invalid)
+        given()
+            .unwrap_or_else(RecordingRoot::from_env)
+            .map_err(invalid)
     };
     let snapshot = project.map(ProjectFile::read).transpose()?;
     if let (Some(snapshot), Some(expected)) = (&snapshot, expected_revision)
@@ -265,6 +276,12 @@ pub(crate) fn execute(
     let project = project.ok_or_else(project_required)?;
     let snapshot = snapshot.ok_or_else(project_required)?;
     let source = |id: &str| snapshot.document.recording(id).map_err(invalid);
+    let kept = |given: Option<&Path>| {
+        project
+            .recording_root(&snapshot.document, given)
+            .map_err(invalid)
+    };
+    let new_path = || given().map_or_else(|| kept(None), |root| root.map_err(invalid));
     let summaries = |document: &liris::Document| {
         document
             .recordings()
@@ -280,17 +297,17 @@ pub(crate) fn execute(
         }
         Operation::Status { id } => {
             let source = source(&id)?;
-            let status = root()?.status(source);
+            let status = kept(explicit_root)?.status(source);
             return Ok(
                 json!({"revision":snapshot.revision,"source":source.summary(),"status":status}),
             );
         }
         Operation::PreviewRelink { id, path } => {
-            let preview = root()?.preview_relink(source(&id)?, &path);
+            let preview = new_path()?.preview_relink(source(&id)?, &path);
             return Ok(json!({"revision":snapshot.revision,"preview":preview}));
         }
         Operation::Attach { path, id } => {
-            let root = root()?;
+            let root = new_path()?;
             let prepared = match id {
                 Some(id) => {
                     if source(&id).is_ok() {
@@ -303,7 +320,7 @@ pub(crate) fn execute(
             RecordingEdit::Attach(prepared.map_err(invalid)?)
         }
         Operation::Relink { id, path } => RecordingEdit::Relink(
-            root()?
+            new_path()?
                 .prepare_relink(source(&id)?, &path)
                 .map_err(invalid)?,
         ),
