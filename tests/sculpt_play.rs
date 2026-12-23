@@ -35,7 +35,9 @@ fn character() -> Vec<u8> {
     let joints = add("VEC4", 5121, 3, vec![0; 12]);
     let weights = add("VEC4", 5126, 3, floats(&[1., 0., 0., 0.].repeat(3)));
     let mut unit = [0.; 16];
-    [0, 5, 10, 15].map(|index| unit[index] = 1.);
+    for index in [0, 5, 10, 15] {
+        unit[index] = 1.;
+    }
     let bind = add("MAT4", 5126, 1, floats(&unit));
     let mut clip = |name: &str, seconds: f32| {
         let times = add("SCALAR", 5126, 2, floats(&[0., seconds]));
