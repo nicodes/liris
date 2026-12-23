@@ -163,14 +163,7 @@ impl Widths {
 /// of the width at each anchor of the path, contour by contour, or is empty.
 pub(crate) fn outline(path: &BezPath, anchors: &[Vec<Option<f64>>], nib: &Nib<'_>) -> BezPath {
     let contours = contours(path);
-    // Light needs to know which side is outside. The largest contour decides,
-    // so that a hole with the opposite direction faces its own inside.
-    let area = contours
-        .iter()
-        .map(|(segments, _)| chord_area(segments))
-        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
-        .unwrap_or(0.0);
-    let outward = if area < 0.0 { -1.0 } else { 1.0 };
+    let outward = outward(&contours);
     let mut output = BezPath::new();
     for (index, (segments, closed)) in contours.iter().enumerate() {
         let anchors = if anchors.len() == contours.len() {
@@ -181,6 +174,17 @@ pub(crate) fn outline(path: &BezPath, anchors: &[Vec<Option<f64>>], nib: &Nib<'_
         contour_outline(&mut output, segments, *closed, anchors, outward, nib);
     }
     output
+}
+
+/// Light needs to know which side is outside. The largest contour decides, so that a hole with the
+/// opposite direction faces its own inside.
+fn outward(contours: &[(Vec<PathSeg>, bool)]) -> f64 {
+    let area = contours
+        .iter()
+        .map(|(segments, _)| chord_area(segments))
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .unwrap_or(0.0);
+    if area < 0.0 { -1.0 } else { 1.0 }
 }
 
 fn contours(path: &BezPath) -> Vec<(Vec<PathSeg>, bool)> {
@@ -515,24 +519,7 @@ fn widths(
         }
         // A corner turns at once. The line around it must not jump in width.
         let reach = ((widest * 4.0 / length * steps as f64) as usize).clamp(1, steps / 6);
-        let count = steps as isize;
-        for pass in 0..2 {
-            let source = lit.clone();
-            for (step, value) in lit.iter_mut().enumerate() {
-                let mut sum = 0.0;
-                let span = (reach >> pass).max(1) as isize;
-                for offset in -span..=span {
-                    let near = step as isize + offset;
-                    let near = if closed {
-                        near.rem_euclid(count)
-                    } else {
-                        near.clamp(0, count)
-                    };
-                    sum += source[near as usize];
-                }
-                *value = sum / (2 * span + 1) as f64;
-            }
-        }
+        smooth(&mut lit, reach, closed);
         for (value, lit) in values.iter_mut().zip(lit) {
             *value *= (1.0 - amount * lit).max(0.0);
         }
@@ -556,6 +543,165 @@ impl Piece {
         let (a, b) = (self.lengths[index - 1], self.lengths[index]);
         ((index - 1) as f64 + if b > a { (local - a) / (b - a) } else { 0.0 }) / LENGTH_STEPS as f64
     }
+}
+
+/// Mixes each value with its neighbors along the line, two times.
+fn smooth<T>(values: &mut [T], reach: usize, closed: bool)
+where
+    T: Copy + std::iter::Sum + std::ops::Div<f64, Output = T>,
+{
+    let count = values.len() as isize - 1;
+    for pass in 0..2 {
+        let source = values.to_vec();
+        let span = (reach >> pass).max(1) as isize;
+        for (step, value) in values.iter_mut().enumerate() {
+            let sum: T = (-span..=span)
+                .map(|offset| {
+                    let near = step as isize + offset;
+                    source[if closed {
+                        near.rem_euclid(count)
+                    } else {
+                        near.clamp(0, count)
+                    } as usize]
+                })
+                .sum();
+            *value = sum / (2 * span + 1) as f64;
+        }
+    }
+}
+
+/// How much of the edge a place shows. It starts where the outline turns away from the light by
+/// 75 degrees, and is complete at 50 degrees.
+fn shown(lit: f64) -> f64 {
+    let part = ((lit - 0.26) / 0.38).clamp(0.0, 1.0);
+    part * part * (3.0 - 2.0 * part)
+}
+
+/// A second line on the parts of an outline that face the light. Each part ends in points.
+/// `offset` moves it to the outside.
+pub(crate) fn edge(path: &BezPath, towards: Vec2, width: f64, offset: f64) -> BezPath {
+    let contours = contours(path);
+    let outward = outward(&contours);
+    let mut output = BezPath::new();
+    for (segments, closed) in &contours {
+        let mut pieces: Vec<Piece> = Vec::with_capacity(segments.len());
+        let mut length = 0.0;
+        for &segment in segments {
+            let piece = Piece::new(segment, length);
+            if piece.length() > 1e-9 {
+                length += piece.length();
+                pieces.push(piece);
+            }
+        }
+        if pieces.is_empty() || !(length.is_finite() && length > width) {
+            continue;
+        }
+        let steps = ((length / width) as usize).clamp(32, 1_024);
+        let step = length / steps as f64;
+        let mut index = 0;
+        let mut places = Vec::with_capacity(steps + 1);
+        let mut normals = Vec::with_capacity(steps + 1);
+        for number in 0..=steps {
+            let position = step * number as f64;
+            while index + 1 < pieces.len() && pieces[index + 1].start <= position {
+                index += 1;
+            }
+            let frame = pieces[index].frame(pieces[index].parameter(position));
+            places.push(frame.at);
+            normals.push(left(frame.along) * outward);
+        }
+        // A corner turns at once, so the line around it takes a mean direction.
+        let mut lit: Vec<f64> = normals.iter().map(|normal| normal.dot(towards)).collect();
+        let reach = ((width * 3.0 / step) as usize).clamp(1, steps / 6);
+        smooth(&mut lit, reach, *closed);
+        smooth(
+            &mut normals,
+            ((offset.abs() / step) as usize).max(1),
+            *closed,
+        );
+        let parts: Vec<f64> = lit
+            .iter()
+            .enumerate()
+            .map(|(number, &lit)| {
+                // An open line ends in a point too.
+                let end = if *closed {
+                    1.0
+                } else {
+                    (number.min(steps - number) as f64 * step / (4.0 * width)).min(1.0)
+                };
+                shown(lit) * end
+            })
+            .collect();
+        let point = |number: usize| {
+            let normal = normals[number];
+            places[number] + normal / normal.hypot().max(1e-9) * offset
+        };
+        for part in lit_parts(&parts, *closed) {
+            if part.len() < 3 || (part.len() - 1) as f64 * step < 2.0 * width {
+                continue;
+            }
+            let widths: Vec<_> = part.iter().map(|&number| Some(parts[number])).collect();
+            let places: Vec<_> = part.iter().map(|&number| point(number)).collect();
+            let nib = Nib {
+                width,
+                profile: &|_| 1.0,
+                pressure: 0.0,
+                seed: 0,
+                light: None,
+                cap: kurbo::Cap::Round,
+                join: kurbo::Join::Round,
+                miter_limit: 4.0,
+            };
+            output.extend(outline(&curve_through(&places), &[widths], &nib));
+        }
+    }
+    output
+}
+
+/// The runs of places with a width, each with the place before it and the place after it.
+fn lit_parts(parts: &[f64], closed: bool) -> Vec<Vec<usize>> {
+    let count = if closed { parts.len() - 1 } else { parts.len() };
+    // A closed line starts at a dark place, so that no run goes over the seam.
+    let first = if closed {
+        parts[..count].iter().position(|&part| part == 0.0)
+    } else {
+        Some(0)
+    };
+    let Some(first) = first else {
+        return Vec::new();
+    };
+    let mut runs = Vec::new();
+    let mut run: Vec<usize> = Vec::new();
+    let mut previous = None;
+    let order = (0..count).map(|number| (first + number) % count);
+    for number in order.chain(closed.then_some(first)) {
+        if parts[number] > 0.0 {
+            if run.is_empty() {
+                run.extend(previous);
+            }
+            run.push(number);
+        } else if !run.is_empty() {
+            run.push(number);
+            runs.push(std::mem::take(&mut run));
+        }
+        previous = Some(number);
+    }
+    if !run.is_empty() {
+        runs.push(run);
+    }
+    runs
+}
+
+fn curve_through(points: &[Point]) -> BezPath {
+    let mut path = BezPath::new();
+    path.move_to(points[0]);
+    for index in 0..points.len() - 1 {
+        let (from, to) = (points[index], points[index + 1]);
+        let before = points[index.saturating_sub(1)];
+        let after = points[(index + 2).min(points.len() - 1)];
+        path.curve_to(from + (to - before) / 6.0, to - (after - from) / 6.0, to);
+    }
+    path
 }
 
 /// Slow changes like those of a hand. A closed line gets whole waves.

@@ -36498,13 +36498,14 @@ function artwork(layer, attributes = {}, dashBudget) {
   const ink=doc?.ink?.[layer.id]
   if (ink && common.stroke && common.stroke!=='none' && !Object.hasOwn(attributes,'stroke') &&
       envelopeSource!==layer.id && envelopeLayer(layers.get(layer.id) ?? layer).d===layer.d) {
-    const line=svgEl('path',{d:ink,fill:common.stroke,stroke:'none'})
-    if (layer.kind==='path') line.setAttribute('transform',shape.getAttribute('transform'))
+    const lines=[svgEl('path',{d:ink.line ?? ink,fill:common.stroke,stroke:'none'})]
+    if (ink.edge) lines.push(svgEl('path',{d:ink.edge,fill:ink.color,stroke:'none'}))
+    if (layer.kind==='path') for (const line of lines) line.setAttribute('transform',shape.getAttribute('transform'))
     shape.setAttribute('stroke','none')
     shape.removeAttribute('opacity')
     const drawing=svgEl('g',{opacity:common.opacity,'data-layer':layer.id})
     if (itemLocked(layer)) drawing.setAttribute('data-locked','')
-    drawing.append(shape,line)
+    drawing.append(shape,...lines)
     return drawing
   }
   return shape

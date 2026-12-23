@@ -6,7 +6,7 @@ use super::{
     Document, Layer, Shape,
     bounds::parent_transform,
     groups::{Hierarchy, Matrix},
-    ink::{self, Profile, StrokeLight},
+    ink::{self, Profile, StrokeEdge, StrokeLight},
 };
 pub(super) mod fixed;
 
@@ -131,6 +131,9 @@ pub(super) struct StrokeStyle {
     pub(super) seed: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) light: Option<StrokeLight>,
+    /// A second line on the part of the outline that faces the light.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) edge: Option<StrokeEdge>,
 }
 
 impl Default for StrokeStyle {
@@ -146,6 +149,7 @@ impl Default for StrokeStyle {
             pressure: 0.0,
             seed: 0,
             light: None,
+            edge: None,
         }
     }
 }
@@ -224,6 +228,9 @@ impl StrokeStyle {
     }
 
     pub(super) fn scale(&mut self, factor: f64) -> Result<(), String> {
+        if let Some(edge) = &mut self.edge {
+            edge.scale(factor);
+        }
         for dash in &mut self.dashes {
             *dash *= factor;
         }

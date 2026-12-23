@@ -61,6 +61,32 @@ pub(crate) struct StrokeLight {
     amount: f64,
 }
 
+/// A second line on the lit part of an outline. It ends in points.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StrokeEdge {
+    color: String,
+    width: f64,
+    /// Direction towards the light. Without it, the direction of `light`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<[f64; 2]>,
+    /// Distance from the middle of the outline to the outside.
+    #[serde(default, skip_serializing_if = "zero")]
+    offset: f64,
+}
+
+impl StrokeEdge {
+    pub(crate) fn scale(&mut self, factor: f64) {
+        self.width *= factor;
+        self.offset *= factor;
+    }
+}
+
+fn direction([x, y]: [f64; 2]) -> Option<Vec2> {
+    let from = Vec2::new(x, y);
+    (from.is_finite() && from.hypot() >= 1e-9).then(|| from / from.hypot())
+}
+
 impl Profile {
     fn at(&self, part: f64) -> f64 {
         match self {
@@ -83,9 +109,9 @@ impl Profile {
 }
 
 impl StrokeStyle {
-    /// Whether the width changes along the line.
+    /// Whether the width changes along the line, or the line has an edge.
     pub(crate) fn varies(&self) -> bool {
-        self.profile.is_some() || self.pressure > 0.0 || self.light.is_some()
+        self.profile.is_some() || self.pressure > 0.0 || self.light.is_some() || self.edge.is_some()
     }
 
     pub(crate) fn validate_ink(&self) -> Result<(), String> {
@@ -105,19 +131,32 @@ impl StrokeStyle {
             return Err("stroke pressure must be from 0 to 1".into());
         }
         if let Some(light) = &self.light {
-            let [x, y] = light.from;
-            if !(0.0..=1.0).contains(&light.amount)
-                || !x.is_finite()
-                || !y.is_finite()
-                || Vec2::new(x, y).hypot() < 1e-9
-            {
+            if !(0.0..=1.0).contains(&light.amount) || direction(light.from).is_none() {
                 return Err("stroke light needs a direction in from, such as [-1,-1] for the upper left, and an amount from 0 to 1".into());
+            }
+        }
+        if let Some(edge) = &self.edge {
+            if !crate::valid_hex_paint(&edge.color) {
+                return Err("stroke edge needs a color as #RGB or #RRGGBB".into());
+            }
+            if !(edge.width.is_finite() && edge.width > 0.0 && edge.offset.is_finite()) {
+                return Err(
+                    "stroke edge needs a positive width, and its offset must be a number".into(),
+                );
+            }
+            if self.edge_direction().is_none() {
+                return Err("stroke edge needs the direction of the light in from, such as [-1,-1] for the upper left, or a light with it".into());
             }
         }
         if self.varies() {
             self.require_plain_line()?;
         }
         Ok(())
+    }
+
+    fn edge_direction(&self) -> Option<Vec2> {
+        let light = self.light.as_ref().map(|light| light.from);
+        self.edge.as_ref()?.from.or(light).and_then(direction)
     }
 
     fn require_plain_line(&self) -> Result<(), String> {
@@ -167,10 +206,14 @@ impl Layer {
         }
         let style = &self.stroke_style;
         let points = self.points.as_ref().map_or(1.0, PointPath::peak);
-        style.profile.as_ref().map_or(1.0, Profile::peak)
+        let line = style.profile.as_ref().map_or(1.0, Profile::peak)
             * points
             * (1.0 + style.pressure)
-            * (1.0 + style.light.as_ref().map_or(0.0, |light| light.amount))
+            * (1.0 + style.light.as_ref().map_or(0.0, |light| light.amount));
+        let edge = style.edge.as_ref().map_or(0.0, |edge| {
+            (edge.width + 2.0 * edge.offset.abs()) / self.stroke_width
+        });
+        line.max(edge)
     }
 
     /// The line's filled shape in the coordinates of the layer's geometry.
@@ -211,6 +254,23 @@ impl Layer {
         Ok(outline)
     }
 
+    /// The filled shape of the edge, in the same coordinates as `ink_outline`.
+    pub(crate) fn edge_outline(&self) -> Result<Option<(&str, BezPath)>, String> {
+        let (Some(edge), Some(towards)) =
+            (&self.stroke_style.edge, self.stroke_style.edge_direction())
+        else {
+            return Ok(None);
+        };
+        let shape = outline::edge(&self.geometry_path(), towards, edge.width, edge.offset);
+        if !shape.is_finite() {
+            return Err(format!(
+                "the edge of layer {:?} exceeds numeric limits",
+                self.id
+            ));
+        }
+        Ok((!shape.is_empty()).then_some((edge.color.as_str(), shape)))
+    }
+
     /// Path geometry before the layer's own scale and transform.
     fn geometry_path(&self) -> BezPath {
         match self.kind {
@@ -249,7 +309,12 @@ impl Layer {
         let world = parent
             .compose(self.transform.unwrap_or(Matrix::IDENTITY))?
             .compose(self.view_matrix())?;
-        Ok((Affine::new(world.0) * self.ink_outline()?).bounding_box())
+        let world = Affine::new(world.0);
+        let line = (world * self.ink_outline()?).bounding_box();
+        Ok(match self.edge_outline()? {
+            Some((_, edge)) => line.union((world * edge).bounding_box()),
+            None => line,
+        })
     }
 
     /// Writes the layer's paint with its stroke as a filled shape.
@@ -261,7 +326,7 @@ impl Layer {
         parent: Matrix,
     ) -> Result<(), String> {
         let filled = self.fill != "none" || self.pattern.is_some();
-        if paint == SvgGeometryPaint::Stroke || !filled {
+        if paint == SvgGeometryPaint::Stroke || !filled && self.stroke_style.edge.is_none() {
             return self.write_ink_path(output, paint);
         }
         let _ = write!(output, "  <g opacity=\"{}\"", self.opacity);
@@ -269,7 +334,9 @@ impl Layer {
             self.blend.write_layer(output);
         }
         output.push_str(">\n");
-        self.write_svg_geometry(output, paints, SvgGeometryPaint::Fill, parent)?;
+        if filled {
+            self.write_svg_geometry(output, paints, SvgGeometryPaint::Fill, parent)?;
+        }
         self.write_ink_path(output, SvgGeometryPaint::Stroke)?;
         output.push_str("  </g>\n");
         Ok(())
@@ -280,13 +347,7 @@ impl Layer {
         if paint == SvgGeometryPaint::Layer {
             let _ = write!(output, " id=\"{}\"", self.id);
         }
-        let data = points::path_data(&self.ink_outline()?);
-        let _ = write!(output, " d=\"{data}\" transform=\"");
-        self.transform
-            .unwrap_or(Matrix::IDENTITY)
-            .compose(self.view_matrix())?
-            .write_svg(output);
-        output.push('"');
+        self.write_ink_shape(output, &self.ink_outline()?)?;
         if paint == SvgGeometryPaint::Layer {
             crate::presentation::write_name(self.name.as_deref(), output);
             self.blend.write_layer(output);
@@ -296,6 +357,24 @@ impl Layer {
             let _ = write!(output, " opacity=\"{}\"", self.opacity);
         }
         output.push_str("/>\n");
+        if paint == SvgGeometryPaint::Stroke
+            && let Some((color, edge)) = self.edge_outline()?
+        {
+            output.push_str("  <path");
+            self.write_ink_shape(output, &edge)?;
+            let _ = writeln!(output, " fill=\"{color}\"/>");
+        }
+        Ok(())
+    }
+
+    fn write_ink_shape(&self, output: &mut String, shape: &BezPath) -> Result<(), String> {
+        let data = points::path_data(shape);
+        let _ = write!(output, " d=\"{data}\" transform=\"");
+        self.transform
+            .unwrap_or(Matrix::IDENTITY)
+            .compose(self.view_matrix())?
+            .write_svg(output);
+        output.push('"');
         Ok(())
     }
 
@@ -311,7 +390,21 @@ impl Layer {
 
     /// The stroke as an ordinary filled path.
     fn ink_layer(&self) -> Result<Self, String> {
-        let data = points::path_data(&self.ink_outline()?);
+        let mut ink = self.filled_shape(&self.ink_outline()?, &self.stroke)?;
+        ink.fill_token = self.stroke_token.clone();
+        Ok(ink)
+    }
+
+    /// The edge as an ordinary filled path.
+    fn edge_layer(&self) -> Result<Option<Self>, String> {
+        self.edge_outline()?
+            .map(|(color, shape)| self.filled_shape(&shape, color))
+            .transpose()
+    }
+
+    /// A path in the place of this layer, with only a fill.
+    fn filled_shape(&self, shape: &BezPath, color: &str) -> Result<Self, String> {
+        let data = points::path_data(shape);
         let mut ink = self.clone();
         if !matches!(self.kind, Shape::Path) {
             ink.kind = Shape::Path;
@@ -321,8 +414,8 @@ impl Layer {
         ink.d = Some(PathData::try_from(data)?);
         ink.points = None;
         ink.typography = None;
-        ink.fill = self.stroke.clone();
-        ink.fill_token = self.stroke_token.clone();
+        ink.fill = color.to_owned();
+        ink.fill_token = None;
         ink.fill_rule = FillRule::Nonzero;
         ink.gradient = None;
         ink.pattern = None;
@@ -399,17 +492,22 @@ impl Document {
         self.layers.iter().any(Layer::has_ink)
     }
 
-    /// Path data of each changing stroke, for an editor that draws the layers.
+    /// Path data of each changing stroke, for an editor that draws the layers. A stroke with an
+    /// edge gives `line`, `edge` and `color`.
     pub fn ink_outlines(&self) -> Result<Value, String> {
         if self.has_draw_envelopes() {
             return self.project_envelopes()?.ink_outlines();
         }
         let mut outlines = Map::new();
         for layer in self.layers.iter().filter(|layer| layer.has_ink()) {
-            outlines.insert(
-                layer.id.clone(),
-                json!(points::path_data(&layer.ink_outline()?)),
-            );
+            let line = points::path_data(&layer.ink_outline()?);
+            let ink = match layer.edge_outline()? {
+                Some((color, edge)) => {
+                    json!({"line":line,"edge":points::path_data(&edge),"color":color})
+                }
+                None => json!(line),
+            };
+            outlines.insert(layer.id.clone(), ink);
         }
         Ok(Value::Object(outlines))
     }
@@ -426,19 +524,25 @@ impl Document {
                 ));
             }
             let ink = layer.ink_layer()?;
+            let edge = layer.edge_layer()?;
             let index = projected.layer_index(&layer.id)?;
-            if layer.fill == "none" && layer.pattern.is_none() {
+            if layer.fill == "none" && layer.pattern.is_none() && edge.is_none() {
                 projected.layers[index] = ink;
             } else {
-                projected.split_ink(index, ink)?;
+                projected.split_ink(index, ink, edge)?;
             }
         }
         Ok(projected)
     }
 
-    /// Puts the fill and the ink of one layer in a group with its place, opacity
-    /// and blend.
-    fn split_ink(&mut self, index: usize, mut ink: Layer) -> Result<(), String> {
+    /// Puts the fill, the ink and the edge of one layer in a group with its place,
+    /// opacity and blend.
+    fn split_ink(
+        &mut self,
+        index: usize,
+        mut ink: Layer,
+        mut edge: Option<Layer>,
+    ) -> Result<(), String> {
         let id = self.layers[index].id.clone();
         if self
             .groups
@@ -449,7 +553,7 @@ impl Document {
                 "outline the stroke of clip mask {id:?} before this export"
             ));
         }
-        let (ink_id, group_id, parent) = {
+        let (ink_id, edge_id, group_id, parent) = {
             let hierarchy = Hierarchy::new(self)?;
             let free = |suffix: &str| {
                 (0..)
@@ -465,6 +569,7 @@ impl Document {
             };
             (
                 free("ink"),
+                free("edge"),
                 free("drawn"),
                 hierarchy.parents.get(id.as_str()).copied(),
             )
@@ -472,7 +577,10 @@ impl Document {
         let layer = &mut self.layers[index];
         let group = Group {
             id: group_id.clone(),
-            members: vec![id.clone(), ink_id.clone()],
+            members: [id.clone(), ink_id.clone()]
+                .into_iter()
+                .chain(edge.is_some().then(|| edge_id.clone()))
+                .collect(),
             object_blend: None,
             transform: Matrix::IDENTITY,
             clip: None,
@@ -497,11 +605,16 @@ impl Document {
         layer.points = None;
         ink.id = ink_id;
         ink.name = None;
-        for layer in [layer, &mut ink] {
+        if let Some(edge) = &mut edge {
+            edge.id = edge_id;
+            edge.name = None;
+        }
+        for layer in [layer, &mut ink].into_iter().chain(&mut edge) {
             layer.blend = Blend::Normal;
             layer.opacity = 1.0;
         }
-        self.layers.insert(index + 1, ink);
+        self.layers
+            .splice(index + 1..index + 1, [ink].into_iter().chain(edge));
         if let Some(parent) = parent {
             let parent = &mut self.groups[parent];
             if let Some(member) = parent.members.iter_mut().find(|member| **member == id) {
