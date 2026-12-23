@@ -1738,6 +1738,27 @@ impl Workspace {
         self.workspace_ok("draw", args)
     }
 
+    /// The syntax of every command of a workspace, from `liris commands`.
+    fn syntaxes(&self, workspace: &str) -> serde_json::Map<String, Value> {
+        let mut found = serde_json::Map::new();
+        let mut offset = 0;
+        loop {
+            let output = Command::new(env!("CARGO_BIN_EXE_liris"))
+                .args(["commands", "--workspace", workspace, "--limit", "100"])
+                .args(["--offset", &offset.to_string()])
+                .output()
+                .expect("launch liris");
+            let page: Value = serde_json::from_slice(&output.stdout).expect("command list");
+            for row in page["commands"].as_array().unwrap() {
+                found.insert(row["verb"].as_str().unwrap().into(), row["syntax"].clone());
+            }
+            match page["next_offset"].as_u64() {
+                Some(next) => offset = next,
+                None => return found,
+            }
+        }
+    }
+
     fn workspace_ok(&self, workspace: &str, args: &[&str]) -> Value {
         let output = self
             .workspace_command(workspace, args)
@@ -2250,31 +2271,117 @@ fn accepts_stroke_properties_on_rectangles_and_ellipses() {
     assert_eq!(workspace.inspect(), prior);
 }
 
+fn run_text(workspace: &Workspace, args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_liris"))
+        .current_dir(&workspace.0)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Split a line of the help the way a shell does. The help quotes with '.
+fn shell_words(line: &str) -> Vec<String> {
+    line.split('\'')
+        .enumerate()
+        .flat_map(|(index, part)| {
+            if index % 2 == 1 {
+                vec![part.to_owned()]
+            } else {
+                part.split_whitespace().map(String::from).collect()
+            }
+        })
+        .collect()
+}
+
 #[test]
-fn workspace_help_advertises_command_syntax_as_strings() {
-    let workspace = Workspace::new();
+fn the_examples_in_help_work_as_they_are() {
     for name in [
-        "canvas", "draw", "photo", "video", "audio", "sculpt", "docs",
+        "", "draw", "canvas", "photo", "video", "audio", "sculpt", "docs",
     ] {
-        let help = workspace.workspace_ok(name, &["help"]);
-        let commands = help["commands"].as_object().unwrap();
-        assert!(!commands.is_empty());
-        for (verb, syntax) in commands {
-            assert!(syntax.is_string(), "{name} {verb} has no syntax in help");
+        let workspace = Workspace::new();
+        let help = run_text(
+            &workspace,
+            &[name, "help"]
+                .into_iter()
+                .filter(|arg| !arg.is_empty())
+                .collect::<Vec<_>>(),
+        );
+        let (_, example) = help.split_once("\nEXAMPLE\n").unwrap();
+        let mut commands = 0;
+        for line in example.lines().take_while(|line| !line.is_empty()) {
+            let words = shell_words(line);
+            let words: Vec<_> = words.iter().map(String::as_str).collect();
+            assert_eq!(words[0], "liris", "{line}");
+            run_text(&workspace, &words[1..]);
+            commands += 1;
         }
-        if name == "sculpt" {
-            assert_eq!(commands["new-sketch"], "[--unit mm|cm|in]");
-            assert_eq!(
-                commands["add-sketch-entity"],
-                "ID --layer ID --geometry JSON [--if-revision N]"
-            );
-            assert_eq!(commands["read-sketch"], "[--if-revision N]");
-        }
+        assert!(commands >= 4, "{name} has a short example");
     }
 }
 
 #[test]
-fn discovers_workspaces_and_rejects_unscoped_edits() {
+fn help_is_reachable_in_every_usual_way_and_describe_stays_structured() {
+    let workspace = Workspace::new();
+    let root = run_text(&workspace, &["help"]);
+    assert_eq!(run_text(&workspace, &["--help"]), root);
+    assert_eq!(run_text(&workspace, &["-h"]), root);
+    assert_eq!(run_text(&workspace, &[]), root);
+    let photo = run_text(&workspace, &["photo", "help"]);
+    assert_eq!(run_text(&workspace, &["help", "photo"]), photo);
+    assert_eq!(run_text(&workspace, &["photo", "--help"]), photo);
+    assert_eq!(run_text(&workspace, &["photo"]), photo);
+    let crop = run_text(&workspace, &["photo", "describe", "crop"]);
+    assert_eq!(run_text(&workspace, &["help", "photo", "crop"]), crop);
+    assert_eq!(run_text(&workspace, &["photo", "help", "crop"]), crop);
+    let crop: Value = serde_json::from_str(&crop).unwrap();
+    assert!(
+        crop["syntax"]
+            .as_str()
+            .unwrap()
+            .starts_with("liris photo crop PROJECT ")
+    );
+    assert!(crop["summary"].is_string());
+    let studio: Value = serde_json::from_str(&run_text(&workspace, &["studio", "--help"])).unwrap();
+    assert!(studio.to_string().len() < 4_000);
+    let sections: Value = serde_json::from_str(&run_text(&workspace, &["studio", "api"])).unwrap();
+    assert!(sections["sections"].as_array().unwrap().len() > 100);
+}
+
+#[test]
+fn find_returns_the_command_and_wrong_names_return_the_right_one() {
+    let workspace = Workspace::new();
+    let found: Value =
+        serde_json::from_str(&run_text(&workspace, &["find", "crop", "a", "photo"])).unwrap();
+    assert_eq!(found["matches"][0]["command"], "photo crop");
+    for (args, expected) in [
+        (&["draw", "craete"][..], "Did you mean create?"),
+        (&["draw", "crop"], "Did you mean liris photo crop?"),
+        (&["crop"], "Did you mean liris photo crop?"),
+        (&["find"], "Expected liris find WORDS"),
+        (&["find", "crop", "--limit", "99"], "from 1 to 25"),
+        (&["studio", "api", "nothing"], "Unknown API section"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_liris"))
+            .current_dir(&workspace.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        let error = error["error"].as_str().unwrap();
+        assert!(error.contains(expected), "{args:?}: {error}");
+    }
+    assert_eq!(fs::read_dir(&workspace.0).unwrap().count(), 0);
+}
+
+#[test]
+fn runs_workspaces_by_name_and_rejects_unscoped_edits() {
     let workspace = Workspace::new();
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_liris"))
@@ -2283,33 +2390,19 @@ fn discovers_workspaces_and_rejects_unscoped_edits() {
             .output()
             .unwrap()
     };
-
-    let help = workspace.ok(&["--help"]);
-    for flag in ["help", "--help"] {
-        let output = run(&[flag]);
-        assert!(output.status.success());
-        assert_eq!(
-            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-            help
-        );
-    }
-    let workspaces = help["workspaces"].as_array().unwrap();
-    let names = [
-        "canvas", "draw", "photo", "video", "audio", "sculpt", "docs",
-    ];
-    assert_eq!(workspaces.len(), names.len());
     workspace.create_project();
     workspace.create_dot();
     let project_path = workspace.0.join(PROJECT);
     let before = fs::read(&project_path).unwrap();
-    for (entry, name) in workspaces.iter().zip(names) {
-        assert_eq!(entry["name"], name);
-        assert_eq!(entry["status"], "partial");
-    }
     let output = run(&["delete", PROJECT, "dot"]);
     assert!(!output.status.success());
     let error = serde_json::from_slice::<Value>(&output.stderr).unwrap();
-    assert_eq!(error["error"], "Expected liris draw VERB. Run liris help");
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("Did you mean liris draw delete")
+    );
     assert_eq!(fs::read(project_path).unwrap(), before);
 
     let description = workspace.ok(&["describe", "create"]);
@@ -2337,8 +2430,7 @@ fn discovers_workspaces_and_rejects_unscoped_edits() {
 #[test]
 fn describes_draw_verbs_without_opening_a_project() {
     let workspace = Workspace::new();
-    let help = workspace.ok(&["--help"]);
-    for verb in help["commands"].as_object().unwrap().keys() {
+    for verb in workspace.syntaxes("draw").keys() {
         let description = workspace.ok(&["describe", verb]);
         assert_eq!(description["verb"], *verb);
         assert!(description["arguments"].is_array());
@@ -2804,11 +2896,9 @@ fn stdin_batch_uses_the_selection_at_commit_without_holding_a_lock() {
 #[test]
 fn discovers_grouping_commands_and_batch_operations() {
     let workspace = Workspace::new();
-    let help = workspace.ok(&["--help"]);
     let apply = workspace.ok(&["describe", "apply"]);
     for verb in ["group", "ungroup", "transform", "clip", "unclip"] {
         let description = workspace.ok(&[verb, "--help"]);
-        assert_eq!(help["commands"][verb], description["syntax"]);
         assert_eq!(description["batch_example"][0]["op"], verb);
         assert!(
             apply["operations"]
@@ -3192,7 +3282,10 @@ fn bounds_use_curve_extrema_and_the_transformed_ellipse() {
     }
 
     let description = workspace.ok(&["describe", "bounds"]);
-    assert_eq!(description["syntax"], "ID");
+    assert_eq!(
+        description["syntax"],
+        "liris draw bounds PROJECT ID [--if-revision N]"
+    );
     assert_eq!(
         description["options"],
         json!([{"name":"--if-revision","required":false,"type":"nonnegative-integer"}])
@@ -3201,7 +3294,6 @@ fn bounds_use_curve_extrema_and_the_transformed_ellipse() {
         description["response"],
         serde_json::json!(["revision", "id", "x", "y", "width", "height"])
     );
-    assert_eq!(workspace.ok(&["help"])["commands"]["bounds"], "ID");
     workspace.fails(&["bounds", PROJECT, "@selection"]);
 }
 
@@ -3230,18 +3322,12 @@ fn bounds_handle_extreme_coordinates_without_nonfinite_json() {
 #[test]
 fn canvas_discovers_artboard_commands_and_reuses_draw_io() {
     let workspace = Workspace::new();
-    let draw = workspace.ok(&["help"]);
     let canvas = |args: &[&str]| workspace.workspace_ok("canvas", args);
-    let help = canvas(&["--help"]);
-    assert_eq!(help["commands"], draw["canvas_commands"]);
-    assert!(help["commands"].get("create").is_none());
-    for verb in help["commands"].as_object().unwrap().keys() {
+    let commands = workspace.syntaxes("canvas");
+    assert!(!commands.contains_key("create"));
+    for verb in commands.keys() {
         let description = canvas(&["describe", verb]);
-        if verb == "help" {
-            assert_eq!(canvas(&[verb, "--help"]), help);
-        } else {
-            assert_eq!(description, canvas(&[verb, "--help"]));
-        }
+        assert_eq!(description, canvas(&[verb, "--help"]));
         assert_eq!(description["verb"], *verb);
         assert!(
             description["examples"][0]
@@ -3540,10 +3626,6 @@ fn discovers_boolean_combining_and_batch_operation() {
     let description = workspace.ok(&["describe", "combine"]);
     assert_eq!(description, workspace.ok(&["combine", "--help"]));
     assert_eq!(
-        workspace.ok(&["help"])["commands"]["combine"],
-        description["syntax"]
-    );
-    assert_eq!(
         description["arguments"]
             .as_array()
             .unwrap()
@@ -3781,9 +3863,7 @@ fn discovers_png_render_for_draw_and_canvas() {
     let workspace = Workspace::new();
     for name in ["draw", "canvas"] {
         let info = workspace.workspace_ok(name, &["describe", "render"]);
-        let help = workspace.workspace_ok(name, &["help"]);
         assert_eq!(info, workspace.workspace_ok(name, &["render", "--help"]));
-        assert_eq!(help["commands"]["render"], info["syntax"]);
         let output = if name == "draw" {
             "image-file-directory-or-stdout"
         } else {
@@ -3939,31 +4019,6 @@ fn photo_stdin(workspace: &Workspace, args: &[&str], data: &[u8]) -> Value {
 fn photo_discovers_its_workspace_and_round_trips_embedded_png() {
     let workspace = Workspace::new();
     let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
-    let help = photo(&["help"]);
-    assert_eq!(help["commands"], workspace.ok(&["help"])["photo_commands"]);
-    for verb in [
-        "new",
-        "import",
-        "place",
-        "inspect",
-        "bounds",
-        "select",
-        "selection",
-        "move",
-        "set",
-        "transform",
-        "duplicate",
-        "delete",
-        "reorder",
-        "apply",
-        "undo",
-        "redo",
-        "render",
-        "export",
-    ] {
-        let info = photo(&["describe", verb]);
-        assert_eq!(info["syntax"], help["commands"][verb]);
-    }
     assert_eq!(
         photo(&["describe", "import"])["options"][0]["default"],
         "image-1"
@@ -4161,10 +4216,6 @@ fn photo_discovers_each_adjustment_and_its_batch_form() {
     let description = photo(&["describe", "adjust"]);
     assert_eq!(description, photo(&["adjust", "--help"]));
     assert_eq!(
-        photo(&["help"])["commands"]["adjust"],
-        description["syntax"]
-    );
-    assert_eq!(
         description["exactly_one_of"],
         serde_json::json!([
             "--exposure",
@@ -4348,7 +4399,6 @@ fn fits_canvas_to_overlapping_painted_artwork_without_moving_layers() {
 
     let info = canvas(&["describe", "fit-board"]);
     assert_eq!(info, canvas(&["fit-board", "--help"]));
-    assert_eq!(canvas(&["help"])["commands"]["fit-board"], info["syntax"]);
     assert_eq!(info["options"][0]["name"], "--target");
     assert_eq!(info["options"][1]["name"], "--if-revision");
     assert_eq!(
@@ -4498,12 +4548,11 @@ fn discovers_timeline_verbs_in_video_and_draw() {
     ] {
         let description = video(&["describe", verb]);
         assert_eq!(description, video(&[verb, "--help"]));
-        assert_eq!(description["syntax"], video(&["help"])["commands"][verb]);
     }
     for verb in ["set-timeline", "set-key", "remove-key", "sample"] {
         assert_eq!(
-            workspace.ok(&["help"])["commands"][verb],
-            video(&["help"])["commands"][verb]
+            workspace.ok(&["describe", verb])["options"],
+            video(&["describe", verb])["options"]
         );
     }
     let timeline = video(&["describe", "set-timeline"]);
@@ -5112,8 +5161,6 @@ fn audio_import_gain_move_trim_and_bounce_match_pcm16_samples() {
     let path = workspace.0.join("stereo.wav");
     fs::write(&path, wave).unwrap();
 
-    let help = audio(&["help"]);
-    assert_eq!(help["commands"], workspace.ok(&["help"])["audio_commands"]);
     let gain = audio(&["describe", "set-clip"]);
     assert_eq!(gain["options"][0]["minimum"].as_f64(), Some(-144.0));
     assert_eq!(gain["options"][0]["maximum"].as_f64(), Some(36.0));
@@ -5892,7 +5939,6 @@ fn video_bounce_discovers_frame_flags_and_reports_the_actual_wav_range() {
     let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
     let help = video(&["describe", "bounce"]);
     assert_eq!(help, video(&["bounce", "--help"]));
-    assert_eq!(help["syntax"], video(&["help"])["commands"]["bounce"]);
     assert_eq!(help["options"][0]["name"], "--from");
     assert_eq!(help["options"][1]["name"], "--to");
     assert_eq!(help["options"].as_array().unwrap().len(), 4);
@@ -6625,7 +6671,6 @@ fn sculpt_scene_primitives_are_guarded_editable_and_undoable() {
     let translate = |x: f64, y: f64, z: f64| json!([[1, 0, 0, x], [0, 1, 0, y], [0, 0, 1, z]]);
     assert_eq!(sculpt(&["new", PROJECT])["revision"], 0);
     assert_eq!(scene()["objects"], json!([]));
-    assert!(sculpt(&["help"])["commands"]["read-scene"].is_string());
     assert_eq!(
         sculpt(&["describe", "edit-scene"])["options"][0]["required"],
         true
@@ -6925,7 +6970,6 @@ fn sculpt_renders_png_to_new_files_and_stdout_without_editing_project() {
     let fail = |args: &[&str]| workspace.workspace_fails("sculpt", args);
 
     let describe = sculpt(&["describe", "render"]);
-    assert_eq!(sculpt(&["help"])["commands"]["render"], describe["syntax"]);
     assert_eq!(describe["limits"]["maximum_pixels"], 4194304);
     assert_eq!(
         describe["options"][0]["values"],
@@ -8005,8 +8049,6 @@ fn draw_and_photo_set_names_and_blends_with_guarded_history() {
     assert_eq!(cleared["id"], "front");
     assert_eq!(cleared["name"].as_str().unwrap_or("front"), "front");
     assert_eq!(cleared["blend"].as_str().unwrap_or("normal"), "normal");
-    assert!(photo(&["help"])["commands"]["group"].is_string());
-    assert!(photo(&["help"])["commands"]["ungroup"].is_string());
     photo(&[
         "set",
         PROJECT,
@@ -9254,10 +9296,6 @@ fn docs_inline_scalar_ranges_preserve_marks_through_text_edits_and_docx() {
         16384
     );
     assert_eq!(describe["options"][0]["name"], "--start");
-    assert_eq!(
-        docs(&["help"])["commands"]["format-text"],
-        describe["syntax"]
-    );
 
     docs(&["new", PROJECT]);
     docs(&[
@@ -9730,11 +9768,8 @@ fn canvas_and_draw_arrange_world_bounds_with_history_and_guards() {
     ]);
     workspace.ok(&["apply", PROJECT, &original.to_string()]);
     for namespace in ["draw", "canvas", "vector"] {
-        let help = workspace.workspace_ok(namespace, &["help"]);
         let align = workspace.workspace_ok(namespace, &["align", "--help"]);
         let distribute = workspace.workspace_ok(namespace, &["describe", "distribute"]);
-        assert_eq!(help["commands"]["align"], align["syntax"]);
-        assert_eq!(help["commands"]["distribute"], distribute["syntax"]);
         assert_eq!(align["minimum_items"]["board"], 1);
         assert_eq!(distribute["batch_example"][0]["horizontal"], "gap");
         assert!(
@@ -10183,7 +10218,6 @@ fn photo_paint_replaces_only_the_target_asset_and_exports_the_new_pixels() {
     );
     photo(&["select", PROJECT, "image-1"]);
     let description = photo(&["paint", "--help"]);
-    assert_eq!(photo(&["help"])["commands"]["paint"], description["syntax"]);
     assert_eq!(description["options"][0]["maximum_items"], 8192);
     assert_eq!(description["batch_example"][0]["op"], "paint");
 
@@ -10470,7 +10504,6 @@ fn photo_clone_reads_original_pixels_and_rounds_source_offset() {
     .unwrap();
     photo(&["import", PROJECT, "row.png", "--id", "row"]);
     let help = photo(&["clone", "--help"]);
-    assert_eq!(photo(&["help"])["commands"]["clone"], help["syntax"]);
     assert_eq!(help["exactly_one_of"], json!(["--source", "--offset"]));
     assert_eq!(help["batch_example"][0]["source_layer"], "scan");
     for option in help["options"].as_array().unwrap() {
@@ -10670,13 +10703,6 @@ fn editable_typography_embeds_reuses_and_outlines_an_original_font() {
     draw(&["new", PROJECT, "--width", "100", "--height", "100"]);
     for ns in ["draw", "canvas"] {
         let workspace_command = |args: &[&str]| workspace.workspace_ok(ns, args);
-        let help = workspace_command(&["help"]);
-        for operation in ["add-text", "set-text", "outline-text"] {
-            assert_eq!(
-                workspace_command(&["describe", operation])["syntax"],
-                help["commands"][operation]
-            );
-        }
         let apply = workspace_command(&["describe", "apply"]);
         assert!(
             apply["operations"]
@@ -10994,10 +11020,6 @@ fn text_on_path_preserves_geometry_and_redraws_edited_baselines() {
     for namespace in ["draw", "canvas"] {
         let command = |args: &[&str]| workspace.workspace_ok(namespace, args);
         let text_help = command(&["describe", "text-on-path"]);
-        assert_eq!(
-            command(&["help"])["commands"]["text-on-path"],
-            text_help["syntax"]
-        );
         assert_eq!(text_help["batch_example"][0]["op"], "text_on_path");
         assert_eq!(text_help["baseline"]["d"]["contours"], 1);
         assert!(
@@ -11150,19 +11172,6 @@ fn docs_spreadsheets_recalculate_spills_and_keep_shared_history() {
         "--height",
         "5",
     ]);
-    let help = docs(&["help"]);
-    for verb in [
-        "add-sheet",
-        "rename-sheet",
-        "remove-sheet",
-        "set-cell",
-        "set-range",
-        "clear-range",
-        "read-range",
-    ] {
-        assert_eq!(help["commands"][verb], docs(&["describe", verb])["syntax"]);
-    }
-    assert_eq!(help["spreadsheet"]["maximum_cells_per_range"], 16_384);
     let read_help = docs(&["describe", "read-range"]);
     assert!(
         read_help["options"]
@@ -12110,10 +12119,8 @@ fn docs_mail_merge_previews_numbered_records_and_exports_without_editing_the_pro
             {"op":"set_cell","sheet":"sheet-1","cell":"C5","input":"=B5*2"}
         ]"##,
     ]);
-    let help = docs(&["help"]);
     for verb in ["preview-merge", "merge"] {
         let details = docs(&["describe", verb]);
-        assert_eq!(help["commands"][verb], details["syntax"]);
         assert!(
             details["options"]
                 .as_array()
@@ -12276,10 +12283,6 @@ fn docs_import_sheet_appends_a_guarded_undoable_sheet_with_optional_literal_fiel
     .unwrap();
     let syntax = docs(&["describe", "import-sheet"]);
     assert_eq!(syntax["maximum_input_bytes"], 4 * 1024 * 1024);
-    assert_eq!(
-        docs(&["help"])["commands"]["import-sheet"],
-        syntax["syntax"]
-    );
     assert_eq!(
         docs(&[
             "import-sheet",
@@ -12457,11 +12460,9 @@ fn video_span_verbs_resample_keys_and_split_shared_layer_history() {
     ]);
     for namespace in ["draw", "video"] {
         let command = |args: &[&str]| workspace.workspace_ok(namespace, args);
-        let help = command(&["help"]);
         let apply = command(&["describe", "apply"]);
         for verb in ["set-span", "clear-span", "move-span", "split-layer"] {
             let details = command(&["describe", verb]);
-            assert_eq!(help["commands"][verb], details["syntax"]);
             assert!(
                 apply["operations"]
                     .as_array()
@@ -12610,10 +12611,6 @@ fn video_retime_clip_keeps_playback_offsets_and_history() {
     video(&["set-timeline", PROJECT, "--fps", "24", "--frames", "12"]);
     video(&["place-sequence", PROJECT, "shot", "retime", "--start", "3"]);
     video(&["set-span", PROJECT, "shot", "--start", "4", "--end", "9"]);
-    assert_eq!(
-        video(&["help"])["commands"]["retime-clip"],
-        video(&["describe", "retime-clip"])["syntax"]
-    );
     video(&[
         "retime-clip",
         PROJECT,
@@ -13026,10 +13023,6 @@ fn video_places_numbered_png_sequence_and_keeps_source_mapping_through_span_edit
         16 * 1024 * 1024
     );
     assert_eq!(
-        video(&["help"])["commands"]["place-sequence"],
-        help["syntax"]
-    );
-    assert_eq!(
         video(&[
             "place-sequence",
             PROJECT,
@@ -13176,10 +13169,8 @@ fn video_cut_edits_clamp_and_preview_without_writing_project_history() {
           {"op":"set_key","id":"middle","frame":12,"x":5}
         ]"#,
     ]);
-    let help = video(&["help"]);
     for verb in ["slip", "roll", "slide", "preview-edit"] {
         let describe = video(&["describe", verb]);
-        assert_eq!(help["commands"][verb], describe["syntax"]);
         assert!(
             describe["options"]
                 .as_array()
@@ -13772,7 +13763,6 @@ fn video_ripple_previews_and_commits_sequence_trims_with_shifted_layers() {
         describe["batch_example"][0],
         json!({"op":"ripple","id":"middle","edge":"out","frames":-2})
     );
-    assert_eq!(video(&["help"])["commands"]["ripple"], describe["syntax"]);
     let path = workspace.0.join(PROJECT);
     let before = fs::read(&path).unwrap();
     let cut = r#"{"op":"ripple","id":"@selection","edge":"in","frames":1}"#;
@@ -24583,10 +24573,14 @@ fn audio_mixer_cli_reads_guards_and_moves_saved_tracks_without_losing_automation
 }
 
 #[test]
-fn closed_output_pipes_report_structured_errors_for_json_and_svg() {
+fn a_reader_that_stops_early_gets_no_error() {
     let workspace = Workspace::new();
     workspace.create_project();
-    for args in [&["describe", "export"][..], &["export", PROJECT, "-"]] {
+    for args in [
+        &["help"][..],
+        &["describe", "export"],
+        &["export", PROJECT, "-"],
+    ] {
         let (read, write) = std::io::pipe().unwrap();
         drop(read);
         let output = workspace
@@ -24594,14 +24588,8 @@ fn closed_output_pipes_report_structured_errors_for_json_and_svg() {
             .stdout(write)
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        let report: Value = serde_json::from_slice(&output.stderr).unwrap();
-        assert!(
-            report["error"]
-                .as_str()
-                .unwrap()
-                .contains("could not write stdout")
-        );
+        assert!(output.status.success(), "{args:?}");
+        assert!(output.stderr.is_empty(), "{args:?}");
     }
 }
 
@@ -25041,7 +25029,6 @@ fn canvas_publication_press_preserves_print_geometry_and_embeds_the_supplied_pro
 #[test]
 fn canvas_publication_commands_are_verb_first_and_discoverable() {
     let workspace = Workspace::new();
-    let help = workspace.workspace_ok("canvas", &["help"]);
     let verbs = [
         "start-publication",
         "read-publication",
@@ -25061,7 +25048,6 @@ fn canvas_publication_commands_are_verb_first_and_discoverable() {
     for verb in verbs {
         let description = workspace.workspace_ok("canvas", &["describe", verb]);
         assert_eq!(description["verb"], verb);
-        assert_eq!(help["commands"][verb], description["syntax"]);
         assert_eq!(description["arguments"][0]["name"], "file");
         assert!(
             description["options"]
@@ -25081,7 +25067,6 @@ fn canvas_publication_commands_are_verb_first_and_discoverable() {
             workspace.workspace_ok("canvas", &[verb, "--help"])
         );
     }
-    assert!(help["commands"].get("publication").is_none());
     workspace.workspace_fails("canvas", &["describe", "publication"]);
 }
 
@@ -25719,7 +25704,6 @@ fn canvas_story_reports_whitespace_overset_and_oversized_words_without_truncatio
         0
     );
 
-    let commands = canvas(&["help"]);
     for verb in [
         "add-story",
         "read-stories",
@@ -25732,7 +25716,6 @@ fn canvas_story_reports_whitespace_overset_and_oversized_words_without_truncatio
     ] {
         let spec = canvas(&["describe", verb]);
         assert_eq!(spec["verb"], verb);
-        assert_eq!(commands["commands"][verb], spec["syntax"]);
         assert!(
             spec["examples"][0]
                 .as_str()
@@ -26262,7 +26245,6 @@ fn canvas_idml_exchange_is_editable_and_guarded() {
     assert_eq!(report["parents"], 1);
     assert_eq!(report["artwork"], 1);
     assert_eq!(report["frames"], 2);
-    let help = canvas(&["help"]);
     for verb in [
         "inspect-idml",
         "import-idml",
@@ -26271,7 +26253,6 @@ fn canvas_idml_exchange_is_editable_and_guarded() {
         "export-idml",
     ] {
         let description = canvas(&["describe", verb]);
-        assert_eq!(help["commands"][verb], description["syntax"]);
         assert_eq!(description, canvas(&[verb, "--help"]));
     }
     canvas(&["import-idml", PROJECT, "in.idml"]);
@@ -27082,7 +27063,10 @@ fn canvas_indd_preflights_bounded_native_metadata_and_guards_existing_projects()
     let data = inspected["preview"]["data"].as_str().unwrap();
     assert!(STANDARD.decode(data).unwrap().starts_with(b"\x89PNG"));
     let discovery = canvas(&["describe", "inspect-indd"]);
-    assert_eq!(discovery["syntax"], "SOURCE [--page POSITIVE-INTEGER]");
+    assert_eq!(
+        discovery["syntax"],
+        "liris canvas inspect-indd SOURCE [--page POSITIVE-INTEGER]"
+    );
     assert_eq!(discovery["arguments"].as_array().unwrap().len(), 1);
     assert_eq!(discovery["options"][0]["name"], "--page");
     let mut jpeg = Vec::new();
@@ -27888,7 +27872,6 @@ fn canvas_publication_wrap_reflows_overrides_and_keeps_proofs_guarded() {
     for verb in ["read-text-wrap", "set-text-wrap", "clear-text-wrap"] {
         let description = canvas(&["describe", verb]);
         assert_eq!(description, canvas(&[verb, "--help"]));
-        assert_eq!(canvas(&["help"])["commands"][verb], description["syntax"]);
     }
     rejects(&[
         "set-text-wrap",
@@ -28489,7 +28472,6 @@ fn canvas_publication_tables_preserve_cells_anchors_and_threaded_pagination() {
     ] {
         let described = canvas(&["describe", command]);
         assert_eq!(described, canvas(&[command, "--help"]));
-        assert_eq!(described["syntax"], canvas(&["help"])["commands"][command]);
     }
     rejects(&[
         "add-story-table",
@@ -29082,7 +29064,6 @@ fn beats_two_cli_discovers_instruments_and_round_trips_tempo_midi() {
     workspace.create_project();
     let audio = |args: &[&str]| workspace.workspace_ok("audio", args);
     fs::write(workspace.0.join("pulse.wav"), support::pulse_wav(2, 44_100)).unwrap();
-    let commands = audio(&["help"]);
     for verb in [
         "set-tempo-map",
         "read-beat-clock",
@@ -29093,7 +29074,6 @@ fn beats_two_cli_discovers_instruments_and_round_trips_tempo_midi() {
         "reset-beat-instrument",
     ] {
         let description = audio(&["describe", verb]);
-        assert_eq!(commands["commands"][verb], description["syntax"]);
         assert!(
             description["examples"][0]
                 .as_str()
@@ -29230,10 +29210,6 @@ fn docs_bates_previews_and_atomically_packages_ordered_searchable_pdfs() {
     let write =
         |value: &Value| fs::write(&request_path, serde_json::to_vec(value).unwrap()).unwrap();
     write(&request);
-    let help = docs(&["help"]);
-    for verb in ["preview-pdf-bates", "export-pdf-bates"] {
-        assert_eq!(help["commands"][verb], docs(&["describe", verb])["syntax"]);
-    }
     let preview = docs(&["preview-pdf-bates", "set.json", "--output", "numbered.zip"]);
     assert_eq!(preview["pages"], 3);
     assert_eq!(preview["documents"][0]["first_label"], "REC-0007");
@@ -30009,7 +29985,6 @@ fn canvas_components_keep_linked_roles_colors_and_prototypes_through_switch_and_
         "detach-component-instance",
     ] {
         let help = canvas(&["describe", verb]);
-        assert_eq!(canvas(&["help"])["commands"][verb], help["syntax"]);
         assert_eq!(canvas(&[verb, "--help"]), help);
     }
     canvas(&[
@@ -31141,11 +31116,9 @@ fn docs_report_contents_preserves_destinations_and_guarded_history() {
         "--numbering",
         "lower-roman",
     ]);
-    let help = docs(&["help"]);
     for verb in ["set-report-contents", "remove-report-contents"] {
         let description = docs(&["describe", verb]);
         assert_eq!(description, docs(&[verb, "--help"]));
-        assert_eq!(description["syntax"], help["commands"][verb]);
     }
     docs(&[
         "set-report-contents",
@@ -31212,11 +31185,9 @@ fn docs_report_notes_are_guarded_editable_and_round_trip_docx() {
         "--bold",
         "true",
     ]);
-    let help = docs(&["help"]);
     for verb in ["set-report-note", "remove-report-note"] {
         let description = docs(&["describe", verb]);
         assert_eq!(description, docs(&[verb, "--help"]));
-        assert_eq!(description["syntax"], help["commands"][verb]);
     }
     docs(&[
         "set-report-note",
@@ -31297,7 +31268,6 @@ fn docs_report_cli_describes_guards_persists_and_exports_pdf() {
     let workspace = Workspace::new();
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
     let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
-    let help = docs(&["help"]);
     for verb in [
         "start-report",
         "read-report",
@@ -31315,7 +31285,6 @@ fn docs_report_cli_describes_guards_persists_and_exports_pdf() {
     ] {
         let description = docs(&["describe", verb]);
         assert_eq!(description, docs(&[verb, "--help"]));
-        assert_eq!(description["syntax"], help["commands"][verb]);
         assert!(
             description["examples"]
                 .as_array()
@@ -31772,10 +31741,8 @@ fn video_multicam_cli_discovers_guarded_edits_and_reopens_graded_cuts() {
         "set-multicam-range",
         "remove-multicam",
     ];
-    let help = video(&["help"]);
     for verb in verbs {
         let discovery = video(&["describe", verb]);
-        assert_eq!(discovery["syntax"], help["commands"][verb]);
         assert!(
             discovery["examples"][0]
                 .as_str()
@@ -31862,15 +31829,14 @@ fn docs_interchange_cli_exchanges_reports_and_guards_outputs() {
     let workspace = Workspace::new();
     let docs = |args: &[&str]| workspace.workspace_ok("docs", args);
     let reject = |args: &[&str]| workspace.workspace_fails("docs", args);
-    let help = docs(&["help"]);
     assert!(
-        help["commands"]["import"]
+        docs(&["describe", "import"])["syntax"]
             .as_str()
             .unwrap()
             .contains("odt|rtf|doc")
     );
     assert!(
-        help["commands"]["export"]
+        docs(&["describe", "export"])["syntax"]
             .as_str()
             .unwrap()
             .contains("odt|rtf|pdf")
@@ -32304,7 +32270,7 @@ fn draw_appearance_gradient_midpoints_reverse_and_repeat_with_svg_roundtrip() {
     assert_eq!(imported["stops"], reverse["stops"]);
     assert!((imported["r"].as_f64().unwrap() - 0.5).abs() < 1e-10);
     assert_eq!(imported["repeats"], 3);
-    for verb in workspace.ok(&["help"])["appearance"]["commands"]
+    for verb in workspace.ok(&["describe", "add-live-effect"])["appearance"]["commands"]
         .as_array()
         .unwrap()
     {
@@ -32697,11 +32663,13 @@ fn draw_vector_pdf_imports_editable_geometry_and_guards_placement() {
     );
     workspace.fails(&["inspect-vector-pdf", "portable.ai", "--page", "2"]);
     workspace.ok(&["export-vector-pdf", PROJECT, "all.pdf", "--all", "true"]);
-    for command in workspace.ok(&["help"])["vector_pdf"]["commands"]
-        .as_array()
-        .unwrap()
-    {
-        let verb = command.as_str().unwrap();
+    for verb in [
+        "inspect-vector-pdf",
+        "import-vector-pdf",
+        "place-vector-pdf",
+        "inspect-vector-pdf-export",
+        "export-vector-pdf",
+    ] {
         assert_eq!(
             workspace.ok(&["describe", verb]),
             workspace.ok(&[verb, "--help"])
@@ -32858,11 +32826,11 @@ fn draw_animation_import_svg_transform_and_opacity_remain_editable() {
         workspace.ok(&["inspect", PROJECT])["timeline"]["frames"],
         13
     );
-    for verb in workspace.ok(&["help"])["animation_import"]["commands"]
-        .as_array()
-        .unwrap()
-    {
-        let verb = verb.as_str().unwrap();
+    for verb in [
+        "inspect-draw-animation",
+        "import-draw-animation",
+        "replace-draw-animation",
+    ] {
         assert_eq!(
             workspace.ok(&["describe", verb]),
             workspace.ok(&[verb, "--help"])
@@ -35996,11 +35964,6 @@ fn audio_prepare_return_test_saves_wav_and_reuses_exact_measurement_settings() {
 #[test]
 fn audio_monitor_pcm_emits_binary_audio_and_meter_events_on_separate_streams() {
     let workspace = Workspace::new();
-    let commands = workspace.workspace_ok("audio", &["help"]);
-    assert_eq!(
-        commands["commands"]["monitor-pcm"],
-        workspace.workspace_ok("audio", &["describe", "monitor-pcm"])["syntax"]
-    );
     let mut process = workspace
         .workspace_command(
             "audio",
@@ -37626,10 +37589,9 @@ fn cli_descriptions_cover_advertised_commands_in_every_workspace_without_project
         ("sculpt", &["inspect"]),
         ("docs", &["read-range"]),
     ] {
-        let help = workspace.workspace_ok(namespace, &["help"]);
-        let advertised = help["commands"].as_object().expect("workspace commands");
+        let advertised = workspace.syntaxes(namespace);
         assert!(!advertised.is_empty(), "{namespace}");
-        for (command, syntax) in advertised {
+        for (command, syntax) in &advertised {
             let description = workspace.workspace_ok(namespace, &["describe", command]);
             assert_eq!(
                 description["verb"],
@@ -39237,15 +39199,7 @@ fn command_discovery_cli_returns_typed_errors_and_works_without_project_inputs()
     assert_eq!(data["schema_version"], 1);
     assert_eq!(data["workspaces"].as_array().unwrap().len(), 7);
     assert_eq!(data["examples"][0][1], "commands");
-    let (success, results) = command(&[
-        "--workspace",
-        "canvas",
-        "--query",
-        "export",
-        "--limit",
-        "2",
-        "--details",
-    ]);
+    let (success, results) = command(&["--workspace", "canvas", "--limit", "2", "--details"]);
     assert!(success);
     assert_eq!(results["count"], 2);
     assert_eq!(results["next_offset"], 2);
@@ -39257,14 +39211,13 @@ fn command_discovery_cli_returns_typed_errors_and_works_without_project_inputs()
         );
     }
     for (name, verb) in [("video", "undo"), ("draw", "render")] {
-        let (success, page) = command(&["--workspace", name, "--query", verb, "--limit", "100"]);
-        assert!(success);
-        let row = page["commands"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["verb"] == verb)
-            .unwrap();
+        let row: Value = serde_json::from_str(&run_text(
+            &workspace,
+            &["find", verb, "--workspace", name, "--limit", "1"],
+        ))
+        .unwrap();
+        let row = &row["matches"][0];
+        assert_eq!(row["command"], format!("{name} {verb}"));
         let description = workspace.workspace_ok(name, &["describe", verb]);
         assert_eq!(row["syntax"], description["syntax"]);
         assert_eq!(row["example"], description["examples"][0]);
@@ -39274,10 +39227,9 @@ fn command_discovery_cli_returns_typed_errors_and_works_without_project_inputs()
             assert!(example.contains("--") && example.contains(".json"));
         }
     }
-    let long_query = "a".repeat(161);
     for (args, expected) in [
         (&["--workspace", "unknown"][..], "Unknown workspace"),
-        (&["inspect-app"][..], "Unknown commands option"),
+        (&["crop"][..], "run liris find crop"),
         (&["--unknown"][..], "Unknown commands option"),
         (&["--offset"][..], "--offset requires a value"),
         (
@@ -39290,11 +39242,7 @@ fn command_discovery_cli_returns_typed_errors_and_works_without_project_inputs()
         (&["--limit", "101"][..], "1 to 100"),
         (&["--offset", "+1"][..], "nonnegative integer"),
         (&["--offset", "18446744073709551616"][..], "exceeds"),
-        (&["--query", " . - "][..], "requires search text"),
-        (
-            &["--query", long_query.as_str()][..],
-            "requires search text",
-        ),
+        (&["--query", "crop"][..], "run liris find WORDS"),
         (
             &["--limit", "3", "--limit", "4"][..],
             "Duplicate commands option",
@@ -45365,14 +45313,12 @@ fn artwork_text_find_replace_reviews_exact_unicode_and_protects_other_layers() {
         "4",
     ]);
     for workspace in ["draw", "canvas"] {
-        let help = fixture.workspace_ok(workspace, &["help"]);
         for verb in [
             "find-artwork-text",
             "preview-artwork-replace",
             "replace-artwork-text",
         ] {
             let description = fixture.workspace_ok(workspace, &["describe", verb]);
-            assert_eq!(help["commands"][verb], description["syntax"]);
             assert!(
                 description["examples"]
                     .as_array()
@@ -46848,7 +46794,6 @@ fn report_sources_render_revisioned_citations_and_linked_bibliography() {
     for verb in ["preview-report-sources", "edit-report-sources"] {
         let described = docs(&["describe", verb]);
         assert_eq!(described["requires_revision"], true);
-        assert_eq!(docs(&["help"])["commands"][verb], described["syntax"]);
         reject(&[verb, PROJECT, "--edits", &edits]);
     }
     let preview = docs(&[
