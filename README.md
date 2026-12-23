@@ -1905,9 +1905,22 @@ The command replaces two unlocked, visible top-level layers with a selected, edi
 
 Each path input can have up to 128 commands and 64 KiB of path data. A combination can have up to 16,384 edges after splitting at intersections. The resulting path can have up to 4,096 commands and 512 KiB of data. Unfilled paths must close their contours. Empty results, unsupported stroke transforms and geometry too small at the working precision return an error without saving the change.
 
-## Bend a shape with an envelope
+## Bend a shape, a word or a group
 
-Select a solid rectangle, ellipse or path in Draw. Choose **Make envelope** and turn on **Mesh controls**. Drag a point or enter its coordinates. A corner or edge handle changes the curvature. You can still edit the source path. SVG and PNG exports show the warped artwork.
+An envelope bends everything in it with one mesh: a shape, live text or a whole group. `--bend` makes an arch. The number is the height of the arch as a part of the width, and a negative number hangs the middle down.
+
+```sh
+liris draw new sign.json --width 520 --height 240
+liris draw create sign.json rectangle board --x 40 --y 130 --width 440 --height 70 --fill '#b5483a' --stroke '#2b2320' --stroke-width 5
+liris draw create sign.json path wave --points '70,165@2 150,145@7 260,185@7 370,145@7 450,165@2' --fill none --stroke '#f4ead4'
+liris draw group sign.json banner board wave
+liris draw make-envelope sign.json banner --bend 0.2
+liris draw render sign.json sign.png
+```
+
+The members stay editable. Change the words of a text in the group, and the new words fill the same arch. A stroke keeps its width. Effects on the group follow the bent artwork. Pictures, symbols, pattern fills and animated members cannot bend. To move a bent sign in time, animate its group.
+
+For another form, move the points of the mesh. In Studio, select a rectangle, ellipse, path or text in Draw. Choose **Make envelope** and turn on **Mesh controls**. Drag a point or enter its coordinates. A corner or edge handle changes the curvature. You can still edit the source path. SVG and PNG exports show the warped artwork.
 
 ```sh
 liris draw new ribbon.json --width 240 --height 180
@@ -1923,7 +1936,7 @@ liris draw undo ribbon.json --if-revision 6
 liris draw expand-envelope ribbon.json banner --if-revision 7
 ```
 
-Choose one to four rows and columns of patches. Points start at zero and run left to right, then top to bottom. Coordinates are in drawing units before layer and group transforms. Mesh edits that collapse or fold a patch are refused. **Release envelope** recovers the editable source. **Expand envelope** keeps the warped outline as a regular path. The feature requires static artwork without strokes, gradients or effects.
+Choose one to four rows and columns of patches. Points start at zero and run left to right, then top to bottom. Coordinates are in drawing units before layer and group transforms. Mesh edits that collapse or fold a patch are refused. **Release envelope** recovers the editable source. **Expand envelope** keeps the warped outline as a regular path. Studio shows bent groups, but only the commands edit the mesh of a group.
 
 ## Keep a compound editable in Draw
 

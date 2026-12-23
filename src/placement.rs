@@ -261,6 +261,7 @@ impl Document {
             keyframes: Vec::new(),
             effects,
             object_blend: None,
+            envelope: None,
             id: name,
             members: vec![id.to_owned()],
             transform: Matrix::IDENTITY,

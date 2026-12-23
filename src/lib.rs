@@ -3275,6 +3275,9 @@ impl Document {
         }
         if self.has_draw_envelopes() {
             state["draw_envelopes"] = self.inspect_envelopes().expect("envelopes are validated");
+            if let Some(paths) = self.bent_group_paths().expect("envelopes are validated") {
+                state["bent_paths"] = paths;
+            }
         }
         if self.has_draw_appearance() {
             state["draw_appearance"] = self

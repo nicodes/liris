@@ -269,6 +269,9 @@ impl Document {
     pub fn live_effect_filters(
         &self,
     ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        if let Some(bent) = self.with_bent_groups()? {
+            return bent.live_effect_filters();
+        }
         let regions = self.effect_regions(|_| true)?;
         Ok(regions
             .into_iter()
@@ -317,6 +320,9 @@ impl Document {
         use crate::{Matrix, Shape, bounds::parent_transform, groups::Hierarchy};
         if !self.has_draw_appearance() {
             return Ok(0);
+        }
+        if let Some(bent) = self.with_bent_groups()? {
+            return bent.png_appearance_budget(scale, canvas, hidden);
         }
         let hierarchy = Hierarchy::new(self)?;
         let mut total: u64 = 0;

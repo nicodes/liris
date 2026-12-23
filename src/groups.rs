@@ -139,6 +139,13 @@ pub(super) struct Group {
     /// Live effects of the drawn group, in the coordinates of its parent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) effects: Vec<crate::draw_appearance::effects::LiveEffect>,
+    /// One mesh that bends all members.
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) envelope: Option<crate::envelope::GroupEnvelope>,
 }
 
 fn full_opacity(opacity: &f64) -> bool {
@@ -443,6 +450,7 @@ impl Document {
         self.groups.push(Group {
             keyframes: Vec::new(),
             effects: Vec::new(),
+            envelope: None,
             object_blend: None,
             id,
             members,
@@ -508,6 +516,9 @@ impl Document {
         }
         if !group.keyframes.is_empty() {
             return Err("remove the group's keys before ungrouping it".into());
+        }
+        if group.envelope.is_some() {
+            return Err("release or expand the group's envelope before ungrouping it".into());
         }
         hierarchy.unlocked(self, id)?;
         let parent = hierarchy.parents.get(id).copied();

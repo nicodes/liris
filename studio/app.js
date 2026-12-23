@@ -5379,7 +5379,8 @@ let envelopeGuide, envelopeSource, envelopeControl, envelopeDraft, envelopeDrag,
 function envelopeFor(layer) { return doc?.draw_envelopes?.[layer?.id] }
 
 function envelopeLayer(layer) {
-  const mesh = envelopeFor(layer)
+  const mesh = envelopeFor(layer), bent = doc?.bent_paths?.[layer.id]
+  if (bent) return {...layer, ...bent, kind:'path'}
   if (!mesh || mode === 'draw' && envelopeSource === layer.id && doc.selection === layer.id) return layer
   const source = layers.get(layer.id) ?? layer
   return {...layer, kind:'path', d:mesh.path, view_width:source.width, view_height:source.height}
@@ -5415,9 +5416,9 @@ function envelopePinForms(layer, mesh, disabled) {
 
 function envelopeInspector(layer) {
   const mesh = envelopeFor(layer)
-  const eligible = layer.kind !== 'raster' && !layer.instance && !layer.typography && !layer.guide
-    && !layer.gradient && !layer.pattern && !layer.effects?.length && !layer.keyframes?.length
-    && !layer.span && layer.fill !== 'none' && (!layer.stroke || layer.stroke === 'none')
+  const eligible = layer.kind !== 'raster' && !layer.instance && !layer.guide && !layer.pattern
+    && !layer.keyframes?.length && !layer.span
+    && (layer.fill !== 'none' || layer.gradient || layer.stroke && layer.stroke !== 'none')
   if (mode !== 'draw' || !mesh && !eligible) return ''
   const locked = itemLocked(layer), status = `<p id="draw-envelope-error" role="alert" ${envelopeError ? '' : 'hidden'}>${escape(envelopeError)}</p>`
   if (!mesh) return `<section class="block" aria-label="Envelope"><button type="button" data-action="envelope-create" ${locked?'disabled':''}>Make envelope</button>${status}</section>`
@@ -36494,7 +36495,7 @@ function artwork(layer, attributes = {}, dashBudget) {
   // The server sends the filled shape of a stroke whose width changes.
   const ink=doc?.ink?.[layer.id]
   if (ink && common.stroke && common.stroke!=='none' && !Object.hasOwn(attributes,'stroke') &&
-      layers.get(layer.id)?.d===layer.d) {
+      envelopeSource!==layer.id && envelopeLayer(layers.get(layer.id) ?? layer).d===layer.d) {
     const line=svgEl('path',{d:ink,fill:common.stroke,stroke:'none'})
     if (layer.kind==='path') line.setAttribute('transform',shape.getAttribute('transform'))
     shape.setAttribute('stroke','none')

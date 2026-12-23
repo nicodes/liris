@@ -6,13 +6,15 @@ use serde_json::{Value, json};
 
 use crate::{Blend, Document, FillRule, Layer, Matrix, PathData, Shape, groups::Hierarchy};
 
+mod group;
 mod pins;
+pub(super) use group::GroupEnvelope;
 pub use pins::MAX_ENVELOPE_PINS;
 use pins::{Pin, PinField};
 
 const MAX_AXIS: usize = 4;
-const MAX_SOURCE_SEGMENTS: usize = 128;
-const MAX_RESULT_SEGMENTS: usize = 4_096;
+const MAX_SOURCE_SEGMENTS: usize = 4_096;
+const MAX_RESULT_SEGMENTS: usize = 16_384;
 const MAX_ENVELOPES: usize = 16;
 const MAX_COORDINATE: f64 = 4_000_000.0;
 
@@ -24,6 +26,37 @@ pub(super) struct Envelope {
     points: Vec<MeshPoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pins: Vec<Pin>,
+}
+
+/// The box whose sides are the unit of a mesh.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Area {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Area {
+    fn of(layer: &Layer) -> Self {
+        Self {
+            x: layer.x,
+            y: layer.y,
+            width: layer.width,
+            height: layer.height,
+        }
+    }
+
+    /// From drawing units to parts of the area.
+    fn enter(&self) -> Affine {
+        Affine::scale_non_uniform(self.width.recip(), self.height.recip())
+            * Affine::translate((-self.x, -self.y))
+    }
+
+    fn leave(&self) -> Affine {
+        Affine::translate((self.x, self.y)) * Affine::scale_non_uniform(self.width, self.height)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -62,6 +95,9 @@ pub(super) enum EnvelopeEdit {
         id: String,
         rows: usize,
         columns: usize,
+        /// How far the middle rises, as a part of the width. Below 0 it hangs down.
+        #[serde(default)]
+        bend: f64,
     },
     SetPoint {
         id: String,
@@ -119,12 +155,15 @@ impl EnvelopeEdit {
 impl Document {
     /// Whether the document retains any live Draw envelopes.
     pub fn has_draw_envelopes(&self) -> bool {
-        self.layers.iter().any(|layer| layer.envelope.is_some())
+        self.layers.iter().any(|layer| layer.envelope.is_some()) || self.has_group_envelopes()
     }
 
     /// Returns one envelope, its editable control points and evaluated outline.
     pub fn draw_envelope(&self, id: &str) -> Result<Value, String> {
         let id = self.resolve_selection(id)?;
+        if let Some(index) = self.group_with_id(id) {
+            return self.inspect_group_envelope(index);
+        }
         let layer = &self.layers[self.layer_index(id)?];
         let envelope = layer
             .envelope
@@ -139,6 +178,11 @@ impl Document {
             .iter()
             .filter(|layer| layer.envelope.is_some())
             .count()
+            + self
+                .groups
+                .iter()
+                .filter(|group| group.envelope.is_some())
+                .count()
             > MAX_ENVELOPES
         {
             return Err(format!(
@@ -153,7 +197,7 @@ impl Document {
         for layer in &self.layers {
             layer.validate_envelope()?;
         }
-        Ok(())
+        self.validate_group_envelopes()
     }
 
     pub(super) fn inspect_envelopes(&self) -> Result<Value, String> {
@@ -173,67 +217,45 @@ impl Document {
                 *layer = projected_layer(layer, path);
             }
         }
+        projected.project_group_envelopes()?;
         Ok(projected)
     }
 
     pub(super) fn edit_envelope(&mut self, mut edit: EnvelopeEdit) -> Result<(), String> {
+        if let Some(index) = self.group_with_id(edit.id_mut()) {
+            return self.edit_group_envelope(index, edit);
+        }
         let index = self.unlocked_index(edit.id_mut())?;
         let layer = &self.layers[index];
         if self.component_incompatible_compound_node(&layer.id) {
             return Err("release or expand the live compound before editing its envelope".into());
         }
         match edit {
-            EnvelopeEdit::Create { rows, columns, .. } => {
+            EnvelopeEdit::Create {
+                rows,
+                columns,
+                bend,
+                ..
+            } => {
                 if layer.envelope.is_some() {
                     return Err("layer already has a Draw envelope".into());
                 }
                 let source = source_path(layer)?;
                 let bounds = path_bounds(&source)?;
-                let envelope = Envelope::new(rows, columns, bounds)?;
+                let mut envelope = Envelope::new(rows, columns, bounds)?;
+                envelope.bend(bend, bounds, Area::of(layer))?;
                 self.layers[index].envelope = Some(envelope);
             }
-            EnvelopeEdit::SetPoint {
-                index: point,
-                x,
-                y,
-                handle,
-                ..
-            } => {
-                if !bounded(x) || !bounded(y) {
-                    return Err("envelope control coordinates exceed their allowed range".into());
-                }
-                let position =
-                    Point::new((x - layer.x) / layer.width, (y - layer.y) / layer.height);
-                let envelope = self.layers[index]
-                    .envelope
-                    .as_mut()
-                    .ok_or("layer has no Draw envelope")?;
-                envelope.set_point(point, position, handle)?;
-            }
-            EnvelopeEdit::AddPin { pin, u, v, .. } => {
+            EnvelopeEdit::SetPoint { .. }
+            | EnvelopeEdit::AddPin { .. }
+            | EnvelopeEdit::MovePin { .. }
+            | EnvelopeEdit::RemovePin { .. } => {
+                let area = Area::of(layer);
                 self.layers[index]
                     .envelope
                     .as_mut()
                     .ok_or("layer has no Draw envelope")?
-                    .add_pin(pin, [u, v])?;
-            }
-            EnvelopeEdit::MovePin { pin, x, y, .. } => {
-                if !bounded(x) || !bounded(y) {
-                    return Err("Envelope pin target exceeds the allowed coordinate range".into());
-                }
-                let position = [(x - layer.x) / layer.width, (y - layer.y) / layer.height];
-                self.layers[index]
-                    .envelope
-                    .as_mut()
-                    .ok_or("layer has no Draw envelope")?
-                    .move_pin(&pin, position)?;
-            }
-            EnvelopeEdit::RemovePin { pin, .. } => {
-                self.layers[index]
-                    .envelope
-                    .as_mut()
-                    .ok_or("layer has no Draw envelope")?
-                    .remove_pin(&pin)?;
+                    .edit_mesh(edit, area)?;
             }
             EnvelopeEdit::Release { id, outline } => {
                 let envelope = layer
@@ -241,7 +263,8 @@ impl Document {
                     .as_ref()
                     .ok_or("layer has no Draw envelope")?;
                 if let Some(outline) = outline {
-                    let mut frame = projected_layer(layer, envelope.projected_perimeter(layer)?);
+                    let mut frame =
+                        projected_layer(layer, envelope.projected_perimeter(Area::of(layer))?);
                     frame.id = outline.clone();
                     frame.name = None;
                     frame.fill = "none".into();
@@ -296,10 +319,10 @@ impl Layer {
 
     pub(super) fn validate_envelope(&self) -> Result<(), String> {
         if let Some(envelope) = &self.envelope {
-            envelope.validate(self)?;
+            envelope.validate(Area::of(self))?;
             envelope.project(self)?;
             if !envelope.pins.is_empty() {
-                envelope.projected_perimeter(self)?;
+                envelope.projected_perimeter(Area::of(self))?;
             }
         }
         Ok(())
@@ -310,50 +333,71 @@ fn bounded(value: f64) -> bool {
     value.is_finite() && value.abs() <= MAX_COORDINATE
 }
 
+/// The layer with a bent path, given in the width and height of the layer.
 fn projected_layer(layer: &Layer, path: PathData) -> Layer {
     let mut result = layer.clone();
+    result.detach_points();
     result.kind = Shape::Path;
+    result.typography = None;
+    result.envelope = None;
+    let view = [layer.view_width, layer.view_height].map(|side| side.unwrap_or_default());
+    if view.iter().all(|side| *side > 0.0)
+        && view != [layer.width, layer.height]
+        && layer.stroke != "none"
+        && let Ok(mut scaled) = BezPath::from_svg(path.as_str())
+    {
+        // The scale of the layer also scales its stroke.
+        scaled.apply_affine(Affine::scale_non_uniform(
+            view[0] / layer.width,
+            view[1] / layer.height,
+        ));
+        if let Ok(scaled) = PathData::try_from(scaled.to_svg()) {
+            result.d = Some(scaled);
+            return result;
+        }
+    }
     result.d = Some(path);
     result.view_width = Some(layer.width);
     result.view_height = Some(layer.height);
-    result.envelope = None;
     result
 }
 
-fn source_path(layer: &Layer) -> Result<BezPath, String> {
-    if matches!(layer.kind, Shape::Raster)
-        || layer.typography.is_some()
-        || layer.instance.is_some()
-        || layer.gradient.is_some()
-        || layer.pattern.is_some()
-        || !layer.effects.is_empty()
-        || !layer.keyframes.is_empty()
-        || layer.span.is_some()
-        || layer.guide
-        || layer.fill == "none"
-        || layer.stroke != "none"
-    {
-        return Err("Draw envelopes require a static solid-filled rectangle, ellipse, or path without strokes or effects".into());
+/// Why an envelope cannot bend this layer.
+fn unbendable(layer: &Layer) -> Option<&'static str> {
+    if matches!(layer.kind, Shape::Raster) || layer.instance.is_some() {
+        Some("is a picture or a symbol; an envelope bends shapes and text")
+    } else if layer.adjustment.is_some() || layer.guide {
+        Some("draws nothing; an envelope bends shapes and text")
+    } else if layer.pattern.is_some() {
+        Some("has a pattern fill; an envelope needs a color or a gradient")
+    } else if !layer.keyframes.is_empty() || layer.span.is_some() || layer.has_title_keys() {
+        Some("is animated; animate the group around it instead")
+    } else if layer.fill == "none" && layer.gradient.is_none() && layer.stroke == "none" {
+        Some("has no fill and no stroke")
+    } else {
+        None
     }
-    if layer.d.as_ref().is_some_and(|path| {
-        path.as_str()
-            .bytes()
-            .filter(|byte| matches!(byte, b'M' | b'L' | b'C' | b'Q' | b'Z'))
-            .count()
-            > MAX_SOURCE_SEGMENTS
-    }) {
-        return Err(format!(
-            "envelope sources support up to {MAX_SOURCE_SEGMENTS} path commands"
-        ));
+}
+
+fn source_path(layer: &Layer) -> Result<BezPath, String> {
+    if let Some(reason) = unbendable(layer) {
+        return Err(format!("envelope: layer {:?} {reason}", layer.id));
     }
     let mut source = layer.clone();
     source.transform = None;
     let mut path = source.fixed_stroke_path(Matrix::IDENTITY)?;
-    path.apply_affine(
-        Affine::scale_non_uniform(layer.width.recip(), layer.height.recip())
-            * Affine::translate((-layer.x, -layer.y)),
-    );
+    check_source(path.elements().len())?;
+    path.apply_affine(Area::of(layer).enter());
     Ok(path)
+}
+
+fn check_source(segments: usize) -> Result<(), String> {
+    if segments > MAX_SOURCE_SEGMENTS {
+        return Err(format!(
+            "envelope sources support up to {MAX_SOURCE_SEGMENTS} path commands"
+        ));
+    }
+    Ok(())
 }
 
 fn path_bounds(path: &BezPath) -> Result<Rect, String> {
@@ -404,7 +448,57 @@ impl Envelope {
         })
     }
 
-    fn validate(&self, layer: &Layer) -> Result<(), String> {
+    /// Lifts the middle of the mesh into an even arch. The sides stay upright.
+    fn bend(&mut self, bend: f64, bounds: Rect, area: Area) -> Result<(), String> {
+        if bend == 0.0 {
+            return Ok(());
+        }
+        if !(-1.0..=1.0).contains(&bend) || self.columns < 2 {
+            return Err("bend needs a number from -1 to 1 and at least 2 columns".into());
+        }
+        let columns = self.columns as f64;
+        let lift = bend * bounds.width() * area.width / area.height;
+        let stride = self.columns + 1;
+        // A free end follows the curve and not the line to its neighbor.
+        let reach = [bounds.width() / columns / 3.0, -lift * 4.0 / columns / 3.0];
+        for (index, item) in self.points.iter_mut().enumerate() {
+            let column = index % stride;
+            let u = column as f64 / columns;
+            item.position[1] -= lift * (1.0 - (2.0 * u - 1.0).powi(2));
+            if column == 0 {
+                item.handles[Handle::Right.index()] = Some(reach);
+            } else if column == self.columns {
+                item.handles[Handle::Left.index()] = Some([-reach[0], reach[1]]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes one control point or pin. Coordinates are in drawing units.
+    fn edit_mesh(&mut self, edit: EnvelopeEdit, area: Area) -> Result<(), String> {
+        let place = |x: f64, y: f64| {
+            if bounded(x) && bounded(y) {
+                Ok(area.enter() * Point::new(x, y))
+            } else {
+                Err("envelope control coordinates exceed their allowed range")
+            }
+        };
+        match edit {
+            EnvelopeEdit::SetPoint {
+                index,
+                x,
+                y,
+                handle,
+                ..
+            } => self.set_point(index, place(x, y)?, handle),
+            EnvelopeEdit::AddPin { pin, u, v, .. } => self.add_pin(pin, [u, v]),
+            EnvelopeEdit::MovePin { pin, x, y, .. } => self.move_pin(&pin, pair(place(x, y)?)),
+            EnvelopeEdit::RemovePin { pin, .. } => self.remove_pin(&pin),
+            _ => unreachable!("the caller handles edits of the whole envelope"),
+        }
+    }
+
+    fn validate(&self, area: Area) -> Result<(), String> {
         if !(1..=MAX_AXIS).contains(&self.rows)
             || !(1..=MAX_AXIS).contains(&self.columns)
             || self.points.len() != (self.rows + 1) * (self.columns + 1)
@@ -424,7 +518,7 @@ impl Envelope {
                 .flatten()
                 .map(|offset| position + point(*offset).to_vec2());
             for control in std::iter::once(position).chain(controls) {
-                let display = display_point(layer, control);
+                let display = display_point(area, control);
                 if !bounded(display[0]) || !bounded(display[1]) {
                     return Err("envelope control coordinates exceed their allowed range".into());
                 }
@@ -451,7 +545,7 @@ impl Envelope {
         }
         if !self.pins.is_empty() {
             for pin in &self.pins {
-                pins::validate_target(layer, point(pin.position))?;
+                pins::validate_target(area, point(pin.position))?;
             }
             let warp = self.warp()?;
             const SAMPLES: usize = 24;
@@ -470,7 +564,7 @@ impl Envelope {
             });
             for sample in cells.chain(pin_neighborhoods) {
                 let (u, v) = (sample.x, sample.y);
-                pins::validate_target(layer, warp.eval(sample))?;
+                pins::validate_target(area, warp.eval(sample))?;
                 let dx = warp.eval(Point::new((u + step).min(1.0), v))
                     - warp.eval(Point::new((u - step).max(0.0), v));
                 let dy = warp.eval(Point::new(u, (v + step).min(1.0)))
@@ -656,16 +750,16 @@ impl Envelope {
         })
     }
 
-    fn projected_perimeter(&self, layer: &Layer) -> Result<PathData, String> {
+    fn projected_perimeter(&self, area: Area) -> Result<PathData, String> {
         if self.pins.is_empty() {
-            return path_data(&self.perimeter(), layer);
+            return area_path(&self.perimeter(), area);
         }
         let projected = self.warp()?;
         let warp = |p| projected.eval(p);
         let mut fitter = CurveFit {
             path: BezPath::new(),
             warp,
-            pixel_scale: Vec2::new(layer.width, layer.height),
+            pixel_scale: Vec2::new(area.width, area.height),
         };
         let corners = [
             Point::ORIGIN,
@@ -678,72 +772,42 @@ impl Envelope {
             fitter.line(corners[i], corners[(i + 1) % corners.len()])?;
         }
         fitter.path.close_path();
-        path_data(&fitter.path, layer)
+        area_path(&fitter.path, area)
     }
 
     fn project(&self, layer: &Layer) -> Result<PathData, String> {
         let source = source_path(layer)?;
-        let bounds = path_bounds(&source)?;
-        let projection = self.warp()?;
-        let warp = |p: Point| {
-            let u = ((p.x - bounds.x0) / bounds.width()).clamp(0.0, 1.0);
-            let v = ((p.y - bounds.y0) / bounds.height()).clamp(0.0, 1.0);
-            projection.eval(Point::new(u, v))
-        };
-        let mut fitter = CurveFit {
-            path: BezPath::new(),
-            warp,
-            pixel_scale: Vec2::new(layer.width, layer.height),
-        };
-        let (mut current, mut start) = (Point::ORIGIN, Point::ORIGIN);
-        let mut open = false;
-        for &element in source.elements() {
-            if matches!(element, PathEl::MoveTo(_) | PathEl::ClosePath) && open {
-                fitter.line(current, start)?;
-                fitter.path.close_path();
-                current = start;
-                open = false;
-            }
-            match element {
-                PathEl::MoveTo(p) => {
-                    (current, start) = (p, p);
-                    fitter.path.move_to(warp(p));
-                    open = true;
-                }
-                PathEl::LineTo(p) => {
-                    fitter.line(current, p)?;
-                    current = p;
-                }
-                PathEl::QuadTo(c, p) => {
-                    fitter.curve(kurbo::QuadBez::new(current, c, p).raise())?;
-                    current = p;
-                }
-                PathEl::CurveTo(a, b, p) => {
-                    fitter.curve(CubicBez::new(current, a, b, p))?;
-                    current = p;
-                }
-                PathEl::ClosePath => {}
-            }
-        }
-        if open {
-            fitter.line(current, start)?;
-            fitter.path.close_path();
-        }
-        path_data(&fitter.path, layer)
+        let area = Area::of(layer);
+        let bent = bend_path(
+            &self.warp()?,
+            &source,
+            path_bounds(&source)?,
+            area,
+            layer.stroke == "none",
+        )?;
+        area_path(&bent, area)
     }
 
     fn inspect(&self, layer: &Layer) -> Result<Value, String> {
+        let mut report = self.inspect_mesh(Area::of(layer))?;
+        report["id"] = json!(layer.id);
+        report["path"] = json!(self.project(layer)?);
+        report["source_kind"] = json!(layer.kind);
+        report["source_path"] = json!(layer.d);
+        Ok(report)
+    }
+
+    fn inspect_mesh(&self, area: Area) -> Result<Value, String> {
         let points: Vec<_> = (0..self.points.len())
             .map(|index| {
-                let [x, y] = display_point(layer, self.position(index));
+                let [x, y] = display_point(area, self.position(index));
                 let handles = Handle::ALL
-                    .map(|handle| self.control(index, handle).map(|p| display_point(layer, p)));
+                    .map(|handle| self.control(index, handle).map(|p| display_point(area, p)));
                 json!({"index":index,"x":x,"y":y,"handles":handles})
             })
             .collect();
-        let mut report = json!({"id":layer.id,"rows":self.rows,"columns":self.columns,"points":points,
-            "grid":path_data(&self.grid(),layer)?,"path":self.project(layer)?,
-            "source_kind":layer.kind,"source_path":layer.d});
+        let mut report = json!({"rows":self.rows,"columns":self.columns,"points":points,
+            "grid":area_path(&self.grid(),area)?});
         if !self.pins.is_empty() {
             let warp = self.warp()?;
             report["pins"] = json!(
@@ -751,15 +815,72 @@ impl Envelope {
                     .iter()
                     .map(|pin| {
                         json!({"id":pin.id,"source":pin.source,
-                    "target":display_point(layer, point(pin.position)),
-                    "actual":display_point(layer, warp.eval(point(pin.source)))})
+                    "target":display_point(area, point(pin.position)),
+                    "actual":display_point(area, warp.eval(point(pin.source)))})
                     })
                     .collect::<Vec<_>>()
             );
-            report["pin_perimeter"] = json!(self.projected_perimeter(layer)?);
+            report["pin_perimeter"] = json!(self.projected_perimeter(area)?);
         }
         Ok(report)
     }
+}
+
+/// Bends a path given in parts of the area. `bounds` is the part that the mesh covers.
+fn bend_path(
+    projection: &Warp<'_>,
+    source: &BezPath,
+    bounds: Rect,
+    area: Area,
+    close: bool,
+) -> Result<BezPath, String> {
+    let warp = |p: Point| {
+        let u = ((p.x - bounds.x0) / bounds.width()).clamp(0.0, 1.0);
+        let v = ((p.y - bounds.y0) / bounds.height()).clamp(0.0, 1.0);
+        projection.eval(Point::new(u, v))
+    };
+    let mut fitter = CurveFit {
+        path: BezPath::new(),
+        warp: &warp,
+        pixel_scale: Vec2::new(area.width, area.height),
+    };
+    let (mut current, mut start) = (Point::ORIGIN, Point::ORIGIN);
+    let mut open = false;
+    for &element in source.elements() {
+        // An unclosed fill has a straight last side, which bends too.
+        let ends = close && matches!(element, PathEl::MoveTo(_));
+        if open && (ends || matches!(element, PathEl::ClosePath)) {
+            fitter.line(current, start)?;
+            fitter.path.close_path();
+            current = start;
+            open = false;
+        }
+        match element {
+            PathEl::MoveTo(p) => {
+                (current, start) = (p, p);
+                fitter.path.move_to(warp(p));
+                open = true;
+            }
+            PathEl::LineTo(p) => {
+                fitter.line(current, p)?;
+                current = p;
+            }
+            PathEl::QuadTo(c, p) => {
+                fitter.curve(kurbo::QuadBez::new(current, c, p).raise())?;
+                current = p;
+            }
+            PathEl::CurveTo(a, b, p) => {
+                fitter.curve(CubicBez::new(current, a, b, p))?;
+                current = p;
+            }
+            PathEl::ClosePath => {}
+        }
+    }
+    if open && close {
+        fitter.line(current, start)?;
+        fitter.path.close_path();
+    }
+    Ok(fitter.path)
 }
 
 struct Warp<'a> {
@@ -784,8 +905,8 @@ fn eval_patches(patches: &[Patch], rows: usize, columns: usize, uv: Point) -> Po
     patches[row * columns + col].eval(px - col as f64, py - row as f64)
 }
 
-fn display_point(layer: &Layer, p: Point) -> [f64; 2] {
-    [layer.x + p.x * layer.width, layer.y + p.y * layer.height]
+fn display_point(area: Area, p: Point) -> [f64; 2] {
+    [area.x + p.x * area.width, area.y + p.y * area.height]
 }
 
 struct Patch {
@@ -816,8 +937,9 @@ fn append_curve(path: &mut BezPath, curve: CubicBez) {
     path.curve_to(curve.p1, curve.p2, curve.p3);
 }
 
-fn path_data(path: &BezPath, layer: &Layer) -> Result<PathData, String> {
-    let scaled = Affine::scale_non_uniform(layer.width, layer.height) * path.clone();
+/// A path in drawing units that starts at the corner of the area.
+fn area_path(path: &BezPath, area: Area) -> Result<PathData, String> {
+    let scaled = Affine::scale_non_uniform(area.width, area.height) * path.clone();
     PathData::try_from(scaled.to_svg())
 }
 

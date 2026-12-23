@@ -707,6 +707,7 @@ fn group(id: String, members: Vec<String>, name: Option<String>, visible: bool) 
     Group {
         keyframes: Vec::new(),
         effects: Vec::new(),
+        envelope: None,
         object_blend: None,
         id,
         members,
