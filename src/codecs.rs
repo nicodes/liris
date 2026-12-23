@@ -3,6 +3,7 @@ mod decode;
 mod encode;
 pub(crate) mod episode;
 pub(crate) mod episode_delivery;
+mod guard;
 pub(crate) mod process;
 mod prores;
 mod proxy;
@@ -10,6 +11,8 @@ mod recording;
 mod recording_preview;
 pub use encode::Mp4Options;
 pub use prores::{ProResOptions, ProResProfile};
+
+pub use guard::guard_media_tools;
 
 use std::{path::PathBuf, process::Command};
 

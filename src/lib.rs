@@ -71,7 +71,7 @@ pub use envelope::MAX_ENVELOPE_PINS;
 mod color_tokens;
 pub use codecs::{
     CODEC_INPUT_MAX_BYTES, CodecAudio, CodecMovie, CodecTools, Mp4Options, ProResOptions,
-    ProResProfile,
+    ProResProfile, guard_media_tools,
 };
 mod pdf_file;
 mod vector_pdf;

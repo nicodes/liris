@@ -7423,6 +7423,9 @@ fn run() -> Result<Option<Value>> {
     Ok(Some(result))
 }
 fn main() -> ExitCode {
+    if liris::guard_media_tools() {
+        return ExitCode::SUCCESS;
+    }
     match run().and_then(|value| value.map_or(Ok(()), write_stdout_line)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
