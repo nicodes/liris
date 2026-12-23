@@ -201,7 +201,7 @@ impl GraphicEdit {
     /// Reads the file of a scene. Call it before the edit goes to the project.
     pub fn read_scene(
         &mut self,
-        read: &mut dyn FnMut(&str, usize) -> Result<Vec<u8>, String>,
+        read: &mut crate::raster::batch_place::ReadFile<'_>,
     ) -> Result<(), String> {
         if let Self::Set { spec, scene, .. } = self
             && let GraphicContent::Scene(insert) = &spec.content

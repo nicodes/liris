@@ -325,7 +325,7 @@ impl EpisodePlan {
         &mut self,
         current: Option<&Document>,
         root: impl FnOnce() -> Result<RecordingRoot, String>,
-        read: &mut dyn FnMut(&str, usize) -> Result<Vec<u8>, String>,
+        read: &mut crate::raster::batch_place::ReadFile<'_>,
     ) -> Result<(), String> {
         if !self.sections.recordings.is_empty() {
             let root = root()?;

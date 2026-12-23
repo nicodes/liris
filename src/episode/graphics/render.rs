@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use serde_json::{Value, json};
 
@@ -362,12 +362,14 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
                         unreachable!("scene art belongs to a scene");
                     };
                     let named = |error| format!("Graphic {:?}: {error}", item.spec.id);
-                    if !painter.plans.contains_key(&pose.item) {
-                        let board = scene.artboard.as_deref();
-                        let plan = PngPlan::new(&art.document, board, art.scale, None);
-                        painter.plans.insert(pose.item, plan.map_err(named)?);
-                    }
-                    let plan = &painter.plans[&pose.item];
+                    let plan = match painter.plans.entry(pose.item) {
+                        Entry::Occupied(plan) => plan.into_mut(),
+                        Entry::Vacant(place) => {
+                            let board = scene.artboard.as_deref();
+                            let plan = PngPlan::new(&art.document, board, art.scale, None);
+                            place.insert(plan.map_err(named)?)
+                        }
+                    };
                     let pixels = if art.document.timeline.is_some() {
                         art.document
                             .at_frame(pose.step)

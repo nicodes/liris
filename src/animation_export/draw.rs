@@ -86,6 +86,9 @@ pub(crate) struct Scene<'d, 'a> {
     pub(crate) captions: Option<&'d str>,
 }
 
+/// Makes the item with this number.
+type DrawItem<'a, T> = dyn Fn(&mut T, u32) -> Result<Vec<u8>, String> + Sync + 'a;
+
 /// Makes `count` items on several threads and calls `sink` with each of them in
 /// order. `tools` runs one time on each thread, and `draw` gets its result. The
 /// output does not depend on the number of jobs. At most two items for each job
@@ -94,7 +97,7 @@ pub(crate) fn in_order<T>(
     count: u32,
     jobs: u32,
     tools: &(dyn Fn() -> Result<T, String> + Sync),
-    draw: &(dyn Fn(&mut T, u32) -> Result<Vec<u8>, String> + Sync),
+    draw: &DrawItem<'_, T>,
     cancelled: &dyn Fn() -> Result<(), String>,
     sink: &mut dyn FnMut(u32, Vec<u8>) -> Result<(), String>,
 ) -> Result<(), String> {
