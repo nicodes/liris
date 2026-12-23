@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use crate::{AnimationOptions, Document, WavDepth, audio::recording_pcm16_wav};
+use crate::{AnimationOptions, Document, Mp4Options, WavDepth, audio::recording_pcm16_wav};
 
 use super::CodecTools;
 
