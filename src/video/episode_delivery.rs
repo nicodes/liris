@@ -1,7 +1,7 @@
 use std::{fs::File, io::Read, path::Path};
 
 use liris::{
-    recordings::RecordingRoot,
+    ProjectFile,
     render_queue::episode::{DeliveryCaptionCue, EpisodeRenderQueue, delivery_preset},
 };
 use serde::Deserialize;
@@ -29,7 +29,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "verify-episode-delivery" => Some(json!({
             "verb":verb,"syntax":"liris video verify-episode-delivery PROJECT JOB_ID [--media-root DIR] [--candidate FILE.mp4] [--caption-timing FILE.json]",
             "arguments":[argument("project","project-file",true),argument("job_id","episode-render-job-id",true)],
-            "options":[option("media-root","local-directory (defaults to LIRIS_MEDIA_ROOT)",false),
+            "options":[option("media-root",crate::video::MEDIA_ROOT,false),
                 option("candidate","downloaded-local-mp4-copy",false),option("caption-timing","bounded-json-array",false)],
             "behavior":"Verify the approved revision, original identities, download bytes, and fully decoded picture and sound against the delivery preset. Reports advisory whole-master post-encode loudness and true peak against any saved mix references.",
             "examples":["liris video verify-episode-delivery review.json JOB_ID --candidate downloaded.mp4"],
@@ -98,10 +98,9 @@ pub(crate) fn execute(
     candidate: Option<&Path>,
     root: Option<&Path>,
 ) -> Result<Value> {
-    let root = match root {
-        Some(path) => RecordingRoot::new(path),
-        None => RecordingRoot::from_env(),
-    };
+    let file = ProjectFile::new(project);
+    let document = file.read().map_err(|error| error.to_string())?.document;
+    let root = file.recording_root(&document, root);
     let queue = EpisodeRenderQueue::new(project)?;
     let root_warning = root.as_ref().err().cloned();
     let mut report = queue.verify_delivery(

@@ -793,7 +793,7 @@ fn api() -> Value {
     help["recordings"] = json!({
         "endpoint":"POST [PROJECT_PREFIX]/recordings?revision=N",
         "preview":{"endpoint":"POST [PROJECT_PREFIX]/recording-preview?revision=N","example":{"id":"recording-id","time":"12.125","duration_ms":500,"representation":"original"},"time":"Supply decimal or rational seconds as time or a zero-based project frame as frame. The response includes a timestamped base64 PNG and a bounded base64 stereo WAV when available. Choose original, proxy, or proxy-or-original for explicit fallback."},
-        "media_root":"The local Studio process reads LIRIS_MEDIA_ROOT. Paths in requests are root-relative.",
+        "media_root":"Studio finds linked recordings in the folder that the project keeps, LIRIS_MEDIA_ROOT or the project folder. New paths in requests are relative to LIRIS_MEDIA_ROOT.",
         "actions":{
             "list":{},"browse":{"path":""},"probe":{"path":"take.mp4"},
             "attach":{"path":"take.mp4","id":"optional-custom-id"},"status":{"id":"recording-id"},
@@ -818,7 +818,7 @@ fn api() -> Value {
         "endpoint":"POST [PROJECT_PREFIX]/episode-thumbnail?revision=N",
         "actions":["preview","create","read","crop"],
         "preview":{"action":"preview","frame":0},
-        "media_root":"The local Studio process uses LIRIS_MEDIA_ROOT for original media.",
+        "media_root":"Studio finds original media in the folder that the project keeps, LIRIS_MEDIA_ROOT or the project folder.",
     });
     help["brand_kit"] = json!({
         "endpoint":"POST [PROJECT_PREFIX]/brand-kit?revision=N",

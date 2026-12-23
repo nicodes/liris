@@ -18,7 +18,7 @@ pub use picture::PictureHoldPreview;
 mod timing;
 mod word_timing;
 pub use speech::{SpeechEvidence, SpeechPause, SpeechSearch, SpeechSearchResults, SpeechSelection};
-pub(crate) use timing::picture_source_phase;
+pub(crate) use timing::{check_dissolve_handles, picture_source_phase};
 pub use word_timing::{TimingKind, WordTimingQuery, WordTimingReport};
 
 use std::{collections::HashSet, sync::Arc};
@@ -44,10 +44,22 @@ pub struct SourceRange {
 impl SourceRange {
     fn validate(&self, doc: &Document) -> Result<(), String> {
         let source = doc.recording(&self.recording)?;
-        if self.start_us >= self.end_us || self.end_us > source.duration_us {
+        let seconds = |us: u64| us as f64 / 1e6;
+        if self.start_us >= self.end_us {
             return Err(format!(
-                "Range {}–{} µs falls outside recording {:?} or has no duration",
-                self.start_us, self.end_us, self.recording
+                "Range {} to {} s of recording {:?} has no length",
+                seconds(self.start_us),
+                seconds(self.end_us),
+                self.recording
+            ));
+        }
+        if self.end_us > source.duration_us {
+            return Err(format!(
+                "Range {} to {} s goes past the end of recording {:?} at {} s",
+                seconds(self.start_us),
+                seconds(self.end_us),
+                self.recording,
+                seconds(source.duration_us)
             ));
         }
         Ok(())
@@ -1135,8 +1147,11 @@ impl EpisodeDraft {
 fn check_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Result<(), String> {
     let mut seen = HashSet::new();
     for id in ids {
-        if id.len() > 128 || !crate::valid_layer_id(id) || !seen.insert(id) {
-            return Err(format!("Invalid or duplicate episode ID {id:?}"));
+        if id.len() > 128 || !crate::valid_layer_id(id) {
+            return Err(format!("Invalid episode ID {id:?}"));
+        }
+        if !seen.insert(id) {
+            return Err(format!("Two choices have the ID {id:?}"));
         }
         if seen.len() > MAX_EPISODE_CLIPS {
             return Err(format!(

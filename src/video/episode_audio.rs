@@ -11,7 +11,7 @@ use liris::{
         EPISODE_SAMPLE_RATE,
         audio::{EpisodeAudioPreview, EpisodeAudioSettings, preview_episode_audio},
     },
-    recordings::{RECORDING_PREVIEW_MAX_MS, RecordingRoot},
+    recordings::RECORDING_PREVIEW_MAX_MS,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -106,11 +106,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         options.extend([
             option("from-sample", "nonnegative-48-khz-program-sample", true),
             option("duration-ms", "1..2000 (default 1000)", false),
-            option(
-                "media-root",
-                "local-directory (defaults to LIRIS_MEDIA_ROOT)",
-                false,
-            ),
+            option("media-root", crate::video::MEDIA_ROOT, false),
             option("output", "json|dry|processed", false),
         ]);
     }
@@ -261,11 +257,9 @@ fn execute(
     } = request
     {
         require_revision()?;
-        let root = match root {
-            Some(path) => RecordingRoot::new(path),
-            None => RecordingRoot::from_env(),
-        }
-        .map_err(invalid)?;
+        let root = project
+            .recording_root(&snapshot.document, root)
+            .map_err(invalid)?;
         let preview = preview_episode_audio(
             &snapshot.document,
             &root,

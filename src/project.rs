@@ -2955,27 +2955,10 @@ impl ProjectFile {
     pub fn read(&self) -> Result<Snapshot, ProjectError> {
         let mut snapshot = self.load().map(StoredProject::into_snapshot)?;
         if snapshot.document.has_footage() {
-            snapshot.document.set_media_folders(self.media_folders());
+            let folders = self.media_folders(&snapshot.document);
+            snapshot.document.set_media_folders(folders);
         }
         Ok(snapshot)
-    }
-
-    /// Where linked recordings are looked up: LIRIS_MEDIA_ROOT, then the project's own folder.
-    pub fn media_folders(&self) -> Vec<PathBuf> {
-        let root = std::env::var_os("LIRIS_MEDIA_ROOT")
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from);
-        let own = std::path::absolute(&self.path)
-            .ok()
-            .and_then(|path| path.parent().map(Path::to_path_buf));
-        let mut folders: Vec<PathBuf> = Vec::new();
-        for folder in root.into_iter().chain(own) {
-            let folder = fs::canonicalize(&folder).unwrap_or(folder);
-            if !folders.contains(&folder) {
-                folders.push(folder);
-            }
-        }
-        folders
     }
 
     /// Publishes reviewed print proof bytes under the project revision lock.
@@ -3386,8 +3369,9 @@ impl ProjectFile {
     pub fn build_episode(
         &self,
         expected_revision: Option<u64>,
-        plan: crate::episode::EpisodePlan,
+        mut plan: crate::episode::EpisodePlan,
     ) -> Result<(u64, crate::episode::EpisodeBuild), ProjectError> {
+        plan.keep_media_root(|root| self.relative_media_root(root));
         let snapshot = match self.read() {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -3425,10 +3409,7 @@ impl ProjectFile {
         edit: crate::episode::EpisodeEdit,
         media_root: Option<&Path>,
     ) -> Result<Snapshot, ProjectError> {
-        use crate::{
-            episode::EpisodeEdit,
-            recordings::{RecordingRoot, RecordingStatus},
-        };
+        use crate::{episode::EpisodeEdit, recordings::RecordingStatus};
         if !matches!(
             &edit,
             EpisodeEdit::ReplaceSource { .. }
@@ -3460,11 +3441,9 @@ impl ProjectFile {
         if recordings.is_empty() {
             return self.update(Some(revision), ProjectEdit::Episode(Box::new(edit)));
         }
-        let root = match media_root {
-            Some(path) => RecordingRoot::new(path),
-            None => RecordingRoot::from_env(),
-        }
-        .map_err(ProjectError::InvalidEdit)?;
+        let root = self
+            .recording_root(&snapshot.document, media_root)
+            .map_err(ProjectError::InvalidEdit)?;
         for source in recordings {
             let message = match root.status(source) {
                 RecordingStatus::Available => continue,

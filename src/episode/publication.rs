@@ -246,8 +246,13 @@ impl Publication {
             return Err("Episode delivery adjustments exceed their limits".into());
         }
         for (id, correction) in &self.captions {
-            if !valid_copy(id, 192, false) || !valid_basis(&correction.basis) {
-                return Err("Invalid caption correction ID or source basis".into());
+            if !valid_copy(id, 192, false) {
+                return Err(format!("Caption correction {id:?} has an invalid ID"));
+            }
+            if !valid_basis(&correction.basis) {
+                return Err(format!(
+                    "Caption correction {id:?} has an invalid source basis"
+                ));
             }
             captions::validate_text(&correction.text)?;
         }

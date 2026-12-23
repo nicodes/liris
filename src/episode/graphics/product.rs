@@ -73,23 +73,49 @@ fn valid_digest(hash: &str) -> bool {
             .all(|digit| digit.is_ascii_digit() || (b'a'..=b'f').contains(&digit))
 }
 
-fn valid_picture(width: u32, height: u32, view: &str) -> bool {
-    (16..=1920).contains(&width)
-        && (16..=1080).contains(&height)
-        && matches!(view, "material" | "shaded" | "color")
+fn validate_view(label: &str, camera: &str, size: [u32; 2], view: &str) -> Result<(), String> {
+    if !valid_label(label) {
+        return Err(format!(
+            "source_label {label:?} must be 1 to 160 bytes of text without a line break, /, \\ or :"
+        ));
+    }
+    if camera.trim().is_empty() || camera.len() > 128 {
+        return Err(format!("camera {camera:?} must be 1 to 128 bytes of text"));
+    }
+    for (field, value, most) in [("width", size[0], 1920), ("height", size[1], 1080)] {
+        if !(16..=most).contains(&value) {
+            return Err(format!(
+                "{field} is {value}, the limits are 16 to {most} pixels"
+            ));
+        }
+    }
+    if !matches!(view, "material" | "shaded" | "color") {
+        return Err(format!("view {view:?} is not material, shaded or color"));
+    }
+    Ok(())
 }
 
 impl ProductInsert {
     pub(super) fn validate(&self) -> Result<(), String> {
-        if !valid_label(&self.source_label)
-            || self.camera.trim().is_empty()
-            || self.camera.len() > 128
-            || !matches!(self.projection.as_str(), "perspective" | "ortho")
-            || !valid_picture(self.width, self.height, &self.view)
-            || !valid_digest(&self.source_sha256)
-            || !valid_digest(&self.asset)
-        {
-            return Err("Invalid saved product insert identity, camera or dimensions".into());
+        validate_view(
+            &self.source_label,
+            &self.camera,
+            [self.width, self.height],
+            &self.view,
+        )?;
+        if !matches!(self.projection.as_str(), "perspective" | "ortho") {
+            return Err(format!(
+                "projection {:?} is not perspective or ortho",
+                self.projection
+            ));
+        }
+        for (field, digest) in [
+            ("source_sha256", &self.source_sha256),
+            ("asset", &self.asset),
+        ] {
+            if !valid_digest(digest) {
+                return Err(format!("{field} {digest:?} is not a SHA-256 digest"));
+            }
         }
         Ok(())
     }
@@ -97,13 +123,12 @@ impl ProductInsert {
 
 impl PreparedProduct {
     pub fn render(snapshot: &Snapshot, request: &ProductRender) -> Result<Self, String> {
-        if !valid_label(&request.source_label)
-            || !valid_picture(request.width, request.height, &request.view)
-            || request.camera.trim().is_empty()
-            || request.camera.len() > 128
-        {
-            return Err("Choose a plain source label, saved camera, material/shaded/color view and 16×16 to 1920×1080 dimensions".into());
-        }
+        validate_view(
+            &request.source_label,
+            &request.camera,
+            [request.width, request.height],
+            &request.view,
+        )?;
         let options = SculptRenderOptions {
             width: request.width,
             height: request.height,

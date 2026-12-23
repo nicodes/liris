@@ -32,7 +32,8 @@ impl RecordingRoot {
             return Err("Choose a local recording directory".into());
         }
         let absolute = std::path::absolute(path).map_err(super::local_error)?;
-        let directory = platform::Directory::root(&absolute).map_err(super::local_error)?;
+        let directory = platform::Directory::root(&absolute)
+            .map_err(|error| format!("Recording folder: {error}"))?;
         let selected = std::fs::canonicalize(absolute).map_err(super::local_error)?;
         Ok(Self {
             directory,
@@ -41,10 +42,15 @@ impl RecordingRoot {
     }
 
     pub fn from_env() -> Result<Self, String> {
-        let path = env::var_os("LIRIS_MEDIA_ROOT")
+        Self::given_by_env()
+            .ok_or("Give the folder of the recordings with --media-root DIR or LIRIS_MEDIA_ROOT")?
+    }
+
+    /// The folder in `LIRIS_MEDIA_ROOT`, if it is set.
+    pub fn given_by_env() -> Option<Result<Self, String>> {
+        env::var_os("LIRIS_MEDIA_ROOT")
             .filter(|path| !path.is_empty())
-            .ok_or("Choose a recording root with LIRIS_MEDIA_ROOT")?;
-        Self::new(path)
+            .map(Self::new)
     }
 
     /// Lists immediate folders and MP4 or MOV files without reading file contents.
@@ -114,7 +120,7 @@ impl RecordingRoot {
 }
 
 impl RecordingRoot {
-    pub(super) fn selected(&self) -> &Path {
+    pub(crate) fn selected(&self) -> &Path {
         &self.selected
     }
 
@@ -245,7 +251,7 @@ mod platform {
             fd::{AsRawFd, FromRawFd, IntoRawFd},
             unix::ffi::OsStrExt,
         },
-        path::{Component, Path},
+        path::{Component, Path, PathBuf},
     };
 
     use super::{MAX_DIRECTORY_SCAN, scan_limit, unsafe_entry};
@@ -253,16 +259,51 @@ mod platform {
     pub(super) struct Directory(File);
 
     impl Directory {
+        /// Opens each folder on the way, so no name of the path can be a symbolic link.
+        /// `..` returns to the folder that was opened before.
         pub(super) fn root(path: &Path) -> io::Result<Self> {
-            let mut dir = Self(File::open("/")?);
+            let mut way = vec![Self(File::open("/")?)];
+            let mut at = PathBuf::from("/");
             for component in path.components() {
                 match component {
-                    Component::RootDir => {}
-                    Component::Normal(name) => dir = dir.child(name)?,
-                    _ => return Err(unsafe_entry()),
+                    Component::RootDir | Component::CurDir => {}
+                    Component::ParentDir => {
+                        if at.pop() {
+                            way.pop();
+                        }
+                    }
+                    Component::Normal(name) => {
+                        at.push(name);
+                        let folder = way.last().expect("the root stays open");
+                        let next = folder
+                            .child(name)
+                            .map_err(|error| folder.explain(name, &at, error))?;
+                        way.push(next);
+                    }
+                    Component::Prefix(_) => return Err(unsafe_entry()),
                 }
             }
-            Ok(dir)
+            Ok(way.pop().expect("the root stays open"))
+        }
+
+        /// Says which part of a path cannot be a recording folder, and why.
+        fn explain(&self, name: &OsStr, at: &Path, error: io::Error) -> io::Error {
+            let at = at.display();
+            let kind = CString::new(name.as_bytes())
+                .ok()
+                .and_then(|name| self.kind(&name).ok());
+            let reason = match kind {
+                Some(libc::S_IFLNK) => format!(
+                    "{at} is a symbolic link. Give the path of the folder that it points to"
+                ),
+                Some(libc::S_IFDIR) => format!("{at}: {error}"),
+                Some(_) => format!("{at} is not a folder"),
+                None if error.kind() == io::ErrorKind::NotFound => {
+                    format!("{at} does not exist")
+                }
+                None => format!("{at}: {error}"),
+            };
+            io::Error::new(error.kind(), reason)
         }
 
         pub(super) fn descend(&self, parts: &[&str]) -> io::Result<Self> {
@@ -489,9 +530,9 @@ mod platform {
             for component in path.components() {
                 match component {
                     Component::Prefix(_) => current.path.push(component.as_os_str()),
-                    Component::RootDir | Component::Normal(_) => {
-                        current.push(component.as_os_str())?
-                    }
+                    Component::RootDir | Component::Normal(_) => current
+                        .push(component.as_os_str())
+                        .map_err(|error| explain(&current.path, error))?,
                     _ => return Err(unsafe_entry()),
                 }
             }
@@ -594,6 +635,20 @@ mod platform {
             }
             Ok(entries)
         }
+    }
+
+    /// Says which part of a path cannot be a recording folder, and why.
+    fn explain(path: &Path, error: io::Error) -> io::Error {
+        let at = path.display();
+        let reason = match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_attributes() & REPARSE_POINT != 0 => format!(
+                "{at} is a symbolic link or a junction. Give the path of the folder that it points to"
+            ),
+            Ok(meta) if !meta.is_dir() => format!("{at} is not a folder"),
+            Err(_) if error.kind() == io::ErrorKind::NotFound => format!("{at} does not exist"),
+            _ => format!("{at}: {error}"),
+        };
+        io::Error::new(error.kind(), reason)
     }
 
     fn open_shared(path: &Path, directory: bool, share_mode: u32) -> io::Result<File> {

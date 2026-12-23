@@ -97,11 +97,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         option("if-revision", "nonnegative-integer", true),
     ];
     let root = if verb == "preview-speech-range" {
-        options.push(option(
-            "media-root",
-            "local-directory (defaults to LIRIS_MEDIA_ROOT)",
-            false,
-        ));
+        options.push(option("media-root", crate::video::MEDIA_ROOT, false));
         " [--media-root DIR]"
     } else {
         ""

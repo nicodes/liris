@@ -411,7 +411,7 @@ fn render_frames(path: &str, args: &[String]) -> Result<Value> {
         "output":output,"first":first,"last":last,"frames":last - first + 1,
         "width":options.width,"height":options.height,"view":options.view,"bytes":bytes,
         "fps":[clock.numerator,clock.denominator],"revision":snapshot.revision,
-        "next":format!("liris video {place} FILM.json LAYER {output} --start 0"),
+        "next":format!("liris video {place} FILM.json LAYER {} --start 0", crate::video::shell_word(output)),
     }))
 }
 
