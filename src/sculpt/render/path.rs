@@ -737,7 +737,7 @@ impl Document {
             .as_deref()
             .map(|name| self.camera_pose(name))
             .transpose()?;
-        let camera = Camera::new(settings.config(pose)?);
+        let mut config = settings.config(pose)?;
         let default = LightSetup::path_default();
         let setup = settings
             .lighting
@@ -746,6 +746,8 @@ impl Document {
             .transpose()?
             .unwrap_or(&default);
         let mut tracer = Tracer::new(self, setup, cancelled)?;
+        config.aim(tracer.geometry.center, tracer.geometry.radius)?;
+        let camera = Camera::new(config);
         tracer.geometry.materials.lighting =
             Some(Box::new(super::material::Lighting::new(&camera.config)));
         let [width, height] = [camera.config.width, camera.config.height];
@@ -792,6 +794,7 @@ impl Document {
                 zoom: saved.zoom,
                 target: saved.target,
                 distance: saved.distance,
+                eye: saved.eye,
                 ..settings.clone()
             },
         );

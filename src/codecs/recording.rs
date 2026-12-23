@@ -23,6 +23,8 @@ pub(crate) struct Metadata {
     pub video_pts_bounds: Option<(i64, i64)>,
     pub audio: Option<RecordingAudio>,
     pub color: RecordingColor,
+    /// Whether the pictures have transparent parts, as in ProRes 4444 with alpha.
+    pub alpha: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +112,7 @@ struct Stream {
     time_base: String,
     avg_frame_rate: String,
     sample_aspect_ratio: Option<String>,
+    pix_fmt: Option<String>,
     color_space: Option<String>,
     color_range: Option<String>,
     color_primaries: Option<String>,
@@ -217,7 +220,7 @@ impl CodecTools {
             "-analyzeduration", "5000000",
             "-show_format", "-show_streams",
             "-show_entries",
-            "format=duration,start_time:stream=index,codec_type,width,height,time_base,start_pts,duration_ts,avg_frame_rate,sample_aspect_ratio,color_space,color_range,color_primaries,color_transfer,sample_rate,channels:stream_disposition=attached_pic:stream_side_data=rotation",
+            "format=duration,start_time:stream=index,codec_type,width,height,time_base,start_pts,duration_ts,avg_frame_rate,sample_aspect_ratio,pix_fmt,color_space,color_range,color_primaries,color_transfer,sample_rate,channels:stream_disposition=attached_pic:stream_side_data=rotation",
             "-of", "json",
             "-i", "fd:",
         ]);
@@ -290,6 +293,7 @@ impl CodecTools {
                 },
             ),
             audio,
+            alpha: video.pix_fmt.as_deref().is_some_and(has_alpha),
             color: RecordingColor {
                 aspect_ratio: video.sample_aspect_ratio.clone(),
                 matrix: video.color_space.clone(),
@@ -299,6 +303,15 @@ impl CodecTools {
             },
         })
     }
+}
+
+/// FFmpeg names each pixel format with alpha after its planes.
+fn has_alpha(format: &str) -> bool {
+    [
+        "yuva", "ayuv", "gbrap", "rgba", "bgra", "argb", "abgr", "ya8", "ya16",
+    ]
+    .iter()
+    .any(|start| format.starts_with(start))
 }
 
 fn signed_us(decimal: &str) -> Option<i64> {
