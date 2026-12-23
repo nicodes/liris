@@ -800,13 +800,13 @@ mod tests {
             };
             decoded(&document.render_mesh_png(&options).unwrap()).2
         };
-        // The room lies behind the post, which has another color there.
+        // Of all that this camera sees in the room, only the post has its color.
         let [alone, inside] = [shot(&post, "Post"), shot(&both, "Same")];
-        let background = inside[..4].to_vec();
+        let color = pixel(&inside, 109, 54, 48);
         let differs = alone
             .chunks_exact(4)
             .zip(inside.chunks_exact(4))
-            .filter(|(alone, inside)| (alone[3] == 255) != (*inside != background))
+            .filter(|(alone, inside)| (alone[3] == 255) != (*inside == color))
             .count();
         let covered = alone
             .chunks_exact(4)
