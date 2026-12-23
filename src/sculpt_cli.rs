@@ -494,12 +494,14 @@ pub(super) const USD_ZIP_MEDIA_TYPE: &str = "application/zip";
 const EXPORT_FORMATS: &[&str] = &["obj", "glb", "usdz", "usd", "usda"];
 pub(super) const EXPORT_SYNTAX: &str = "OUTPUT.obj|OUTPUT.glb|OUTPUT.usd|OUTPUT.usda|OUTPUT.usdz|- [--format obj|glb|usd|usda|usdz] [--if-revision N]";
 
+const ATLAS_PICTURES: &str = "A texture that fills its material goes out as its original picture and does not count. Materials with the same pictures share one copy. The limits are for the other pictures: more than one tile in a material, a transparent texture on a surface without a cutout, roughness and metallic, normal and occlusion.";
+
 pub(super) fn glb_help() -> Value {
     json!({
         "route":"GET [PROJECT_PREFIX]/export.glb?revision=N",
         "media_type":GLB_MEDIA_TYPE,
         "maximum_output_bytes":liris::GLB_MAX_BYTES,
-        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
+        "atlas_limits":{"pictures":ATLAS_PICTURES,"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
         "file_response":["revision","output","bytes","format"],
         "scope":"Exports transformed mesh geometry with material groups and embedded PNG atlases. Base-color alpha is baked over the fallback material color for opaque output. Roughness and metallic are exported as linear data in the green and blue channels of a packed PNG when a scalar channel is present.",
         "formats":"A .glb filename selects binary glTF. Raw stdout defaults to OBJ. Use --format glb with - for binary glTF on stdout. Existing destinations are protected."
@@ -513,7 +515,7 @@ pub(super) fn scene_glb_help() -> Value {
         "media_type":GLB_MEDIA_TYPE,
         "maximum_output_bytes":liris::GLB_MAX_BYTES,
         "maximum_metadata_bytes":2 * 1024 * 1024,
-        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432},
+        "atlas_limits":{"pictures":ATLAS_PICTURES,"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432},
         "file_response":["revision","output","bytes","format","scene"],
         "scope":"Exports visible objects and their hierarchy as static Y-up geometry in meters. Object modifiers and rig deformation are baked. Use --frame to bake one exact animation frame. Hidden evaluator operands are excluded from geometry. Embedded textures include composited base color and packed roughness and metallic. The scene summary counts omitted tangent normal and ambient occlusion maps. Cameras, lighting, animation tracks and editable texture layers stay in the native project."
     })
@@ -601,7 +603,7 @@ pub(super) fn usd_help() -> Value {
         "studio_media_type":USD_ZIP_MEDIA_TYPE,
         "encodings":{"usd":"usda","usda":"usda"},
         "maximum_output_bytes":liris::USD_MAX_BYTES,
-        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
+        "atlas_limits":{"pictures":ATLAS_PICTURES,"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
         "file_response":["revision","output","bytes","format","assets"],
         "scope":"Writes an editable standalone USDA scene with evaluated Y-up mesh geometry, normals, UVs, material bindings, opaque base color, roughness, metallic and assigned tangent normals and occlusion. PNG textures are saved in a relative companion directory when present. The normal and occlusion atlases retain 16-bit linear samples.",
         "formats":"Use a .usd or .usda destination. Use --format usd with - for a mesh that has no texture assets. Studio downloads a ZIP of model.usd and any companion textures. Extract it before opening the layer. Existing destinations are protected."
@@ -613,7 +615,7 @@ pub(super) fn usdz_help() -> Value {
         "route":"GET [PROJECT_PREFIX]/export.usdz?revision=N",
         "media_type":USDZ_MEDIA_TYPE,
         "maximum_output_bytes":liris::USDZ_MAX_BYTES,
-        "atlas_limits":{"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
+        "atlas_limits":{"pictures":ATLAS_PICTURES,"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
         "file_response":["revision","output","bytes","format"],
         "scope":"Exports a portable USDZ with a USDA root layer, evaluated Y-up mesh geometry, indexed triangles, normals, UVs, material bindings, and embedded PNG atlas textures. Base color is opaque. Optional roughness and metallic are sampled from green and blue channels of a linear PNG. Assigned normal and occlusion maps are omitted.",
         "formats":"A .usdz filename selects USDZ. Use --format usdz with - for USDZ on stdout. Existing destinations are protected."
