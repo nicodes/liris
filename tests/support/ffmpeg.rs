@@ -1,4 +1,5 @@
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -19,7 +20,13 @@ pub fn ffmpeg() -> Option<PathBuf> {
     let missing =
         "this test needs FFmpeg and FFprobe on PATH, or in LIRIS_FFMPEG and LIRIS_FFPROBE";
     assert!(std::env::var_os("CI").is_none(), "In CI, {missing}");
-    eprintln!("Skipped: {missing}");
+    // Cargo hides what `eprintln!` writes in a test that passes.
+    let thread = std::thread::current();
+    let _ = writeln!(
+        std::io::stderr(),
+        "Skipped {}: {missing}",
+        thread.name().unwrap_or("a test")
+    );
     None
 }
 
