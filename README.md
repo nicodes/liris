@@ -47,7 +47,7 @@ Each command opens the specified project. Coordinates are pixels from the upper 
 
 Paths are stored as absolute M, L, Q, C and Z commands with local coordinates. `--d` accepts any SVG path data, and `--points` draws a smooth curve through places; see [Draw with points and ink](#draw-with-points-and-ink). Segment indices count every command from zero, including M and Z. Point indices count coordinate pairs within a segment from zero. The last pair is the anchor. Earlier pairs are control points. Set the fill and stroke separately using hex colors or `none`. Use `liris draw describe VERB` for structured command details.
 
-The [Liris documentation site](https://nicodes.github.io/liris/) includes editable projects and examples for all seven workspaces. To update the site, edit the generator and example sources in `docs-src/`. On Linux with Python 3.10 or later, run `python3 docs-src/build.py` after `mise run build`. Review the generated `docs/` directory and run `python3 docs-src/build.py --check` to verify it against a fresh build.
+The [Liris documentation site](https://nicodes.github.io/liris/) includes editable projects and examples for all seven workspaces. To change the site, edit the generator and example sources in `docs-src/`. On Linux with Python 3.10 or later, run `python3 docs-src/build.py` after `mise run build`. It builds and verifies the site in `.artifacts/site`. GitHub publishes the site after each change on `main`.
 
 ## Open Studio
 
