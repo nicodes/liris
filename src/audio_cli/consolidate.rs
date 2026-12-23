@@ -17,7 +17,7 @@ pub(crate) fn describe(verb: &str) -> Value {
         "examples": [format!("liris audio {verb} session.json consolidated --track audio-1 --from 0 --to 3840 --if-revision 4")],
         "tracks": "Use strip-silence-tracks to read stable track IDs and sample extents.",
         "behavior": "Create one editable float32 clip on the same track, including gaps and clip gain and fades. Track and master processing stay live, and Undo restores the source clips. Preview returns the surviving source offsets and fade phases without saving.",
-        "limits": "Same-channel unmuted PCM clips on one unlocked Audio track, up to 16 MiB normalized WAV. Video timelines and linked or provenance-bearing clips are refused. Cuts through retained fades require unchanged mixer input by default. Explicit float32 rounding permits at most 0.000001 full scale error at mixer input. Preview reports the measured peak. Retained source samples and fade phases stay exact. Trim, split, repeat, strip silence and linking to picture require replacing or clearing the retained fade fragment first."
+        "limits": "Same-channel unmuted PCM clips on one unlocked Audio track, up to 1 GiB normalized WAV. Video timelines and linked or provenance-bearing clips are refused. Cuts through retained fades require unchanged mixer input by default. Explicit float32 rounding permits at most 0.000001 full scale error at mixer input. Preview reports the measured peak. Retained source samples and fade phases stay exact. Trim, split, repeat, strip silence and linking to picture require replacing or clearing the retained fade fragment first."
     })
 }
 

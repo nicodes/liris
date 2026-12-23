@@ -17852,7 +17852,8 @@ async function removeVideoKey() {
 }
 
 const AUDIO_MAX_FRAME = 8_388_597
-const AUDIO_FILE_MAX_BYTES = 16 * 1024 * 1024
+const AUDIO_FILE_MAX_BYTES = 1024 * 1024 * 1024
+const M4A_FILE_MAX_BYTES = 32 * 1024 * 1024
 const wavDepthLabels = {'16': '16-bit PCM', '24': '24-bit PCM', '32f': '32-bit float'}
 const wavSampleBytes = {'16': 2, '24': 3, '32f': 4}
 const wavMaxFrames = depth => Math.floor((32 * 1024 * 1024 - (depth === '32f' ? 56 : 44)) / (2 * wavSampleBytes[depth]))
@@ -20764,13 +20765,13 @@ async function applyBrowserBeatSample(file, revision, voice, root) {
 
 async function saveAudioFile(file, place, placement, reportError=say) {
   if (!file || importing || busy || place && !placement) return
-  if (!file.size || file.size > 2 * AUDIO_FILE_MAX_BYTES) { reportError('Choose a nonempty recording of at most 32 MiB.'); return }
+  if (!file.size || file.size > AUDIO_FILE_MAX_BYTES) { reportError('Choose a nonempty recording of at most 1 GiB.'); return }
   importing = true
   let placing = false
   try {
     const signature = await audioSignature(file)
     if (!signature) { reportError('Could not read the audio header. Choose WAV, BWF, AIFF, FLAC or M4A.'); return }
-    if (signature !== 'm4a' && file.size > AUDIO_FILE_MAX_BYTES) { reportError('Choose a recording of at most 16 MiB.'); return }
+    if (signature === 'm4a' && file.size > M4A_FILE_MAX_BYTES) { reportError('Choose an M4A recording of at most 32 MiB.'); return }
     if (busy || drag) return
     const format = signature==='aifc'?'aiff':signature
     const options = {method: 'POST', headers: {'Content-Type': format === 'm4a' ? 'audio/mp4' : 'audio/' + format}, body: file}

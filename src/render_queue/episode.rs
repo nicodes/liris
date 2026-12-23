@@ -316,7 +316,11 @@ impl EpisodeRenderQueue {
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
         let path = self.root.join(&id);
-        let data = serde_json::to_vec(&snapshot.document).map_err(json_error)?;
+        private_dir(&path).map_err(io_error)?;
+        let sounds = path.join(super::SOUNDS);
+        let data = snapshot.document.to_snapshot(&sounds).inspect_err(|_| {
+            let _ = fs::remove_dir_all(&path);
+        })?;
         let job = EpisodeRenderJob {
             id,
             version: VERSION,
@@ -336,7 +340,6 @@ impl EpisodeRenderQueue {
             pcm_mastering: None,
             mastering_active: false,
         };
-        private_dir(&path).map_err(io_error)?;
         if let Err(error) =
             write(&path.join("snapshot.json"), &data, false).and_then(|()| save(&path, &job))
         {
@@ -659,7 +662,7 @@ fn render(
     if format!("{:x}", Sha256::digest(&snapshot)) != job.snapshot_sha256 {
         return Err("Episode snapshot changed after enqueue".into());
     }
-    let document: Document = serde_json::from_slice(&snapshot).map_err(json_error)?;
+    let document = Document::from_snapshot(&snapshot, &folder.join(super::SOUNDS))?;
     let program = program(&document)?;
     if job.mastering.is_some() && program.sample_count > mastering::MAX_SAMPLES {
         return Err("Full-program mastering supports episodes up to 12 hours".into());

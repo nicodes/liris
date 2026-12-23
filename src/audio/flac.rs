@@ -18,7 +18,7 @@ mod framing;
 pub const FLAC_IMPORT_MAX_BYTES: usize = WAV_IMPORT_MAX_BYTES;
 pub(super) const BLOCK: u32 = 4096;
 const SAMPLE_RATE_ERROR: &str = "FLAC sample rate must be exactly 44.1 or 48 kHz";
-const NORMALIZED_LIMIT: &str = "normalized FLAC audio exceeds the 16 MiB WAV asset limit";
+const NORMALIZED_LIMIT: &str = "normalized FLAC audio exceeds the 1 GiB WAV asset limit";
 
 impl WavDepth {
     /// Largest allowed stereo FLAC bounce in sample frames, or zero for float.
@@ -32,7 +32,7 @@ impl WavDepth {
 
 pub(super) fn normalize(bytes: &[u8]) -> Result<Wave, String> {
     if bytes.len() > FLAC_IMPORT_MAX_BYTES {
-        return Err("FLAC exceeds the 16 MiB input byte limit".into());
+        return Err("FLAC exceeds the 1 GiB input byte limit".into());
     }
     let (info, mut data) = framing::stream(bytes)?;
     let channels = info.channels as usize;

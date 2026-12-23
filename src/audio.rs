@@ -16,7 +16,7 @@ pub fn audition_sample(bytes: &[u8]) -> Result<(serde_json::Value, Vec<u8>), Str
             "channels":format.channels,"sample_rate":format.sample_rate,"frames":format.frames,
             "seconds":f64::from(format.frames)/f64::from(format.sample_rate),"depth":format.depth,
         }),
-        std::sync::Arc::unwrap_or_clone(placement.wave.bytes),
+        placement.wave.bytes.into_vec(),
     ))
 }
 
@@ -78,14 +78,14 @@ pub use recording::{
 
 use fade::Fade;
 pub(crate) use fade::{FadeShape, FadeSide};
-pub(crate) use pool::{WavePool, WaveRecord};
+pub(crate) use pool::{WavePool, WaveRecord, WaveRecords};
 use pool::{digest, valid_digest};
 pub use wav::WavDepth;
 pub(crate) use wav::speech_wav_frames;
 use wav::{Format, Wave, header};
 
 /// Maximum input or normalized size of an imported WAV.
-pub const WAV_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const WAV_IMPORT_MAX_BYTES: usize = 1024 * 1024 * 1024;
 
 pub(crate) fn recording_pcm16_wav(
     sample_rate: u32,
@@ -608,10 +608,7 @@ impl Document {
 
     /// Returns normalized WAV bytes for an asset referenced by a current clip.
     pub fn asset_wav(&self, asset: &str) -> Option<&[u8]> {
-        self.audio_assets
-            .0
-            .get(asset)
-            .map(|wave| wave.bytes.as_slice())
+        self.audio_assets.0.get(asset).map(|wave| &*wave.bytes)
     }
 
     pub(crate) fn has_aaf_mixer_edits(&self) -> bool {
@@ -1106,6 +1103,7 @@ impl Document {
             } else {
                 clip.effective_gain_db()
             };
+            wave.check()?;
             clips.push((clip, wave, 10_f64.powf(db / 20.0)));
         }
 
@@ -1856,5 +1854,5 @@ pub(crate) fn slide_wave(bytes: Vec<u8>, normalized: bool) -> Result<Vec<u8>, St
     {
         return Err("slide audio requires up to 120 seconds of 16-bit PCM WAV".into());
     }
-    Ok(std::sync::Arc::unwrap_or_clone(wave.bytes))
+    Ok(wave.bytes.into_vec())
 }

@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const MAX_JOBS: usize = 32;
+/// The folder of a job for the large sounds of its snapshot.
+const SOUNDS: &str = "sounds";
 const MAX_RANGE: u32 = 96;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -140,9 +142,12 @@ impl RenderQueue {
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
         let path = self.root.join(&id);
-        let data = serde_json::to_vec(&snapshot.document).map_err(|e| e.to_string())?;
-        let snapshot_sha256 = format!("{:x}", Sha256::digest(&data));
         private_dir(&path).map_err(|e| e.to_string())?;
+        let sounds = path.join(SOUNDS);
+        let data = snapshot.document.to_snapshot(&sounds).inspect_err(|_| {
+            let _ = fs::remove_dir_all(&path);
+        })?;
+        let snapshot_sha256 = format!("{:x}", Sha256::digest(&data));
         let job = RenderJob {
             id,
             revision,
@@ -157,8 +162,7 @@ impl RenderQueue {
             save(&path, &job)
         })();
         if stage.is_err() {
-            let _ = fs::remove_file(path.join("snapshot.json"));
-            let _ = fs::remove_dir(path);
+            let _ = fs::remove_dir_all(path);
         }
         stage?;
         Ok(job)
@@ -214,7 +218,7 @@ impl RenderQueue {
             if format!("{:x}", Sha256::digest(&data)) != job.snapshot_sha256 {
                 return Err("render snapshot changed after enqueue".into());
             }
-            let document: Document = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+            let document = Document::from_snapshot(&data, &path.join(SOUNDS))?;
             match job.spec.format {
                 RenderFormat::Png => document.at_frame(job.spec.from)?.render_png(None, 1, None),
                 RenderFormat::Apng => document.render_apng_cancellable(

@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use super::{MAX_FILE_BYTES, ProjectError, ProjectFile, store};
+use super::{MAX_FILE_BYTES, ProjectError, ProjectFile};
 
 /// Maximum UTF-8 byte length of a local project handoff note.
 pub const PROJECT_HANDOFF_MAX_BYTES: usize = 8 * 1024;
@@ -72,11 +72,11 @@ impl ProjectFile {
         project.revision = next;
         project.handoff = note;
         let history = (project.past.len(), project.future.len());
-        let bytes = project.encode(MAX_FILE_BYTES as usize)?;
+        let bytes = project.encode_file(MAX_FILE_BYTES as usize)?;
         if history != (project.past.len(), project.future.len()) {
             return Err(ProjectError::OutputTooLarge);
         }
-        store(self.path(), &bytes, true)?;
+        self.publish(&bytes, true)?;
         Ok(ProjectHandoff {
             revision: project.revision,
             note: project.handoff,

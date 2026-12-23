@@ -614,7 +614,7 @@ fn retime_wave(
     let stride = sample_bytes * usize::from(format.channels);
     let bytes = frames as usize * stride;
     if bytes + format.depth.header_bytes() > WAV_IMPORT_MAX_BYTES {
-        return Err("retimed soundtrack exceeds the 16 MiB audio budget".into());
+        return Err("retimed soundtrack exceeds the 1 GiB audio budget".into());
     }
     let samples_per_frame = f64::from(format.sample_rate) / fps;
     let (first, last) = retime.source_range();
