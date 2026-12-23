@@ -496,7 +496,8 @@ impl Probe {
             || picture.color_space.as_deref() != Some("bt709")
             || picture.color_primaries.as_deref() != Some("bt709")
             || picture.color_transfer.as_deref() != Some("bt709")
-            || picture.color_range.as_deref() != Some("tv")
+            // ProRes is always limited range. FFmpeg 6 does not report it.
+            || !matches!(picture.color_range.as_deref(), None | Some("tv"))
         {
             return Err(format!(
                 "ProRes output does not match the requested profile, alpha, dimensions, or Rec. 709 tags. ffprobe reports {picture:?}"
