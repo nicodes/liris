@@ -58,7 +58,15 @@ fn reflected(curve: Option<&TimingCurve>) -> Result<Option<TimingCurve>, String>
         Some(TimingCurve::Preset(preset)) => Some(TimingCurve::Preset(match preset {
             EasingPreset::EaseIn => EasingPreset::EaseOut,
             EasingPreset::EaseOut => EasingPreset::EaseIn,
-            other => *other,
+            EasingPreset::BackIn => EasingPreset::BackOut,
+            EasingPreset::BackOut => EasingPreset::BackIn,
+            EasingPreset::BounceOut | EasingPreset::Spring => {
+                return Err("A bounce or a spring inside the selected range cannot be reversed; choose another curve first".into());
+            }
+            EasingPreset::Linear
+            | EasingPreset::Hold
+            | EasingPreset::EaseInOut
+            | EasingPreset::BackInOut => *preset,
         })),
         Some(TimingCurve::Cubic([x1, y1, x2, y2])) => {
             Some(TimingCurve::Cubic([1.0 - x2, 1.0 - y2, 1.0 - x1, 1.0 - y1]))

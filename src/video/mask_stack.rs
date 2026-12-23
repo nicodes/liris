@@ -48,7 +48,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "syntax":format!("liris video {verb} PROJECT LAYER{suffix} --if-revision N"),
         "arguments":arguments,"options":options,
         "behavior":"Read or replace an ordered static mask stack. Rectangle and ellipse bounds use pixels relative to the picture layer's top left. Add makes coverage and subtract cuts it out. Add first starts transparent. Subtract first starts from full picture coverage. Apply saves one undoable edit. Preview writes a draft PNG to standard output.",
-        "limits":"Up to eight unique shape IDs per plain top-level picture layer. Shapes inherit the layer transform and intersect any existing keyed rectangle and track matte. Use [] to clear the stack. Animated shape geometry, feathering and editable exchange are unsupported.",
+        "limits":"Up to eight unique shape IDs per layer, group, symbol or composition. Shapes inherit its transform and intersect any existing keyed rectangle and track matte. Use [] to clear the stack. Animated shape geometry, feathering and editable exchange are unsupported.",
         "examples":[format!("liris video {verb} sequence.json badge{args}{flags}")],
         "batch_example":[{"op":"edit_motion","edit":{"kind":"set_mask_stack","layer":"badge","shapes":definition}}],
     }))

@@ -74,6 +74,9 @@ impl Expander<'_> {
                     raster.sampled_frame = None;
                 }
             }
+            for group in &mut source.groups {
+                group.keyframes.clear();
+            }
             let clip = definition.composition.then(|| {
                 let mut mask = layer.clone();
                 mask.id = self.next_id();
@@ -150,6 +153,7 @@ pub(super) fn group_from_instance(
     clip: Option<String>,
 ) -> Group {
     Group {
+        keyframes: Vec::new(),
         object_blend: None,
         id: layer.id,
         members,

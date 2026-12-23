@@ -107,7 +107,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         if output == "-" {
             return crate::write_binary_stdout(&proof[index]);
         }
-        liris::write_photo_action_preview(Path::new(output), &proof[index])
+        liris::write_new_png(Path::new(output), &proof[index])
             .map_err(|error| error.to_string())?;
     }
     let changed = preview.report.changed();

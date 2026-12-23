@@ -73,8 +73,8 @@ pub struct Snapshot {
     pub document: Document,
 }
 
-/// Writes a Photo action preview atomically to a new PNG path.
-pub fn write_photo_action_preview(path: &Path, png: &[u8]) -> Result<(), ProjectError> {
+/// Writes a rendered PNG atomically to a new path.
+pub fn write_new_png(path: &Path, png: &[u8]) -> Result<(), ProjectError> {
     store(path, png, false)
 }
 
@@ -1925,6 +1925,25 @@ impl TryFrom<Vec<Value>> for EditBatch {
             })
             .collect::<Result<_, _>>()
             .map(Self)
+    }
+}
+
+impl EditBatch {
+    /// Prepares a batch that can name files, as `place_image` does.
+    ///
+    /// `read` gets the name of a file and the most bytes that it may return.
+    pub fn with_files(
+        values: Vec<Value>,
+        read: &mut crate::raster::batch_place::ReadFile<'_>,
+    ) -> Result<Self, ProjectError> {
+        let mut batch = Self::try_from(values)?;
+        crate::raster::batch_place::load(&mut batch.0, read).map_err(ProjectError::InvalidEdit)?;
+        Ok(batch)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_changes(self) -> Vec<Change> {
+        self.0
     }
 }
 

@@ -2441,9 +2441,9 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             "scene.json --frame 9".into(),
         ),
         "apply" => (
-            vec![argument("source", "json-array-or-stdin", true)],
+            vec![argument("source", "json-array-or-file-or-stdin", true)],
             vec![],
-            "JSON_ARRAY or - for stdin",
+            "JSON_ARRAY|FILE.json|-",
             format!("drawing.json '{}'", batch_example(workspace)),
         ),
         "undo" | "redo" => (vec![], vec![], "", "drawing.json".into()),
@@ -4126,15 +4126,15 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             description["mutually_exclusive"] = json!(["--ease", "--easing"]);
             description["easing"] = video::easing_help();
             description["easing"]["position_points"] = json!({
-                "channels":["x","y"],"number_of_interior_points":[1,8],
+                "channels":"All except shape","number_of_interior_points":[1,8],
                 "time":"Strictly increasing finite times inside (0, 1)",
-                "progress":[-0.5,1.5],"endpoints":[[0,0],[1,1]],
+                "progress":[-1,2],"endpoints":[[0,0],[1,1]],
                 "interpolation":"Linear between points unless explicit Bézier handles are present. Progress outside 0 to 1 overshoots.",
                 "handles":{
                     "optional":true,
                     "wire":"handles contains one [[out-time,out-progress],[in-time,in-progress]] pair per segment, in order",
                     "coordinates":"Absolute normalized time and progress. In each segment: left time ≤ outgoing time ≤ incoming time ≤ right time.",
-                    "progress":[-0.5,1.5],
+                    "progress":[-1,2],
                     "behavior":"Handles are independently editable. A join is smooth when its incoming and outgoing tangents align.",
                     "example":{"x":{"points":[[0.5,1.25]],"handles":[[[0.18,0.32],[0.35,1.05]],[[0.66,1.48],[0.84,1.12]]]}}
                 },
@@ -4162,6 +4162,9 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                 "anchor":"Local offsets from the sampled x and y. Defaults to half the layer width and height.",
                 "order":"Scale then rotate around the anchor, then apply the existing base transform."
             });
+            description["groups"] = json!(
+                "ID can be a group: the whole group moves, turns, scales and fades as one. X and y are then offsets from its saved place (0 without a key), and the anchor is a point in the coordinates of its members (the centre of the group without a key). Groups have no shape keys."
+            );
             description["batch_example"] = json!([
                 {"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1,"easing":{"x":"ease-in","y":"hold"}},
                 {"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6},
@@ -4313,7 +4316,14 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             }
         }
         "apply" => {
+            description["pictures"] = json!({
+                "example":{"op":"place_image","id":"hero","source":"hero.png","x":0,"y":0,"width":640},
+                "source":"A PNG or JPEG file, read from the folder where you run the command. The project keeps a copy. Many layers with the same file share its pixels.",
+                "size":"Native size without width and height. With one of them the other follows.",
+                "inside_a_composition":"Place the pictures, then add a precompose change with their IDs to the same batch."
+            });
             description["operations"] = Value::from(vec![
+                "place_image",
                 "create",
                 "select",
                 "move",
@@ -4951,8 +4961,12 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("apply", [source]) => {
             let input = if source == "-" {
                 data(std::io::stdin().lock())?
-            } else {
+            } else if source.trim_start().starts_with(['[', '{']) {
                 source.as_bytes().to_vec()
+            } else {
+                data(File::open(source).map_err(|error| {
+                    format!("Expected a JSON array, a file with one, or -: {source}: {error}")
+                })?)?
             };
             return serde_json::from_slice(&input).map_err(|e| e.to_string());
         }
@@ -7250,7 +7264,17 @@ fn run() -> Result<Option<Value>> {
             {
                 return Err("Saving intermediate easing points requires --if-revision".into());
             }
-            ProjectEdit::Batch(EditBatch::try_from(changes).map_err(|e| e.to_string())?)
+            let batch = if op == "apply" {
+                EditBatch::with_files(changes, &mut |source, limit| {
+                    if source == "-" {
+                        return Err("place_image needs a file, not standard input".into());
+                    }
+                    photo::read_input(source, limit, "Picture")
+                })
+            } else {
+                EditBatch::try_from(changes)
+            };
+            ProjectEdit::Batch(batch.map_err(|e| e.to_string())?)
         }
     };
     let saved = project.update(expected, edit).map_err(|e| e.to_string())?;

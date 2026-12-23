@@ -27,8 +27,8 @@ pub(crate) enum Request {
     },
     Preview {
         frame: u32,
-        width: u32,
-        height: u32,
+        width: Option<u32>,
+        height: Option<u32>,
         #[serde(default)]
         source: bool,
     },
@@ -47,9 +47,9 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             r#"episode.json --spec '{"action":"set","spec":{"id":"opening","anchor":{"kind":"output","start_frame":0,"end_frame":24},"content":{"kind":"title","title":"A harbor at work"}}}' --if-revision 6"#,
         ),
         "preview-episode-graphics" => (
-            " --frame N --width W --height H [--source true|false] [--media-root DIR]",
-            "Render a transparent graphic frame or preview it over verified original footage.",
-            "episode.json --frame 12 --width 640 --height 360 --if-revision 7",
+            " --frame N [--width W] [--height H] [--source true|false] [--media-root DIR] [--output FILE.png|-]",
+            "Render a transparent graphic frame, or with --source true the same picture as the movie: the recording with the graphic over it. The size is that of the project by default. --output writes a new PNG file, or the PNG to stdout with -, in place of the base64 field.",
+            "episode.json --frame 12 --source true --output frame.png --if-revision 7",
         ),
         _ => return None,
     };
@@ -60,10 +60,11 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     if verb == "preview-episode-graphics" {
         options.extend([
             option("frame", "zero-based-approved-frame", true),
-            option("width", "pixels", true),
-            option("height", "pixels", true),
+            option("width", "pixels", false),
+            option("height", "pixels", false),
             option("source", "boolean", false),
             option("media-root", "local-directory", false),
+            option("output", "new-png-file-or-stdout", false),
         ]);
     }
     Some(
@@ -90,6 +91,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let mut height = None;
     let mut source = None;
     let mut root = None;
+    let mut output = None;
     for pair in flags.chunks_exact(2) {
         match pair[0].as_str() {
             "--if-revision" if revision.is_none() => {
@@ -117,6 +119,9 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             "--media-root" if root.is_none() && verb == "preview-episode-graphics" => {
                 root = Some(Path::new(&pair[1]))
             }
+            "--output" if output.is_none() && verb == "preview-episode-graphics" => {
+                output = Some(pair[1].as_str())
+            }
             _ => return Err(invalid()),
         }
     }
@@ -127,21 +132,21 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         },
         "preview-episode-graphics" => Request::Preview {
             frame: frame.ok_or_else(invalid)?,
-            width: width.ok_or_else(invalid)?,
-            height: height.ok_or_else(invalid)?,
+            width,
+            height,
             source: source.unwrap_or(false),
         },
         _ => return Err(invalid()),
     };
-    execute(
+    let value = execute(
         &ProjectFile::new(path),
         revision.ok_or_else(invalid)?,
         request,
         root,
         &mut || false,
     )
-    .map(Some)
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    super::deliver_png(value, output)
 }
 
 pub(crate) fn execute(
@@ -181,6 +186,14 @@ pub(crate) fn execute(
             height,
             source,
         } => {
+            let project = snapshot.document.episode_preview_size().map_err(invalid);
+            let (width, height) = match (width, height) {
+                (Some(width), Some(height)) => (width, height),
+                (width, height) => {
+                    let [w, h] = project?;
+                    (width.unwrap_or(w), height.unwrap_or(h))
+                }
+            };
             let program = snapshot
                 .document
                 .resolve_episode_program()
@@ -196,7 +209,7 @@ pub(crate) fn execute(
                 .map_err(invalid)?;
                 snapshot
                     .document
-                    .preview_episode_graphics_source(&root, frame, cancelled)
+                    .preview_episode_graphics_source(&root, frame, [width, height], cancelled)
                     .map_err(invalid)?
             } else {
                 compositor

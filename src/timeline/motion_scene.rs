@@ -7,7 +7,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Document, Layer};
+use crate::Document;
 
 pub(crate) mod stack;
 mod stage_camera;
@@ -363,19 +363,45 @@ impl MotionScene {
 }
 
 impl Document {
-    fn motion_layer(&self, id: &str) -> Result<&Layer, String> {
-        let index = self.layer_index(id)?;
-        self.require_root_layer(id, "use motion effects on")?;
-        let layer = &self.layers[index];
-        if layer.instance.is_some()
-            || self
-                .multicam
-                .as_ref()
-                .is_some_and(|project| project.owns_layer(id))
+    /// Accepts what paints as one picture: a layer, a group, a symbol or a composition, at any depth.
+    pub(crate) fn require_picture(&self, id: &str, effect: &str) -> Result<(), String> {
+        if !self.groups.iter().any(|group| group.id == id)
+            && !self.layers.iter().any(|layer| layer.id == id)
         {
-            return Err("motion effects require a plain top-level picture layer outside multicam and symbols".into());
+            return Err(format!("{effect} name an unknown layer or group {id:?}"));
         }
-        Ok(layer)
+        if self
+            .multicam
+            .as_ref()
+            .is_some_and(|project| project.owns_layer(id))
+        {
+            return Err(format!(
+                "{effect} do not work on the multicam layer {id:?}; flatten the multicam first"
+            ));
+        }
+        if let Some(group) = self
+            .groups
+            .iter()
+            .find(|group| group.clip.as_deref() == Some(id))
+        {
+            return Err(format!(
+                "{effect} do not work on {id:?}, the clip mask of group {:?}; use the group",
+                group.id
+            ));
+        }
+        Ok(())
+    }
+
+    /// The groups that contain a layer or a group, from the inside out.
+    fn containers<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
+        std::iter::successors(Some(id), |id| {
+            self.groups
+                .iter()
+                .find(|group| group.members.iter().any(|member| member == id))
+                .map(|group| group.id.as_str())
+        })
+        .skip(1)
+        .take(64)
     }
 
     pub(crate) fn is_motion_matte_source(&self, id: &str) -> bool {
@@ -428,7 +454,7 @@ impl Document {
         validate_keys(&scene.light, timeline.frames, "ambient light")?;
         let mut mattes = BTreeSet::new();
         for (id, effects) in &scene.layers {
-            self.motion_layer(id)?;
+            self.require_picture(id, "motion effects")?;
             if effects.is_empty() {
                 return Err("motion effects contain an empty layer entry".into());
             }
@@ -436,16 +462,39 @@ impl Document {
             stack::validate(&effects.shape_masks)?;
             validate_keys(&effects.depth, timeline.frames, "depth")?;
             if let Some(matte) = &effects.matte {
-                self.motion_layer(&matte.source)?;
+                self.require_picture(&matte.source, "motion effects")?;
                 if matte.source == *id
-                    || scene
-                        .layers
-                        .get(&matte.source)
-                        .is_some_and(|item| item.matte.is_some())
+                    || self.containers(id).any(|group| group == matte.source)
+                    || self.containers(&matte.source).any(|group| group == id)
                 {
-                    return Err("a matte source must be a different picture layer without a track matte of its own".into());
+                    return Err(format!(
+                        "the matte source {:?} and the layer {id:?} must be separate pictures, one not inside the other",
+                        matte.source
+                    ));
+                }
+                if let Some((other, _)) = scene.layers.iter().find(|(other, effects)| {
+                    effects.matte.is_some()
+                        && (**other == matte.source
+                            || self.containers(other).any(|group| group == matte.source))
+                }) {
+                    return Err(format!(
+                        "the matte source {:?} cannot have or contain a track matte (on {other:?})",
+                        matte.source
+                    ));
                 }
                 mattes.insert(&matte.source);
+            }
+            if !effects.depth.is_empty()
+                && let Some(group) = self.containers(id).find(|group| {
+                    scene
+                        .layers
+                        .get(*group)
+                        .is_some_and(|item| !item.depth.is_empty())
+                })
+            {
+                return Err(format!(
+                    "{id:?} is inside {group:?}, which has a depth already; keep the depth on one of them"
+                ));
             }
             if !effects.depth.is_empty() && !scene.camera.is_empty() {
                 let frames = effects
@@ -492,8 +541,8 @@ impl Document {
             _ => None,
         };
         if let Some(id) = target {
-            self.motion_layer(id)?;
-            self.unlocked_index(id)?;
+            self.require_picture(id, "motion effects")?;
+            crate::groups::Hierarchy::new(self)?.unlocked(self, id)?;
         }
         if matches!(edit, MotionEdit::Clear {}) {
             self.motion_scene = None;
@@ -604,6 +653,9 @@ impl Document {
         self.require_no_clip_grade_exchange()?;
         if self.motion_controllers.is_some() {
             return Err("Editable exchange cannot preserve motion controllers. Render finished frames or a movie.".into());
+        }
+        if self.has_group_keys() {
+            return Err("Editable exchange cannot preserve keys on groups. Render finished frames or a movie.".into());
         }
         if self.motion_scene.is_some() {
             Err("editable exchange cannot preserve animated picture masks, shape mask stacks, track mattes, or the camera and light rig. Render finished frames or a movie.".into())

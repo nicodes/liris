@@ -114,6 +114,7 @@ impl Snapshot {
             || doc.multicam.is_some()
             || doc.motion_scene.is_some()
             || !doc.expressions.is_empty()
+            || doc.has_group_keys()
             || !doc.level_controls.is_empty()
             || doc.audio.is_some()
             || doc.docs.is_some()

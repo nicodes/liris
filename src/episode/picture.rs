@@ -5,12 +5,10 @@ use std::collections::BTreeMap;
 use crate::{
     CodecTools, Document,
     codecs::episode::{DissolveChunk, EpisodeSource},
-    recordings::{RecordingRoot, RecordingTime},
+    recordings::RecordingRoot,
 };
 
-use super::{
-    EpisodeEdit, EpisodePictureHold, EpisodeResolution, ResolvedEpisodeClip, picture_source_phase,
-};
+use super::{EpisodeEdit, EpisodePictureHold, EpisodeResolution, picture_source_phase};
 
 /// A proposed held picture sampled using the same clock as the episode renderer.
 pub struct PictureHoldPreview {
@@ -20,11 +18,7 @@ pub struct PictureHoldPreview {
     pub png: Vec<u8>,
 }
 
-pub(super) struct EpisodePicture {
-    pub png: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-}
+const MAX_SIDE: u32 = 7680;
 
 impl Document {
     /// Checks a proposed hold and decodes its picture without saving the draft.
@@ -70,86 +64,73 @@ impl Document {
             clip.start_frame + hold.picture_frame,
             0,
         )?;
-        let picture = candidate.render_hold(
+        let png = candidate.episode_preview_picture(
             root,
             &resolution,
-            clip,
             clip.start_frame + hold.start_frame,
+            candidate.episode_preview_size()?,
             cancelled,
         )?;
         Ok(PictureHoldPreview {
             source_recording: clip.clip.source.recording.clone(),
             requested_source_us_numerator: num,
             requested_source_us_denominator: den,
-            png: picture.png,
-        })
-    }
-
-    fn render_hold(
-        &self,
-        root: &RecordingRoot,
-        program: &EpisodeResolution,
-        clip: &ResolvedEpisodeClip,
-        frame: u32,
-        cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<EpisodePicture, String> {
-        let size = self.checked_episode_preview_dimensions("Picture hold")?;
-        let tools = CodecTools::discover()?;
-        let mut source = EpisodeSource::open(
-            root,
-            self.recording(&clip.clip.source.recording)?,
-            &tools,
-            cancelled,
-        )?;
-        let png =
-            tools.preview_episode_hold(&mut source, clip, program.clock, frame, size, cancelled)?;
-        Ok(EpisodePicture {
             png,
-            width: size[0],
-            height: size[1],
         })
     }
 
-    fn checked_episode_preview_dimensions(&self, treatment: &str) -> Result<[u32; 2], String> {
-        if [self.width, self.height]
-            .iter()
-            .any(|side| !(2.0..=7680.0).contains(side) || side % 2.0 != 0.0)
-            || self.width * self.height > 33_554_432.0
-        {
-            return Err(format!(
-                "{treatment} preview requires supported even project dimensions"
-            ));
-        }
-        Ok([self.width as u32, self.height as u32])
+    /// The size of the project, for a preview without its own size.
+    pub fn episode_preview_size(&self) -> Result<[u32; 2], String> {
+        let whole = |side: f64| {
+            (side.fract() == 0.0 && (2.0..=f64::from(MAX_SIDE)).contains(&side))
+                .then_some(side as u32)
+        };
+        whole(self.width)
+            .zip(whole(self.height))
+            .map(|(width, height)| [width, height])
+            .ok_or_else(|| "An episode preview requires a project of supported size".into())
     }
 
+    /// Renders one picture of the movie as PNG, with the sampling, framing and
+    /// pixel values of the exported movie.
     pub(super) fn episode_preview_picture(
         &self,
         root: &RecordingRoot,
         program: &EpisodeResolution,
         frame: u32,
-        recording: &str,
-        source_time: u64,
+        size: [u32; 2],
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<EpisodePicture, String> {
-        if let Some(clip) = program
-            .clip_at_frame(frame)
-            .filter(|clip| clip.has_held_picture(frame))
+    ) -> Result<Vec<u8>, String> {
+        if size
+            .iter()
+            .any(|side| !(2..=MAX_SIDE).contains(side) || side % 2 != 0)
+            || u64::from(size[0]) * u64::from(size[1]) > 33_554_432
         {
-            return self.render_hold(root, program, clip, frame, cancelled);
+            return Err(format!(
+                "A picture of the movie needs an even width and height from 2 to {MAX_SIDE}; {}x{} is not supported",
+                size[0], size[1]
+            ));
         }
-        let Some(dissolve) = program.dissolve_at(frame) else {
-            let mut reader = root.preview_reader(self.recording(recording)?)?;
-            let picture =
-                reader.picture_at(RecordingTime::new(source_time, 1_000_000)?, cancelled)?;
-            return Ok(EpisodePicture {
-                png: picture.png,
-                width: picture.width,
-                height: picture.height,
-            });
-        };
-        let size = self.checked_episode_preview_dimensions("Dissolve")?;
         let tools = CodecTools::discover()?;
+        let Some(dissolve) = program.dissolve_at(frame) else {
+            let clip = program
+                .clip_at_frame(frame)
+                .ok_or("Choose a frame inside the approved episode")?;
+            let mut source = EpisodeSource::open(
+                root,
+                self.recording(&clip.clip.source.recording)?,
+                &tools,
+                cancelled,
+            )?;
+            return tools.preview_episode_picture(
+                &mut source,
+                clip,
+                program.clock,
+                frame,
+                size,
+                cancelled,
+            );
+        };
         let mut sources = BTreeMap::new();
         for clip in &program.clips[dissolve.outgoing_index..=dissolve.outgoing_index + 1] {
             let id = &clip.clip.source.recording;
@@ -160,7 +141,7 @@ impl Document {
                 );
             }
         }
-        let png = tools.preview_episode_dissolve(
+        tools.preview_episode_dissolve(
             &mut sources,
             DissolveChunk {
                 dissolve,
@@ -170,11 +151,6 @@ impl Document {
                 size,
             },
             cancelled,
-        )?;
-        Ok(EpisodePicture {
-            png,
-            width: size[0],
-            height: size[1],
-        })
+        )
     }
 }

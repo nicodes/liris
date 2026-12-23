@@ -124,6 +124,16 @@ impl Planned {
         let mut span_count = 0;
         let mut key_moves = Vec::new();
         let mut span_moves = Vec::new();
+        if let Some(group) = definition
+            .groups
+            .iter()
+            .find(|group| !group.keyframes.is_empty())
+        {
+            return Err(format!(
+                "Frame time edits cannot move keys on group {:?}. Remove them first, or resize without moving keys.",
+                group.id
+            ));
+        }
         for layer in &definition.layers {
             if layer.instance.is_some()
                 || crate::timeline::layer_sequence(layer).is_some()

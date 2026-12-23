@@ -113,7 +113,7 @@ impl CodecTools {
             Some((&output, crate::PNG_IMPORT_MAX_BYTES as u64)),
             cancelled,
         )?;
-        fs::read(output).map_err(io_error)
+        super::movie_pixels(&fs::read(output).map_err(io_error)?)
     }
 
     fn dissolve_command(

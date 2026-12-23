@@ -228,7 +228,8 @@ impl CodecTools {
         self.verify_video_chunk(output, length, [width, height])
     }
 
-    pub(crate) fn preview_episode_hold(
+    /// Decodes one picture of the movie through the filters of the movie itself.
+    pub(crate) fn preview_episode_picture(
         &self,
         source: &mut EpisodeSource,
         clip: &ResolvedEpisodeClip,
@@ -239,7 +240,7 @@ impl CodecTools {
     ) -> Result<Vec<u8>, String> {
         let (seek, filters) = episode_picture_filters(source, clip, clock, frame, 1, size)?;
         let scratch = Scratch::new()?;
-        let output = scratch.path("hold.png");
+        let output = scratch.path("picture.png");
         let mut command = self.recording_decoder(seek);
         command
             .arg("-map")
@@ -264,7 +265,7 @@ impl CodecTools {
             cancelled,
         )?;
         source.check()?;
-        fs::read(output).map_err(io_error)
+        movie_pixels(&fs::read(output).map_err(io_error)?)
     }
 
     fn verify_video_chunk(
@@ -634,6 +635,35 @@ fn episode_picture_filter(width: u32, height: u32) -> String {
     )
 }
 
+/// Drops the color tags that FFmpeg copies from the recording to a preview PNG.
+///
+/// The movie puts sRGB graphics over the recording without a transfer change.
+/// The untagged pixel values are the ones that a viewer of the movie sees, and
+/// graphics keep the same relation to the picture.
+pub(super) fn movie_pixels(png: &[u8]) -> Result<Vec<u8>, String> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let invalid = || "FFmpeg returned an invalid preview PNG".to_string();
+    let mut chunks = png.strip_prefix(SIGNATURE).ok_or_else(invalid)?;
+    let mut untagged = SIGNATURE.to_vec();
+    while !chunks.is_empty() {
+        let length = chunks.first_chunk().ok_or_else(invalid)?;
+        let end = usize::try_from(u32::from_be_bytes(*length))
+            .ok()
+            .and_then(|length| length.checked_add(12))
+            .filter(|end| *end <= chunks.len())
+            .ok_or_else(invalid)?;
+        let (chunk, rest) = chunks.split_at(end);
+        if !matches!(
+            &chunk[4..8],
+            b"cICP" | b"cHRM" | b"gAMA" | b"sRGB" | b"iCCP"
+        ) {
+            untagged.extend_from_slice(chunk);
+        }
+        chunks = rest;
+    }
+    Ok(untagged)
+}
+
 fn ceil(numerator: i128, denominator: i128) -> i128 {
     numerator.div_euclid(denominator) + i128::from(numerator.rem_euclid(denominator) != 0)
 }
@@ -656,6 +686,36 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
 mod tests {
     use super::episode_picture_filter;
     use std::process::Command;
+
+    #[test]
+    fn preview_pictures_keep_pixels_and_lose_color_tags() {
+        let mut tagged = Vec::new();
+        let mut encoder = png::Encoder::new(&mut tagged, 2, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_chunk(png::chunk::ChunkType(*b"cICP"), &[1, 1, 0, 1])
+            .unwrap();
+        writer
+            .write_chunk(png::chunk::ChunkType(*b"gAMA"), &51_000_u32.to_be_bytes())
+            .unwrap();
+        writer
+            .write_image_data(&[41, 86, 135, 204, 180, 133])
+            .unwrap();
+        writer.finish().unwrap();
+        assert!(crate::raster::check_chunks(&tagged, false).is_err());
+
+        let plain = super::movie_pixels(&tagged).unwrap();
+        crate::raster::check_chunks(&plain, true).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(&plain))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(pixels, [41, 86, 135, 204, 180, 133]);
+        assert!(super::movie_pixels(&tagged[..tagged.len() - 3]).is_err());
+        assert!(super::movie_pixels(b"text").is_err());
+    }
 
     #[test]
     fn normalization_keeps_untagged_preview_color_without_darkening() {

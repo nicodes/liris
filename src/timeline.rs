@@ -205,10 +205,16 @@ pub(super) enum EasingPreset {
     EaseIn,
     EaseOut,
     EaseInOut,
+    BackIn,
+    BackOut,
+    BackInOut,
+    BounceOut,
+    Spring,
 }
 
 const MAX_PROGRESS_POINTS: usize = 8;
-const PROGRESS_LIMITS: std::ops::RangeInclusive<f64> = -0.5..=1.5;
+/// How far a curve may go before its start (0) and past its end (1).
+const PROGRESS_LIMITS: std::ops::RangeInclusive<f64> = -1.0..=2.0;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -232,7 +238,7 @@ impl ProgressCurve {
         let mut previous = 0.0;
         for &[time, progress] in &self.points {
             if !(previous < time && time < 1.0 && PROGRESS_LIMITS.contains(&progress)) {
-                return Err("easing points need strictly increasing times inside (0, 1) and progress from -0.5 to 1.5".into());
+                return Err("easing points need strictly increasing times inside (0, 1) and progress from -1 to 2".into());
             }
             previous = time;
         }
@@ -255,7 +261,7 @@ impl ProgressCurve {
                     && PROGRESS_LIMITS.contains(&y1)
                     && PROGRESS_LIMITS.contains(&y2))
                 {
-                    return Err("Easing handle times must be ordered within their segment and progress must be from -0.5 to 1.5".into());
+                    return Err("Easing handle times must be ordered within their segment and progress must be from -1 to 2".into());
                 }
                 from = to;
             }
@@ -316,9 +322,70 @@ impl TimingCurve {
         matches!(self, Self::Preset(EasingPreset::Hold))
     }
 
+    /// The progress values that bound the curve, without 0 and 1 themselves.
+    fn progress_values(&self) -> Vec<f64> {
+        match self {
+            Self::Points(curve) => curve.progress_values().collect(),
+            // The first swing is the widest. See `spring`.
+            Self::Preset(EasingPreset::Spring) => vec![1.2],
+            _ => self
+                .controls()
+                .map_or(Vec::new(), |[_, first, _, second]| vec![first, second]),
+        }
+    }
+
+    /// Whether the value can leave the range between the two keys.
+    fn overshoots(&self) -> bool {
+        self.progress_values()
+            .iter()
+            .any(|progress| !(0.0..=1.0).contains(progress))
+    }
+
+    /// Checks a curve for a value that must stay between its two keys, such as a shape.
+    fn require_no_overshoot(&self, subject: &str) -> Result<(), String> {
+        if matches!(self, Self::Points(_)) || self.overshoots() {
+            return Err(format!(
+                "{subject} cannot go past its keys: use a curve with progress from 0 to 1, not points, back or spring"
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate(&self, name: &str) -> Result<(), String> {
+        match self {
+            Self::Preset(_) => Ok(()),
+            Self::Points(points) => points.validate(),
+            Self::Cubic([x1, y1, x2, y2]) => {
+                if ![x1, x2].iter().all(|time| (0.0..=1.0).contains(*time)) {
+                    return Err(format!(
+                        "keyframe {name} easing [x1,y1,x2,y2] needs times x1 and x2 from 0 to 1"
+                    ));
+                }
+                if ![y1, y2]
+                    .iter()
+                    .all(|progress| PROGRESS_LIMITS.contains(*progress))
+                {
+                    return Err(format!(
+                        "keyframe {name} easing [x1,y1,x2,y2] needs progress y1 and y2 from -1 to 2"
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn controls(&self) -> Option<[f64; 4]> {
         match self {
-            Self::Preset(EasingPreset::Linear | EasingPreset::Hold) | Self::Points(_) => None,
+            Self::Preset(
+                EasingPreset::Linear
+                | EasingPreset::Hold
+                | EasingPreset::BounceOut
+                | EasingPreset::Spring,
+            )
+            | Self::Points(_) => None,
+            Self::Preset(EasingPreset::BackIn) => Some([0.36, 0.0, 0.66, -0.56]),
+            Self::Preset(EasingPreset::BackOut) => Some([0.34, 1.56, 0.64, 1.0]),
+            Self::Preset(EasingPreset::BackInOut) => Some([0.68, -0.6, 0.32, 1.6]),
             Self::Preset(EasingPreset::EaseIn) => Some([1.0 / 3.0, 0.0, 5.0 / 6.0, 5.0 / 6.0]),
             Self::Preset(EasingPreset::EaseOut) => Some([1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0, 1.0]),
             Self::Preset(EasingPreset::EaseInOut) => Some([1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0]),
@@ -330,12 +397,38 @@ impl TimingCurve {
         if let Self::Points(curve) = self {
             return Some(curve.at(time));
         }
+        match self {
+            Self::Preset(EasingPreset::BounceOut) => return Some(bounce_out(time)),
+            Self::Preset(EasingPreset::Spring) => return Some(spring(time)),
+            _ => {}
+        }
         let [x1, y1, x2, y2] = self.controls()?;
         if x1 == y1 && x2 == y2 {
             return None;
         }
         Some(unit_cubic(cubic_time(time, x1, x2), y1, y2))
     }
+}
+
+/// Falls to the end and bounces three times, each time lower.
+fn bounce_out(time: f64) -> f64 {
+    let (centre, floor) = if time < 1.0 / 2.75 {
+        (0.0, 0.0)
+    } else if time < 2.0 / 2.75 {
+        (1.5 / 2.75, 0.75)
+    } else if time < 2.5 / 2.75 {
+        (2.25 / 2.75, 0.9375)
+    } else {
+        (2.625 / 2.75, 0.984_375)
+    };
+    let time = time - centre;
+    (7.5625 * time).mul_add(time, floor)
+}
+
+/// A damped swing: 18 percent past the end, then 3 percent short, then still.
+fn spring(time: f64) -> f64 {
+    // One and three quarters of a turn end on a zero of the cosine, so the curve ends at 1.
+    1.0 - (-6.0 * time).exp() * (std::f64::consts::PI * 3.5 * time).cos()
 }
 
 fn unit_cubic(t: f64, a: f64, b: f64) -> f64 {
@@ -646,6 +739,28 @@ impl Keyframe {
         {
             return Err("compound shape keys require the nonzero fill rule".into());
         }
+        self.validate_channels(
+            layer.width,
+            layer.height,
+            matches!(layer.kind, Shape::Raster),
+        )
+    }
+
+    /// A group has no outline or size of its own: its keys place, turn, scale and fade its members.
+    fn validate_on_group(&self) -> Result<(), String> {
+        if self.shape.is_some() || self.motion_path.is_some() || !self.hints.is_empty() {
+            return Err(
+                "a group takes position, rotation, scale, anchor and opacity keys; put shape keys and motion paths on its layers"
+                    .into(),
+            );
+        }
+        if self.is_empty() {
+            return Err("a keyframe must set at least one supported property".into());
+        }
+        self.validate_channels(0.0, 0.0, false)
+    }
+
+    fn validate_channels(&self, width: f64, height: f64, raster: bool) -> Result<(), String> {
         for property in KeyProperty::ALL.into_iter().chain([KeyProperty::Shape]) {
             if let Some(curve) = property.easing(self) {
                 let name = property.name();
@@ -657,23 +772,9 @@ impl Keyframe {
                 if missing {
                     return Err(format!("keyframe easing requires an existing {name} key"));
                 }
-                if let TimingCurve::Points(points) = curve {
-                    if !matches!(property, KeyProperty::X | KeyProperty::Y) {
-                        return Err(
-                            "Intermediate easing points are supported only for position X and Y"
-                                .into(),
-                        );
-                    }
-                    points.validate()?;
-                }
-                if curve.controls().is_some_and(|controls| {
-                    controls
-                        .into_iter()
-                        .any(|value| !(0.0..=1.0).contains(&value))
-                }) {
-                    return Err(format!(
-                        "keyframe {name} easing controls must be finite and between 0 and 1"
-                    ));
+                curve.validate(name)?;
+                if matches!(property, KeyProperty::Shape) {
+                    curve.require_no_overshoot("a shape tween")?;
                 }
             }
         }
@@ -694,9 +795,9 @@ impl Keyframe {
         {
             return Err("keyframe opacity must be between 0 and 1".into());
         }
-        for (property, value, length) in [("x", self.x, layer.width), ("y", self.y, layer.height)] {
+        for (property, value, length) in [("x", self.x, width), ("y", self.y, height)] {
             if let Some(value) = value
-                && !position_fits(value, length, matches!(layer.kind, Shape::Raster))
+                && !position_fits(value, length, raster)
             {
                 return Err(format!(
                     "keyframe {property} exceeds the layer coordinate range"
@@ -771,31 +872,28 @@ fn interpolate_position(a: f64, b: f64, t: f64) -> f64 {
     }
 }
 
-fn validate_progress_segments(layer: &Layer) -> Result<(), String> {
-    for (property, length) in [
-        (KeyProperty::X, layer.width),
-        (KeyProperty::Y, layer.height),
-    ] {
-        let mut keys = layer
-            .keyframes
+fn validate_progress_segments(
+    id: &str,
+    keyframes: &[Keyframe],
+    [width, height]: [f64; 2],
+    raster: bool,
+) -> Result<(), String> {
+    for (property, length) in [(KeyProperty::X, width), (KeyProperty::Y, height)] {
+        let mut keys = keyframes
             .iter()
             .filter_map(|key| property.get(key).map(|value| (key, value)));
         let Some(mut from) = keys.next() else {
             continue;
         };
         for to in keys {
-            if let Some(TimingCurve::Points(curve)) = property.easing(from.0) {
+            if let Some(curve) = property.easing(from.0) {
                 // The whole Bézier leg stays within the hull of knots and handles.
                 for progress in curve.progress_values() {
-                    if !position_fits(
-                        interpolate_position(from.1, to.1, progress),
-                        length,
-                        matches!(layer.kind, Shape::Raster),
-                    ) {
+                    if !position_fits(interpolate_position(from.1, to.1, progress), length, raster)
+                    {
                         return Err(format!(
-                            "keyframe {} on layer {:?}: {} easing exceeds the layer coordinate range",
+                            "keyframe {} on layer {id:?}: {} easing exceeds the layer coordinate range",
                             from.0.frame,
-                            layer.id,
                             property.name()
                         ));
                     }
@@ -884,6 +982,16 @@ impl Document {
                 ));
             }
         }
+        for group in &self.groups {
+            if let Some(last) = group.keyframes.last()
+                && last.frame >= timeline.frames
+            {
+                return Err(format!(
+                    "timeline would exclude keyframe {} on group {:?}",
+                    last.frame, group.id
+                ));
+            }
+        }
         self.timeline = Some(timeline);
         Ok(())
     }
@@ -969,9 +1077,7 @@ impl Document {
     }
 
     pub(super) fn set_key(&mut self, id: &str, key: Keyframe) -> Result<(), String> {
-        let index = self.unlocked_index(id)?;
         self.require_timeline()?.require_frame(key.frame)?;
-        let layer = &mut self.layers[index];
         if key.is_empty()
             && KeyProperty::ALL
                 .into_iter()
@@ -982,29 +1088,35 @@ impl Document {
                 "a keyframe edit must set at least one supported property or easing".into(),
             );
         }
+        if let Some(index) = self.unlocked_group(id)? {
+            let keys = &mut self.groups[index].keyframes;
+            return put_keyframe(keys, key, Keyframe::validate_on_group);
+        }
+        let index = self.unlocked_index(id)?;
+        let layer = &mut self.layers[index];
         if key.shape.is_some() {
             shape::protect_hinted_endpoints(&layer.keyframes, key.frame, key.shape.as_ref())?;
         }
-        match layer
-            .keyframes
-            .binary_search_by_key(&key.frame, |key| key.frame)
-        {
-            Ok(index) => {
-                let mut merged = layer.keyframes[index].clone();
-                merged.merge(key);
-                merged.validate(layer)?;
-                merged.clear_linear_easing();
-                layer.keyframes[index] = merged;
-            }
-            Err(index) => {
-                let mut key = key;
-                key.validate(layer)?;
-                key.clear_linear_easing();
-                layer.keyframes.insert(index, key);
-            }
-        }
+        let mut keys = std::mem::take(&mut layer.keyframes);
+        let result = put_keyframe(&mut keys, key, |key| key.validate(layer));
+        layer.keyframes = keys;
         layer.shape_cache.clear();
-        Ok(())
+        result
+    }
+
+    /// Finds an editable group. `None` means that the ID is not a group.
+    pub(crate) fn unlocked_group(&self, id: &str) -> Result<Option<usize>, String> {
+        let id = self.resolve_selection(id)?;
+        let Some(index) = self.groups.iter().position(|group| group.id == id) else {
+            return Ok(None);
+        };
+        crate::groups::Hierarchy::new(self)?.unlocked(self, id)?;
+        Ok(Some(index))
+    }
+
+    /// Whether a group has keys of its own, which static exchange formats cannot keep.
+    pub(crate) fn has_group_keys(&self) -> bool {
+        self.groups.iter().any(|group| !group.keyframes.is_empty())
     }
 
     pub(super) fn remove_key(
@@ -1013,11 +1125,15 @@ impl Document {
         frame: u32,
         property: Option<KeyProperty>,
     ) -> Result<(), String> {
-        let index = self.unlocked_index(id)?;
         self.require_timeline()?.require_frame(frame)?;
-        let layer = &mut self.layers[index];
-        layer.shape_cache.clear();
-        let keys = &mut layer.keyframes;
+        let keys = if let Some(index) = self.unlocked_group(id)? {
+            &mut self.groups[index].keyframes
+        } else {
+            let index = self.unlocked_index(id)?;
+            let layer = &mut self.layers[index];
+            layer.shape_cache.clear();
+            &mut layer.keyframes
+        };
         let index = keys
             .binary_search_by_key(&frame, |key| key.frame)
             .map_err(|_| format!("layer {id:?} has no keyframe at {frame}"))?;
@@ -1088,7 +1204,29 @@ impl Document {
                 }
                 previous = Some(key.frame);
             }
-            validate_progress_segments(layer)?;
+            validate_progress_segments(
+                &layer.id,
+                &layer.keyframes,
+                [layer.width, layer.height],
+                matches!(layer.kind, Shape::Raster),
+            )?;
+        }
+        for group in &self.groups {
+            let mut previous = None;
+            for key in &group.keyframes {
+                if previous.is_some_and(|previous| previous >= key.frame) {
+                    return Err(format!(
+                        "keyframes on group {:?} must have strictly increasing frames",
+                        group.id
+                    ));
+                }
+                self.require_timeline()?.require_frame(key.frame)?;
+                key.validate_on_group().map_err(|error| {
+                    format!("keyframe {} on group {:?}: {error}", key.frame, group.id)
+                })?;
+                previous = Some(key.frame);
+            }
+            validate_progress_segments(&group.id, &group.keyframes, [0.0, 0.0], false)?;
         }
         if let Some(timeline) = self.timeline {
             motion_path::validate(&self.layers, timeline)?;
@@ -1187,7 +1325,13 @@ impl Document {
             layer.y = sample.y;
             layer.opacity = sample.opacity;
             if let Some(expression) = expression
-                && let Some(blur) = expression.evaluate(self, layer, frame, timeline.fps)?
+                && let Some(blur) = expression.evaluate(
+                    self,
+                    &layer.id,
+                    [&mut layer.x, &mut layer.y, &mut layer.opacity],
+                    frame,
+                    timeline.fps,
+                )?
             {
                 evaluated.expression_blur.insert(layer.id.clone(), blur);
             }
@@ -1204,6 +1348,9 @@ impl Document {
                     motions.push((index, motion));
                 }
             }
+        }
+        for index in 0..evaluated.groups.len() {
+            self.evaluate_group(&mut evaluated, index, frame, timeline.fps)?;
         }
         if !absent.is_empty() {
             let absent: HashSet<_> = absent
@@ -1225,6 +1372,93 @@ impl Document {
         evaluated.validate_document(false)?;
         Ok((evaluated, motions))
     }
+}
+
+impl Document {
+    /// Places one group for a frame. Its keys work in the coordinates of its members, on top of
+    /// the saved transform: x and y are offsets from the saved place, 0 without a key.
+    fn evaluate_group(
+        &self,
+        evaluated: &mut Self,
+        index: usize,
+        frame: u32,
+        fps: f64,
+    ) -> Result<(), String> {
+        let saved = &self.groups[index];
+        let expression = self.expressions.get(&saved.id);
+        if saved.keyframes.is_empty() && expression.is_none() {
+            return Ok(());
+        }
+        let split = saved.keyframes.partition_point(|key| key.frame <= frame);
+        let (before, after) = saved.keyframes.split_at(split);
+        let value = |property| sample(before, after, frame, property, false);
+        let mut x = value(KeyProperty::X).unwrap_or(0.0);
+        let mut y = value(KeyProperty::Y).unwrap_or(0.0);
+        let mut opacity = value(KeyProperty::Opacity).unwrap_or(saved.opacity);
+        if let Some(expression) = expression
+            && let Some(blur) =
+                expression.evaluate(self, &saved.id, [&mut x, &mut y, &mut opacity], frame, fps)?
+        {
+            evaluated.expression_blur.insert(saved.id.clone(), blur);
+        }
+        let group = &mut evaluated.groups[index];
+        group.opacity = opacity;
+        let motion = if KeyProperty::MOTION.map(value).iter().any(Option::is_some) {
+            // Without an anchor key the group turns and scales about the centre of its saved art.
+            let centre = |low: f64, high: f64| low + (high - low) * 0.5;
+            let anchor =
+                if value(KeyProperty::AnchorX).is_some() && value(KeyProperty::AnchorY).is_some() {
+                    [0.0; 2]
+                } else {
+                    let extent = self.group_content_extent(index)?;
+                    [
+                        centre(extent.min[0], extent.max[0]),
+                        centre(extent.min[1], extent.max[1]),
+                    ]
+                };
+            Motion::sampled(value, anchor[0] * 2.0, anchor[1] * 2.0)
+        } else {
+            None
+        };
+        if motion.is_some_and(Motion::collapsed) {
+            group.visible = false;
+            return Ok(());
+        }
+        let place = Matrix([1.0, 0.0, 0.0, 1.0, x, y]);
+        let fail = |error| format!("frame {frame} group {:?}: {error}", saved.id);
+        let local = match motion {
+            Some(motion) => match motion.matrix(0.0, 0.0).map_err(fail)? {
+                Some(turned) => place.compose(turned).map_err(fail)?,
+                None => place,
+            },
+            None => place,
+        };
+        group.transform = group.transform.compose(local).map_err(fail)?;
+        Ok(())
+    }
+}
+
+/// Merges a key into an ordered list, or inserts it. The list stays as it was if the key is bad.
+fn put_keyframe(
+    keys: &mut Vec<Keyframe>,
+    mut key: Keyframe,
+    validate: impl Fn(&Keyframe) -> Result<(), String>,
+) -> Result<(), String> {
+    match keys.binary_search_by_key(&key.frame, |key| key.frame) {
+        Ok(index) => {
+            let mut merged = keys[index].clone();
+            merged.merge(key);
+            validate(&merged)?;
+            merged.clear_linear_easing();
+            keys[index] = merged;
+        }
+        Err(index) => {
+            validate(&key)?;
+            key.clear_linear_easing();
+            keys.insert(index, key);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn frame_sample(frame: i64, sample_rate: u32, fps: f64) -> f64 {
@@ -1330,6 +1564,16 @@ impl Motion {
     }
 
     fn apply(self, layer: &mut Layer) -> Result<(), String> {
+        let Some(local) = self.matrix(layer.x, layer.y)? else {
+            return Ok(());
+        };
+        let transform = layer.transform.unwrap_or(Matrix::IDENTITY).compose(local)?;
+        layer.transform = (transform != Matrix::IDENTITY).then_some(transform);
+        Ok(())
+    }
+
+    /// The turn and scale about the anchor of art whose corner is at `x`, `y`. `None` changes nothing.
+    fn matrix(self, x: f64, y: f64) -> Result<Option<Matrix>, String> {
         // Keep unwrapped channel values in state. Reduce only for trigonometry.
         let (sin, cos) = match self.rotation % 360.0 {
             0.0 => (0.0, 1.0),
@@ -1339,9 +1583,9 @@ impl Motion {
             angle => angle.to_radians().sin_cos(),
         };
         if sin == 0.0 && cos == 1.0 && self.scale_x == 1.0 && self.scale_y == 1.0 {
-            return Ok(());
+            return Ok(None);
         }
-        let (x, y) = (layer.x + self.anchor_x, layer.y + self.anchor_y);
+        let (x, y) = (x + self.anchor_x, y + self.anchor_y);
         if !x.is_finite() || !y.is_finite() {
             return Err("sampled motion anchor exceeds the layer coordinate range".into());
         }
@@ -1351,17 +1595,14 @@ impl Motion {
             -self.scale_y * sin,
             self.scale_y * cos,
         );
-        let local = Matrix([
+        Ok(Some(Matrix([
             a,
             b,
             c,
             d,
             (1.0 - a).mul_add(x, -c * y),
             (1.0 - d).mul_add(y, -b * x),
-        ]);
-        let transform = layer.transform.unwrap_or(Matrix::IDENTITY).compose(local)?;
-        layer.transform = (transform != Matrix::IDENTITY).then_some(transform);
-        Ok(())
+        ])))
     }
 }
 
@@ -1391,7 +1632,9 @@ fn sample(
                 return Some(a);
             }
             let t = f64::from(frame - from) / f64::from(to - from);
-            if let Some(TimingCurve::Points(points)) = curve {
+            if let Some(TimingCurve::Points(points)) = curve
+                && matches!(property, KeyProperty::X | KeyProperty::Y)
+            {
                 return Some(interpolate_position(a, b, points.at(t)));
             }
             let eased = curve.and_then(|curve| curve.eased(t));
@@ -1402,6 +1645,7 @@ fn sample(
                 && b != 0.0
                 && a.is_sign_negative() == b.is_sign_negative()
             {
+                // Outside 0 to 1 this approaches zero and never passes it.
                 return Some(keep_area::geometric(a, b, t));
             }
             // Opposite-signed values may have a nonrepresentable difference.
@@ -1419,7 +1663,16 @@ fn sample(
                     a.mul_add(1.0 - t, b * t)
                 }
             };
-            Some(value.clamp(a.min(b), a.max(b)))
+            if !curve.is_some_and(TimingCurve::overshoots) {
+                return Some(value.clamp(a.min(b), a.max(b)));
+            }
+            Some(match property {
+                KeyProperty::Opacity => value.clamp(0.0, 1.0),
+                // A picture that shrinks to nothing stays at nothing. It does not turn inside out.
+                KeyProperty::ScaleX | KeyProperty::ScaleY if a >= 0.0 && b >= 0.0 => value.max(0.0),
+                KeyProperty::ScaleX | KeyProperty::ScaleY if a <= 0.0 && b <= 0.0 => value.min(0.0),
+                _ => value,
+            })
         }
         (Some((_, value, _)), None) | (None, Some((_, value))) => Some(value),
         (None, None) => None,
@@ -1918,8 +2171,8 @@ mod tests {
             json!({"points":[[0.5,0.5]],"handles":null}),
             json!({"points":[[0.5,0.5]],"handles":[[[0.35,0.3],[0.25,0.5]],[[0.6,0.7],[0.8,0.9]]]}),
             json!({"points":[[0.5,0.5]],"handles":[[[0.2,0.3],[0.53,0.5]],[[0.6,0.7],[0.8,0.9]]]}),
-            json!({"points":[[0.5,0.5]],"handles":[[[0.2,-0.51],[0.4,0.5]],[[0.6,0.7],[0.8,0.9]]]}),
-            json!({"points":[[0.5,0.5]],"handles":[[[0.2,0.3],[0.4,0.5]],[[0.6,0.7],[0.8,1.5]]]}),
+            json!({"points":[[0.5,0.5]],"handles":[[[0.2,-1.01],[0.4,0.5]],[[0.6,0.7],[0.8,0.9]]]}),
+            json!({"points":[[0.5,0.5]],"handles":[[[0.2,0.3],[0.4,0.5]],[[0.6,0.7],[0.8,2.01]]]}),
         ] {
             assert!(
                 doc.edit(&[
@@ -1994,10 +2247,11 @@ mod tests {
             json!({"x":{"points":[[0.25,1],[0.25,0.8]]}}),
             json!({"x":{"points":[[0,0],[0.5,1]]}}),
             json!({"x":{"points":[[1,1]]}}),
-            json!({"x":{"points":[[0.5,1.51]]}}),
+            json!({"x":{"points":[[0.5,2.01]]}}),
+            json!({"x":[0.2,2.01,0.3,1]}),
+            json!({"x":[1.2,1,0.3,1]}),
             json!({"x":{"points":[]}}),
             json!({"x":{"points":[[0.1,0],[0.2,0],[0.3,0],[0.4,0],[0.5,0],[0.6,0],[0.7,0],[0.8,0],[0.9,0]]}}),
-            json!({"opacity":{"points":[[0.5,0.8]]}}),
         ] {
             assert!(
                 doc.edit(&[json!({"op":"set_key","id":"badge","frame":0,"easing":easing})])
@@ -2016,6 +2270,63 @@ mod tests {
                 .is_err()
         );
         assert_eq!(doc.inspect(), safe);
+    }
+
+    #[test]
+    fn curves_overshoot_except_where_a_value_has_a_limit() {
+        let at = |curve: &Value, property: &str, from: f64, to: f64, frame: u32| {
+            let mut doc = document();
+            doc.edit(&[
+                timeline(),
+                json!({"op":"set_key","id":"badge","frame":0,(property):from,"easing":{(property):curve}}),
+                json!({"op":"set_key","id":"badge","frame":20,(property):to}),
+            ])
+            .unwrap();
+            let layer = &doc.sample_frame(frame).unwrap()["layers"][0];
+            match property {
+                "x" | "opacity" => layer[property].as_f64().unwrap(),
+                _ => layer["motion"][property].as_f64().unwrap(),
+            }
+        };
+        let peak = |curve: Value, property: &str, from: f64, to: f64| {
+            (0..=20)
+                .map(|frame| at(&curve, property, from, to, frame))
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], value| {
+                    [low.min(value), high.max(value)]
+                })
+        };
+        for (curve, low, high) in [
+            (json!("back-out"), 0.0, 110.0),
+            (json!([0.34, 1.56, 0.64, 1]), 0.0, 110.0),
+            (json!("back-in"), -10.0, 100.0),
+            (json!("back-in-out"), -9.7, 109.7),
+            (json!("bounce-out"), 0.0, 100.0),
+            (json!("spring"), 0.0, 120.6),
+        ] {
+            let [bottom, top] = peak(curve.clone(), "x", 0.0, 100.0);
+            assert!((bottom - low).abs() < 2.0, "{curve}: {bottom}");
+            assert!((top - high).abs() < 2.0, "{curve}: {top}");
+            for (frame, value) in [(0, 0.0), (20, 100.0)] {
+                assert_eq!(at(&curve, "x", 0.0, 100.0, frame), value, "{curve}");
+            }
+        }
+        assert!(peak(json!("back-out"), "scale_x", 0.0, 1.0)[1] > 1.08);
+        assert!(peak(json!({"points":[[0.5,1.25]]}), "rotation", 0.0, 90.0)[1] > 110.0);
+        // Opacity has a limit, and a scale to zero does not mirror the picture.
+        assert_eq!(peak(json!("back-out"), "opacity", 0.0, 1.0), [0.0, 1.0]);
+        assert_eq!(peak(json!("back-out"), "scale_x", 1.0, 0.0), [0.0, 1.0]);
+
+        let mut doc = document();
+        let error = doc
+            .edit(&[
+                timeline(),
+                json!({"op":"set_key","id":"badge","frame":0,"shape":{"kind":"rectangle","width":4,"height":4,"fill":"#ffffff"},"easing":{"shape":"back-out"}}),
+            ])
+            .unwrap_err();
+        assert!(
+            error.contains("a shape tween cannot go past its keys"),
+            "{error}"
+        );
     }
 
     #[test]

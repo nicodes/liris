@@ -289,7 +289,7 @@ Use `--scene ID` for zero-based local scene frames. A shift stops before an unse
 
 ### Shape the easing between position keys
 
-Select a Draw layer with at least two X or Y keys and choose **Edit position easing**. In the Video easing inspector choose **Curve points** and enter one to eight points. Each time must be strictly inside 0–1 and greater than the preceding time. Progress can range from −0.5 to 1.5. The curve joins the points with straight segments from the fixed start to the fixed end. A midpoint with progress 1.25 moves the object a quarter of the way beyond the destination before it returns to the end key.
+Select a Draw layer with at least two X or Y keys and choose **Edit position easing**. In the Video easing inspector choose **Curve points** and enter one to eight points. Each time must be strictly inside 0–1 and greater than the preceding time. Progress can range from −1 to 2. The curve joins the points with straight segments from the fixed start to the fixed end. A midpoint with progress 1.25 moves the object a quarter of the way beyond the destination before it returns to the end key.
 
 ```text
 liris draw set-key motion.json dot --frame 0 --easing '{"x":{"points":[[0.5,1.25],[0.875,1.02]]}}' --if-revision 4
@@ -2789,6 +2789,22 @@ liris photo export montage.json montage.svg
 
 For a JPEG file, use `liris photo import portrait.json photo.jpg` or `liris photo place montage.json portrait photo.jpeg --x 0 --y 0`. Liris recognizes `.jpg` and `.jpeg` regardless of case. For JPEG data on standard input, use `-` with `--format jpeg`. Both import and placement also accept `--format jpg`.
 
+To build a page with many pictures, place them in one batch with shapes, groups and keys. `apply` takes the JSON array itself, a file or `-`. The order of the changes is the order of the layers.
+
+```json
+[
+  {"op":"create","id":"ground","kind":"rectangle","x":0,"y":0,"width":1280,"height":720,"fill":"#1d2a38"},
+  {"op":"place_image","id":"badge","source":"badge.png","x":48,"y":36},
+  {"op":"place_image","id":"badge-small","source":"badge.png","x":900,"y":36,"width":120}
+]
+```
+
+```text
+liris photo apply montage.json page.json
+```
+
+`source` is a PNG or JPEG file. A relative path starts at the folder where you run the command. Without `width` and `height` the picture keeps its native size. With one of them the other follows. Layers with the same file share its pixels in the project.
+
 Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It applies EXIF orientation, including mirrored orientations, before placing the pixels. It stores a normalized PNG and discards the original metadata. Use images prepared for sRGB. CMYK, YCCK and embedded ICC profiles are unsupported. To export edited pixels, choose PNG or JPEG, or use OpenRaster for editable layers.
 
 Use static 8-bit RGB or RGBA PNGs in sRGB. Liris treats untagged images as sRGB and rejects embedded ICC profiles, cICP tags and animation. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. Visible images together can use up to 36 million source pixels per render, counting each placement.
@@ -3434,7 +3450,7 @@ liris video undo scene.json
 
 At frame 9 the badge is at (56,36) with opacity 0.625. By default, each channel interpolates linearly between its own keys and holds the closest value beyond them. A channel without keys uses its base value. X and Y use the layer's local coordinates before its transform. The CLI accepts opacity from 0 to 1. Studio displays it as a percentage.
 
-Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key or an explicit layer range fails. Frame count and key indices stay fixed when changing only the rate.
+Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. The ID can also be a group. The whole group then moves, turns, scales and fades as one. Its `x` and `y` keys are offsets from its saved place, and its anchor is the centre of its members unless a key sets it. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key or an explicit layer range fails. Frame count and key indices stay fixed when changing only the rate.
 
 These timeline commands also work in Draw. Use `sample` and `render --frame` for an evaluated frame. Ordinary inspection, SVG export and PNG rendering without a frame use base artwork. Save the project file to keep the animation.
 
@@ -3569,7 +3585,7 @@ liris video render scene.json timed.png --format apng
 
 Use `--ease` for all values supplied by the same command. Use `--easing` instead for a map of specific channels. A map can also update an existing key without resending its value. Use the same `easing` object in a `set_key` batch edit. Omitting a curve preserves its current setting. Setting `linear` clears it. Removing a key removes its outgoing curve.
 
-Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]` between 0 and 1. The horizontal axis represents elapsed time and the vertical axis represents progress toward the next value.
+Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. `back-out` goes past the next value and comes back, `back-in` first moves away, and `back-in-out` does both. `spring` swings around the next value until it is still, and `bounce-out` bounces on it. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]`. The X values are elapsed time, from 0 to 1. The Y values are progress toward the next value, from −1 to 2. Below 0 and above 1 the value goes past its keys. Opacity stays from 0 to 1, and a scale that ends at 0 stops there. Shape tweens and motion paths need progress from 0 to 1.
 
 ### Paste selected Video animation keys
 
@@ -3867,11 +3883,11 @@ liris video render studio-rig.json mid-rig.png --frame 6
 liris video render studio-rig.json full-rig.png --format apng
 ```
 
-Mask coordinates are relative to the layer. A track matte uses a second picture layer’s alpha or luminance and can invert that value. Choose a different layer without its own matte. Use top-level picture layers outside symbols and multicamera groups. Key interpolation supports linear changes and holds. The camera is front-facing and the light is uniform. Use `read-motion` to inspect the stored settings and the values evaluated for a single frame.
+Mask coordinates are relative to the layer. A track matte uses a second picture layer’s alpha or luminance and can invert that value. Choose a different layer without its own matte. Each effect also works on a group, a symbol or a composition, at any depth, and treats it as one picture. Clip masks and multicamera layers have no effects of their own. Key interpolation supports linear changes and holds. The camera is front-facing and the light is uniform. Use `read-motion` to inspect the stored settings and the values evaluated for a single frame.
 
 ### Animate a formula and save a render job
 
-Open **Video → Expressions and renders** with a timeline. Choose a layer and set a formula for X, Y, opacity or blur. Set a blur radius before attaching a formula to it. Use `value` for the underlying property, `frame` for the frame number and `time` for seconds. Opacity runs from zero to one. Formulas use arithmetic, `pi`, `sin`, `cos`, `abs`, `min`, `max` and `clamp`.
+Open **Video → Expressions and renders** with a timeline. Choose a layer and set a formula for X, Y, opacity or blur. Set a blur radius before attaching a formula to it. Use `value` for the underlying property, `frame` for the frame number and `time` for seconds. Opacity runs from zero to one. A blur or a formula also works on a group or a composition as one picture. Formulas use arithmetic, `pi`, `sin`, `cos`, `abs`, `min`, `max` and `clamp`.
 
 ```sh
 liris video new blink.json --width 128 --height 72
@@ -5210,10 +5226,11 @@ For an approved episode with at least 48 frames at revision 8, create a two-seco
 ```text
 liris video edit-episode-graphics episode.json --if-revision 8 --spec '{"action":"set","spec":{"id":"opening","anchor":{"kind":"output","start_frame":0,"end_frame":48},"content":{"kind":"title","title":"Last boat home"},"keys":[{"at":0,"opacity":0,"y":25},{"at":200,"opacity":1000},{"at":1000,"opacity":1000}]}}'
 liris video read-episode-graphics episode.json --if-revision 9
-liris video preview-episode-graphics episode.json --if-revision 9 --frame 12 --width 640 --height 360 > title.json
+liris video preview-episode-graphics episode.json --if-revision 9 --frame 12 --output title.png
+liris video preview-episode-graphics episode.json --if-revision 9 --frame 12 --source true --media-root recordings --output frame.png
 ```
 
-The preview returns a base64 PNG in `png`. The end frame is excluded. Animation time and opacity run from 0 to 1000. Placement and translation use thousandths of the picture dimensions. For diagrams, supply named nodes, optional reveal times and links by ID. Pin a graphic to keep the current output interval through a later edit. Read the resolved intervals after revising the cut, then queue a new render to include the changes.
+`--output` writes a new PNG file. Without it the preview returns a base64 PNG in `png`. With `--source true` you see the recording with the graphic over it, with the same frame, framing and pixel values as the exported movie. The preview has the size of the project unless you give an even `--width` and `--height`. The end frame is excluded. Animation time and opacity run from 0 to 1000. Placement and translation use thousandths of the picture dimensions. For diagrams, supply named nodes, optional reveal times and links by ID. Pin a graphic to keep the current output interval through a later edit. Read the resolved intervals after revising the cut, then queue a new render to include the changes.
 
 ### Use one channel style across projects
 
@@ -5324,10 +5341,10 @@ In Video, open **Episode cut → Graphics**. Choose a title, lower third, diagra
 
 ```text
 liris video edit-episode-graphics episode.json --if-revision 5 --spec '{"action":"set","spec":{"id":"arrival","anchor":{"kind":"output","start_frame":2,"end_frame":20},"content":{"kind":"title","title":"At the marsh"}}}'
-liris video preview-episode-graphics episode.json --if-revision 6 --frame 7 --width 640 --height 360
+liris video preview-episode-graphics episode.json --if-revision 6 --frame 7 --output arrival.png
 ```
 
-The preview returns a transparent PNG in the JSON `png` field. If another edit advances the project revision, review the latest graphic and explicitly reapply your draft.
+The preview is a transparent PNG. Add `--source true` to see it over the recording. `preview-episode-caption` and `preview-episode-picture-hold` accept `--output` too. If another edit advances the project revision, review the latest graphic and explicitly reapply your draft.
 
 ### Reuse a channel kit through episode revisions
 
