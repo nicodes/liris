@@ -399,6 +399,7 @@ impl EpisodePlan {
                 }
             }
             let mut pictures = BTreeMap::new();
+            let mut unchecked = None;
             for id in self.dissolving() {
                 let new = self.recordings.iter().map(PreparedRecording::source);
                 let Some(source) = new.chain(linked(id)).find(|source| source.id == id) else {
@@ -412,10 +413,11 @@ impl EpisodePlan {
                     Err(error) if self.sections.recordings.contains_key(id) => {
                         return Err(format!("recordings.{id}: {error}"));
                     }
-                    Err(error) => self.unchecked = Some(error),
+                    Err(error) => unchecked = Some(error),
                 }
             }
             self.pictures = pictures;
+            self.unchecked = unchecked;
             self.opened_root = links.then(|| root.selected().to_path_buf());
         }
         if let Some(path) = &self.sections.brand_kit {
