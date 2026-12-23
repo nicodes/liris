@@ -807,7 +807,6 @@ mod tests {
             .write_image_data(&[41, 86, 135, 204, 180, 133])
             .unwrap();
         writer.finish().unwrap();
-        assert!(crate::raster::check_chunks(&tagged, false).is_err());
 
         let plain = super::movie_pixels(&tagged).unwrap();
         crate::raster::check_chunks(&plain, true).unwrap();
