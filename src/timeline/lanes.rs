@@ -100,7 +100,7 @@ impl Document {
                     .map(|sequence| sequence.playback_info(span))
                     .or_else(|| {
                         crate::raster::layer_footage(layer)
-                            .map(|footage| json!({"rate":footage.rate,"reverse":false}))
+                            .map(|footage| Ok(Some(json!({"rate":footage.rate,"reverse":false}))))
                     })
                     .transpose()?
                     .flatten(),
