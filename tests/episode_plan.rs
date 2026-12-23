@@ -193,7 +193,7 @@ fn a_dissolve_that_cannot_work_stops_the_plan() {
         String::from_utf8(output.stderr).unwrap()
     };
 
-    // A recording without a tag counts as BT.709.
+    // A recording without tags counts as BT.709 in the dissolve, and its matrix is BT.601.
     for blend in ["encoded", "linear_light"] {
         let output = build(blend, "tagged.mp4", "plain.mp4", &|plan| {
             plan["clips"][0]["blend"] = json!(blend);
@@ -201,9 +201,12 @@ fn a_dissolve_that_cannot_work_stops_the_plan() {
         assert!(output.status.success(), "{output:?}");
         let built: Value = serde_json::from_slice(&output.stdout).unwrap();
         let warnings = built["episode"]["warnings"].as_array().unwrap();
-        assert_eq!(warnings.len(), 1, "{built}");
-        let warning = warnings[0].as_str().unwrap();
-        assert!(warning.contains("\"two\" (plain.mp4)"), "{warning}");
+        assert_eq!(warnings.len(), 2, "{built}");
+        for (warning, part) in warnings.iter().zip(["color matrix", "color transfer"]) {
+            let warning = warning.as_str().unwrap();
+            assert!(warning.contains("\"two\" (plain.mp4)"), "{warning}");
+            assert!(warning.contains(part), "{warning}");
+        }
         let film = format!("{blend}.json");
         let film = folder.ok(&["video", "render-episode", &film, &format!("{blend}.mp4")]);
         assert_eq!(film["frames"], 60);
