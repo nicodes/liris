@@ -71,7 +71,16 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         json!({"verb":verb,"syntax":format!("liris video {verb} PROJECT{flags} --if-revision N"),"behavior":behavior,
             "examples":[format!("liris video {verb} {example}")],"arguments":[argument("project","project-file",true)],"options":options,
             "coordinates":"Placement, diagram coordinates, callout targets, progress and opacity are in thousandths of the output or clip duration. Output end frames are exclusive.",
-            "actions":["set","pin","remove"],"content":["title","lower_third","diagram","callout"],"anchors":["output","clip","speech","marker"],
+            "actions":["set","pin","remove"],"content":["title","lower_third","diagram","callout","scene"],"anchors":["output","clip","speech","marker"],
+            "scene":{
+                "content":{"kind":"scene","file":"name-tag.json","text":{"name":"Ada"},"hold_at":20},
+                "behavior":"Draw a Liris project of your own over the recording, with its animation and transparency. Liris reads the file when you save the graphic. Save it again after you change the project.",
+                "text":"New words for editable text layers, by layer ID. One project can serve each name.",
+                "hold_at":"The scene waits on this frame. The frames after it play at the end of the graphic, so one project fits each length.",
+                "playback":["hold","loop"],
+                "artboard":"The first artboard by default.",
+                "placement":"The full picture by default. The scene keeps its proportions."
+            },
         }),
     )
 }
@@ -124,6 +133,11 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             }
             _ => return Err(invalid()),
         }
+    }
+    if let Some(edit) = &mut spec {
+        GraphicEdit::read_scene(edit, &mut |path, limit| {
+            super::episode_plan::read_file(Path::new(path), limit)
+        })?;
     }
     let request = match verb {
         "read-episode-graphics" => Request::Read,

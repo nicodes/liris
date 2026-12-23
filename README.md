@@ -5168,6 +5168,21 @@ liris video build-episode harbor.json harbor-plan.json
 
 Change the file and run the command again. Liris changes only what differs and lists it. If nothing differs, the project keeps its revision. A part that is absent from the plan stays as it is in the project. If a part is wrong, nothing is saved, and the error names the field, for example `clips[2]`. The commands for single changes work on the same project.
 
+### Put your own animated drawing over a film
+
+A graphic can be a Liris project. Draw a name tag, an arrow or a full title in Canvas or Video, animate it, and place it with the kind `scene`:
+
+```json
+{"id": "ada", "anchor": {"kind": "clip", "clip": "dawn", "start_us": 1000000, "end_us": 5000000},
+ "content": {"kind": "scene", "file": "name-tag.json", "text": {"name": "Ada"}, "hold_at": 20}}
+```
+
+- Transparent parts of the drawing show the film.
+- `text` gives new words to editable text layers, by layer ID. One name tag serves each name.
+- With `hold_at` the drawing waits on this frame. The frames after it play at the end of the graphic, so one animation fits each length. Without it the drawing stays on its last frame. `"playback": "loop"` repeats it.
+- The drawing fills the picture by default and keeps its proportions. Use `placement` for a smaller box.
+- Liris puts a copy of the drawing into the episode when you save the graphic. After a change to the drawing, save the graphic or run `build-episode` again.
+
 ### Review subtitles and publication text
 
 For an approved episode with timed transcripts, open **Episode cut → Captions and publication copy**. The approved order, source trims and playback speeds determine cue timing. Check the clip and source ranges, inspect estimated times, and compare an original frame with a caption preview. Edit the words and line breaks without changing the source transcript.

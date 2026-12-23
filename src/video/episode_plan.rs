@@ -47,6 +47,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "A part that is present replaces that part of the project. A part that is absent stays as it is.",
             "Clip times are seconds in the recording. Without end the clip goes to the end of the recording.",
             "Optional in a clip: speed, chapter, reason, dissolve in frames with blend, dip_to_black in seconds, picture_hold.",
+            "To put your own animated drawing over the film, use the content {\"kind\":\"scene\",\"file\":\"name-tag.json\",\"text\":{\"name\":\"Ada\"},\"hold_at\":20}. The file is a Liris project.",
             "Graphics have the same form as in edit-episode-graphics, and mix has the form of set-episode-audio. A track in mix can be the id of a sound of the plan.",
             "Files are relative to the folder of the plan, recordings to the media root."
         ],
@@ -117,7 +118,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     Ok(Some(result))
 }
 
-fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub(super) fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
     read(file, limit)
 }

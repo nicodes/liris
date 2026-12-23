@@ -2392,6 +2392,21 @@ pub(crate) fn write_embedded_photo(document: &Document) -> Result<Vec<u8>, Strin
     .map_err(|error| format!("cannot retain Smart Object contents: {error}"))
 }
 
+/// Reads a project that an episode embeds as a scene.
+pub(crate) fn read_embedded_scene(bytes: &[u8]) -> Result<Document, String> {
+    let project: StoredProjectData =
+        serde_json::from_slice(bytes).map_err(|error| format!("invalid Liris project: {error}"))?;
+    project
+        .load()
+        .map(|project| project.document)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn write_embedded_scene(document: &Document, limit: usize) -> Result<Vec<u8>, String> {
+    encode_standalone_project(document.clone(), limit)
+        .map_err(|error| format!("cannot embed the scene: {error}"))
+}
+
 pub(crate) fn write_publication_package_project(
     document: Document,
     limit: usize,

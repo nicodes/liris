@@ -13,7 +13,7 @@ use super::{
     EpisodeProposal, EpisodeTransition, MetadataField, PublicationEdit, SourceRange,
     audio::EpisodeAudioSettings,
     brand::{BRAND_KIT_MAX_BYTES, BrandEdit, PreparedBrandKit},
-    graphics::{GraphicContent, GraphicEdit, GraphicSpec},
+    graphics::{GraphicContent, GraphicEdit, GraphicSpec, SCENE_MAX_BYTES, SceneLibrary},
 };
 use crate::{
     Change, Document, WAV_IMPORT_MAX_BYTES,
@@ -100,6 +100,8 @@ pub struct EpisodePlan {
     mix: Option<EpisodeAudioSettings>,
     recordings: Vec<PreparedRecording>,
     placements: Vec<WavPlacement>,
+    /// The projects of the scenes, by file name.
+    scenes: BTreeMap<String, Vec<u8>>,
     brand: Option<PreparedBrandKit>,
 }
 
@@ -200,6 +202,7 @@ impl EpisodePlan {
             mix,
             recordings: Vec::new(),
             placements: Vec::new(),
+            scenes: BTreeMap::new(),
             brand: None,
         })
     }
@@ -234,6 +237,15 @@ impl EpisodePlan {
         if let Some(path) = &self.sections.brand_kit {
             let kit = read(path, BRAND_KIT_MAX_BYTES).and_then(|kit| PreparedBrandKit::read(&kit));
             self.brand = Some(at(format_args!("brand_kit: {path}"), kit)?);
+        }
+        for (index, graphic) in self.graphics.iter().flatten().enumerate() {
+            if let GraphicContent::Scene(scene) = &graphic.content
+                && !self.scenes.contains_key(&scene.file)
+            {
+                let bytes = read(&scene.file, SCENE_MAX_BYTES);
+                let bytes = at(format_args!("graphics[{index}]: {}", scene.file), bytes)?;
+                self.scenes.insert(scene.file.clone(), bytes);
+            }
         }
         for (index, sound) in self.sounds.iter().flatten().enumerate() {
             let placement = read(&sound.file, WAV_IMPORT_MAX_BYTES)
@@ -369,7 +381,7 @@ impl Document {
         }
         self.build_sound(&mut plan, &mut changed)?;
         if let Some(graphics) = plan.graphics.take() {
-            self.build_graphics(graphics, &mut changed)?;
+            self.build_graphics(graphics, &plan.scenes, &mut changed)?;
         }
         self.build_copy(&plan, &mut changed)?;
 
@@ -531,6 +543,7 @@ impl Document {
     fn build_graphics(
         &mut self,
         planned: Vec<GraphicSpec>,
+        scenes: &BTreeMap<String, Vec<u8>>,
         changed: &mut Vec<String>,
     ) -> Result<(), String> {
         let ids: BTreeSet<_> = planned.iter().map(|spec| spec.id.clone()).collect();
@@ -550,7 +563,16 @@ impl Document {
             changed.push(format!("graphic {id} removed"));
             self.edit_episode_graphics(GraphicEdit::Remove { id })?;
         }
-        for (index, spec) in planned.into_iter().enumerate() {
+        for (index, mut spec) in planned.into_iter().enumerate() {
+            let mut scene = None;
+            if let GraphicContent::Scene(insert) = &mut spec.content {
+                scene = scenes.get(&insert.file).cloned();
+                if let Some(bytes) = &scene {
+                    let digest = SceneLibrary::digest(bytes);
+                    let path = format!("graphics[{index}]: {}", insert.file);
+                    insert.source = Some(at(path, digest)?);
+                }
+            }
             let same = self.episode_graphics().iter().any(|item| {
                 item.spec.id == spec.id
                     && serde_json::to_value(&item.spec).ok() == serde_json::to_value(&spec).ok()
@@ -560,6 +582,7 @@ impl Document {
                 let edit = GraphicEdit::Set {
                     spec: Box::new(spec),
                     replace: true,
+                    scene,
                 };
                 at(
                     format_args!("graphics[{index}]"),
@@ -632,6 +655,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::episode::graphics::EpisodeGraphicsCompositor;
 
     fn document() -> Document {
         let mut saved = serde_json::to_value(Document::new(64, 32).unwrap()).unwrap();
@@ -696,6 +720,72 @@ mod tests {
             11_000_000
         );
         document.validate().unwrap();
+    }
+
+    #[test]
+    fn a_scene_plays_over_the_film_and_waits_on_its_hold_frame() {
+        let mut tag = Document::new(64, 32).unwrap();
+        tag.edit(&[
+            json!({"op":"create","id":"tag","kind":"rectangle","x":0,"y":8,"width":8,"height":8,"fill":"#dd3519"}),
+            json!({"op":"set_timeline","fps":24,"frames":10}),
+            json!({"op":"set_key","id":"tag","frame":0,"x":0}),
+            json!({"op":"set_key","id":"tag","frame":9,"x":36}),
+        ])
+        .unwrap();
+        let file = crate::project::write_embedded_scene(&tag, SCENE_MAX_BYTES).unwrap();
+        let mut document = document();
+        let mut input = whole();
+        input["graphics"] = json!([{"id":"tag","anchor":{"kind":"output","start_frame":10,"end_frame":40},
+            "content":{"kind":"scene","file":"tag.json","hold_at":4}}]);
+        let read = |input: &Value| {
+            let mut plan = plan(input);
+            plan.prepare(None, || Err("no media".into()), &mut |path, _| {
+                assert_eq!(path, "tag.json");
+                Ok(file.clone())
+            })
+            .unwrap();
+            plan
+        };
+        let built = document.build_episode(read(&input), 1).unwrap();
+        assert!(built.problems.is_empty(), "{built:?}");
+        assert!(
+            document
+                .build_episode(read(&input), 2)
+                .unwrap()
+                .changed
+                .is_empty()
+        );
+
+        let saved = serde_json::to_string(&document).unwrap();
+        let document: Document = serde_json::from_str(&saved).unwrap();
+        let program = document.resolve_episode_program().unwrap().unwrap();
+        let mut art = EpisodeGraphicsCompositor::new(&document, &program).unwrap();
+        // The columns at the left edge of the tag, at twice the size.
+        let mut left = |frame| {
+            let pixels = art.render_rgba(frame, 128, 64).unwrap();
+            let row = &pixels[24 * 128 * 4..25 * 128 * 4];
+            row.chunks_exact(4)
+                .position(|pixel| pixel == [221, 53, 25, 255])
+        };
+        assert_eq!(left(9), None);
+        assert_eq!([10, 12, 14, 30].map(&mut left), [0, 16, 32, 32].map(Some));
+        assert_eq!([35, 39].map(&mut left), [40, 72].map(Some));
+        assert_eq!(left(40), None);
+
+        input["graphics"][0]["content"]["hold_at"] = json!(10);
+        let error = Document::clone(&document)
+            .build_episode(read(&input), 3)
+            .unwrap_err();
+        assert!(
+            error.contains("hold_at 10 is outside the 10 frames"),
+            "{error}"
+        );
+        input["graphics"][0]["content"] =
+            json!({"kind":"scene","file":"tag.json","text":{"tag":"Ada"}});
+        let error = Document::clone(&document)
+            .build_episode(read(&input), 3)
+            .unwrap_err();
+        assert!(error.contains("Its text layers: none"), "{error}");
     }
 
     #[test]

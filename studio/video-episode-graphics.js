@@ -7,9 +7,9 @@ const EpisodeGraphicsStudio = (() => {
     diagram: {nodes:[{id:'one',label:'First step',x:250,y:500,reveal:0},{id:'two',label:'Next step',x:750,y:500,reveal:500}],links:[{from:'one',to:'two'}]},
     callout: {label:'Point of interest', target_x:670, target_y:550},
   }
-  const boxes = {title:[100,180,800,280],lower_third:[100,610,640,150],diagram:[120,130,760,600],callout:[140,180,440,130]}
+  const boxes = {title:[100,180,800,280],lower_third:[100,610,640,150],diagram:[120,130,760,600],callout:[140,180,440,130],scene:[0,0,1000,1000]}
   const colors = {foreground:'#ffffff',background:'#1c2434',accent:'#55ceb8'}
-  const kinds = {title:'Title',lower_third:'Lower third',diagram:'Diagram',callout:'Callout',product:'Product insert'}
+  const kinds = {title:'Title',lower_third:'Lower third',diagram:'Diagram',callout:'Callout',product:'Product insert',scene:'Liris scene'}
   let program, items = [], revision, owner, brand, pending = false, refresh = false
   let draft, dirty = false, advanced = false, blocked = false, selection = '', baseline, dragNode, undoRevision
 
@@ -28,7 +28,7 @@ const EpisodeGraphicsStudio = (() => {
       <summary>Graphics and diagrams</summary>
       <p id="episode-graphics-status" role="status"></p>
       <form id="episode-graphics-create" class="episode-actions">
-        <label>Graphic type<select name="kind">${Object.entries(kinds).filter(([key])=>key!=='product').map(([key,label])=>opt(key,label)).join('')}</select></label>
+        <label>Graphic type<select name="kind">${Object.entries(kinds).filter(([key])=>key!=='product' && key!=='scene').map(([key,label])=>opt(key,label)).join('')}</select></label>
         <label id="episode-graphics-brand-field" hidden><input type="checkbox" name="brand">Use channel style</label>
         <label id="episode-graphics-layout-field" hidden>Brand layout<select name="layout"></select></label>
         <button type="submit">Start new graphic</button>
@@ -124,6 +124,8 @@ const EpisodeGraphicsStudio = (() => {
     if (content.kind === 'lower_third') return group('Text',input('Name','content.name','maxlength="180" required')+input('Role','content.role','maxlength="240" data-optional'))
     if (content.kind === 'callout') return group('Callout',input('Callout label','content.label','maxlength="160" required')+percent('Target X (%)','content.target_x')+percent('Target Y (%)','content.target_y'))
     if (content.kind === 'diagram') return diagramFields(content)
+    if (content.kind === 'scene') return `<p class="muted">This is a Liris project. To place a scene or to read its file again, use <code>liris video edit-episode-graphics</code>.</p>`+
+      group('Text',Object.keys(content.text||{}).filter(id=>!id.includes('.')).map(id=>input(id,'content.text.'+id)).join(''))
     return '<p class="muted">Manage the Sculpt source in Product inserts. Timing and placement can be edited here.</p>'
   }
 

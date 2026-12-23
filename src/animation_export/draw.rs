@@ -77,26 +77,19 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 
 type NewPlan<'a> = fn(&Document, AnimationOptions<'a>) -> Result<AnimationPlan<'a>, String>;
 
-/// Draws `frames` and calls `sink` with each frame and its data, in the order
-/// of the list. `finish` turns the straight RGBA pixels of a frame into that
-/// data on the thread that drew it. The result does not depend on the number of
-/// jobs. At most two frames for each job are in memory.
-pub(crate) fn draw_frames<'a>(
-    document: &Document,
-    options: AnimationOptions<'a>,
-    plan: NewPlan<'a>,
-    captions: Option<&str>,
-    frames: &[Frame],
-    finish: &(dyn Fn(Vec<u8>) -> Result<Vec<u8>, String> + Sync),
+/// Makes `count` items on several threads and calls `sink` with each of them in
+/// order. `tools` runs one time on each thread, and `draw` gets its result. The
+/// output does not depend on the number of jobs. At most two items for each job
+/// are in memory.
+pub(crate) fn in_order<T>(
+    count: u32,
+    jobs: u32,
+    tools: &(dyn Fn() -> Result<T, String> + Sync),
+    draw: &(dyn Fn(&mut T, u32) -> Result<Vec<u8>, String> + Sync),
     cancelled: &dyn Fn() -> Result<(), String>,
-    sink: &mut dyn FnMut(Frame, Vec<u8>) -> Result<(), String>,
+    sink: &mut dyn FnMut(u32, Vec<u8>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let count = frames.len() as u32;
-    let jobs = options
-        .jobs
-        .unwrap_or_else(default_render_jobs)
-        .clamp(1, RENDER_MAX_JOBS)
-        .min(count.max(1));
+    let jobs = jobs.clamp(1, RENDER_MAX_JOBS).min(count.max(1));
     let shared = Mutex::new(Shared {
         next: 0,
         delivered: 0,
@@ -111,12 +104,7 @@ pub(crate) fn draw_frames<'a>(
             changed: &changed,
             only_on_panic: true,
         };
-        let mut tools = plan(document, options).and_then(|plan| {
-            let captions = captions
-                .map(|track| CaptionOverlay::new(document, options.board, track))
-                .transpose()?;
-            Ok((plan, captions))
-        });
+        let mut tools = tools();
         loop {
             let index = {
                 let mut state = lock(&shared);
@@ -130,14 +118,8 @@ pub(crate) fn draw_frames<'a>(
                 state.next += 1;
                 state.next - 1
             };
-            let frame = frames[index as usize].number;
             let pixels = match &mut tools {
-                Ok((plan, captions)) => plan
-                    .frame_pixels_with_captions(document, frame, captions.as_mut())
-                    .and_then(|pixels| {
-                        finish(pixels)
-                            .map_err(|error| format!("cannot encode frame {frame}: {error}"))
-                    }),
+                Ok(tools) => draw(tools, index),
                 Err(error) => Err(error.clone()),
             };
             lock(&shared).ready.insert(index, pixels);
@@ -171,15 +153,51 @@ pub(crate) fn draw_frames<'a>(
                         .0;
                 }
             };
-            sink(frames[index as usize], pixels)?;
+            sink(index, pixels)?;
             lock(&shared).delivered = index + 1;
             changed.notify_all();
-            if let Some(progress) = options.progress {
-                progress(index + 1, count);
-            }
         }
         Ok(())
     })
+}
+
+/// Draws `frames` and calls `sink` with each frame and its data, in the order
+/// of the list. `finish` turns the straight RGBA pixels of a frame into that
+/// data on the thread that drew it.
+pub(crate) fn draw_frames<'a>(
+    document: &Document,
+    options: AnimationOptions<'a>,
+    plan: NewPlan<'a>,
+    captions: Option<&str>,
+    frames: &[Frame],
+    finish: &(dyn Fn(Vec<u8>) -> Result<Vec<u8>, String> + Sync),
+    cancelled: &dyn Fn() -> Result<(), String>,
+    sink: &mut dyn FnMut(Frame, Vec<u8>) -> Result<(), String>,
+) -> Result<(), String> {
+    let count = frames.len() as u32;
+    in_order(
+        count,
+        options.jobs.unwrap_or_else(default_render_jobs),
+        &|| {
+            let captions = captions
+                .map(|track| CaptionOverlay::new(document, options.board, track))
+                .transpose()?;
+            Ok((plan(document, options)?, captions))
+        },
+        &|(plan, captions), index| {
+            let frame = frames[index as usize].number;
+            let pixels = plan.frame_pixels_with_captions(document, frame, captions.as_mut())?;
+            finish(pixels).map_err(|error| format!("cannot encode frame {frame}: {error}"))
+        },
+        cancelled,
+        &mut |index, pixels| {
+            sink(frames[index as usize], pixels)?;
+            if let Some(progress) = options.progress {
+                progress(index + 1, count);
+            }
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]
