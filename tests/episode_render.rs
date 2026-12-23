@@ -160,6 +160,11 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
     let failed = workspace.ok(&["run-episode-render", project, id]);
     assert_eq!(failed["job"]["status"], "failed");
     assert!(failed["job"]["error"].as_str().unwrap().contains("missing"));
+    let next = failed["next"].as_str().unwrap();
+    assert!(
+        next.contains(&format!("run-episode-render {project} {id}")),
+        "{next}"
+    );
     let destination = workspace.0.join("master.mp4");
     assert!(!destination.exists());
     fs::rename(moved, source).unwrap();

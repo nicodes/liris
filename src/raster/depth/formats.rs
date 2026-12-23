@@ -267,7 +267,7 @@ fn write_png(
             png::BitDepth::Sixteen
         });
         encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-        encoder.set_pixel_dims(print_density.map(|density| density.png(1)).transpose()?);
+        encoder.set_pixel_dims(print_density.map(|density| density.png(1.0)).transpose()?);
         let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
         writer
             .write_image_data(&raw)

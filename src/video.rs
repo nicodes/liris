@@ -5,6 +5,7 @@ pub(crate) mod captions;
 pub(crate) mod clip_grade;
 pub(crate) mod clip_labels;
 pub(crate) mod compositions;
+pub(crate) mod contact_sheet;
 pub(crate) mod controller;
 pub(crate) mod episode;
 pub(crate) mod episode_audio;

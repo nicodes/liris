@@ -1,8 +1,11 @@
-use std::io::Write;
+use std::{cell::RefCell, io::Write};
 
 use serde::Serialize;
 
-use super::{AnimationExport, AnimationOptions, AnimationPlan};
+use super::{
+    AnimationExport, AnimationOptions, AnimationPlan,
+    draw::{draw_frames, stepped},
+};
 use crate::{
     Document, MAX_FILE_BYTES, VideoAudioRange, WavDepth, bounded_output::LimitedOutput,
     jpeg_render::encode_jpeg,
@@ -149,21 +152,25 @@ impl Document {
         include_audio: bool,
         full_audio: Option<(u32, &[u8])>,
         caption_track: Option<&str>,
-        mut is_cancelled: impl FnMut() -> bool,
+        is_cancelled: impl FnMut() -> bool,
     ) -> Result<(Vec<u8>, AnimationExport), String> {
         if !(1..=100).contains(&quality) {
             return Err("JPEG quality must be an integer from 1 to 100".into());
         }
-        cancelled(&mut is_cancelled)?;
+        let is_cancelled = RefCell::new(is_cancelled);
+        let check = || {
+            if (*is_cancelled.borrow_mut())() {
+                Err("MOV export cancelled".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
         let options = AnimationOptions {
             background: Some(options.background.unwrap_or("#000000")),
             ..options
         };
-        let mut plan = AnimationPlan::for_movie(self, options)?;
-        let mut captions = caption_track
-            .map(|track| crate::timeline::captions::CaptionOverlay::new(self, options.board, track))
-            .transpose()?;
-        let mut summary = plan.summary;
+        let mut summary = AnimationPlan::for_movie(self, options)?.summary;
         let rate = frame_rate(summary.fps);
         summary.fps = f64::from(rate.0) / f64::from(rate.1);
         let mut video = VideoTrack {
@@ -199,25 +206,43 @@ impl Document {
         let video_limit = MOV_MAX_BYTES
             .checked_sub(audio_bytes + metadata_bytes)
             .filter(|limit| *limit > output.bytes.len() as u64)
-            .ok_or("encoded MOV exceeds 32 MiB")?;
-        for (sample, frame) in video.samples.iter_mut().zip(summary.from..=summary.to) {
-            cancelled(&mut is_cancelled)?;
-            let pixels = plan.frame_pixels_with_captions(self, frame, captions.as_mut())?;
-            cancelled(&mut is_cancelled)?;
-            let offset = output.bytes.len() as u64;
-            let jpeg = encode_jpeg(
-                summary.width,
-                summary.height,
-                pixels,
-                quality,
-                video_limit - offset,
-            )
-            .map_err(|error| format!("cannot encode MOV frame {frame}: {error}"))?;
-            sample.offset = offset as u32;
-            sample.size = jpeg.len() as u32;
-            output.write_all(&jpeg).map_err(output_error)?;
-        }
-        cancelled(&mut is_cancelled)?;
+            .ok_or("The sound alone fills the 32 MiB of a Motion JPEG movie. Use an .mp4 file or --format prores, which have no limit")?;
+        let too_large = || {
+            "The Motion JPEG movie is larger than 32 MiB. Use an .mp4 file or --format prores, which have no limit"
+                .to_owned()
+        };
+        let frames = stepped(summary.from, summary.to, options.step);
+        draw_frames(
+            self,
+            options,
+            AnimationPlan::for_movie,
+            caption_track,
+            &frames,
+            &|pixels| {
+                encode_jpeg(
+                    summary.width,
+                    summary.height,
+                    pixels,
+                    quality,
+                    MOV_MAX_BYTES,
+                )
+            },
+            &check,
+            &mut |frame, jpeg| {
+                let first = (frame.number - summary.from) as usize;
+                let offset = output.bytes.len() as u64;
+                if offset + jpeg.len() as u64 > video_limit {
+                    return Err(too_large());
+                }
+                // A held frame is stored once. All its samples point to it.
+                video.samples[first..first + frame.hold as usize].fill(Sample {
+                    offset: offset as u32,
+                    size: jpeg.len() as u32,
+                });
+                output.write_all(&jpeg).map_err(output_error)
+            },
+        )?;
+        check()?;
         if let Some(track) = &mut audio {
             let mix;
             let payload = if let Some((_, pcm)) = full_audio {
@@ -228,7 +253,7 @@ impl Document {
                     Some(range.start),
                     Some(range.end),
                     WavDepth::Pcm16,
-                    || cancelled(&mut is_cancelled),
+                    check,
                 )?;
                 mix.get(44..)
                     .filter(|payload| {
@@ -236,7 +261,7 @@ impl Document {
                     })
                     .ok_or("unexpected PCM16 mix header or size")?
             };
-            cancelled(&mut is_cancelled)?;
+            check()?;
             track.offset = output.bytes.len() as u32;
             output.write_all(payload).map_err(output_error)?;
         }
@@ -245,17 +270,9 @@ impl Document {
         output
             .write_all(&movie_atom(&video, audio))
             .map_err(output_error)?;
-        cancelled(&mut is_cancelled)?;
+        check()?;
         summary.bytes = output.bytes.len() as u64;
         Ok((output.bytes, summary))
-    }
-}
-
-fn cancelled(is_cancelled: &mut impl FnMut() -> bool) -> Result<(), String> {
-    if is_cancelled() {
-        Err("MOV export cancelled".into())
-    } else {
-        Ok(())
     }
 }
 
@@ -366,7 +383,7 @@ mod tests {
         let doc = scene(30000.0 / 1001.0);
         let opts = AnimationOptions {
             board: Some("crop"),
-            scale: 2,
+            scale: 2.0,
             from: Some(2),
             to: Some(4),
             ..Default::default()

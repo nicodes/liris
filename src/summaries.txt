@@ -1,0 +1,1313 @@
+# What each command does, in one line: VERB: Summary. | extra search words
+#
+# `liris find`, `liris WORKSPACE help`, `describe` and the documentation site use
+# these lines. A line in a workspace section wins over the same verb in [shared].
+# Say what the command does in one short sentence. After the bar, add the words
+# that a person would search for and that the verb and the summary do not have.
+# Do not add a word for something that the command cannot do: an agent believes it.
+
+# The commands to learn first in each workspace, in the order of a usual task.
+# `liris WORKSPACE help` shows these with their summary. Search prefers them.
+[start]
+draw: new import create set add-text set-text move transform align duplicate reorder group clip combine add-live-effect set-timeline set-key set-motion-path inspect render export apply undo delete
+canvas: new import boards add-board set-board add-text set-text align distribute add-frame add-color apply-brand-kit create-component start-publication inspect render export apply undo
+photo: new import place crop resize adjust paint add-mask repair set move transform reorder create-thumbnail add-photo develop inspect render export apply undo delete
+video: new import set-timeline place-mov place-sequence add-title set-key set-span split-layer retime-clip set-camera-key set-clip-grade add-caption lanes sample inspect render bounce apply undo delete
+audio: new import place split-clip trim-clip move-clip fade-clip set-clip set-mix-track add-pattern add-note place-pattern set-tempo inspect bounce apply undo remove-clip
+sculpt: new import import-scene-glb read-scene edit-scene set-mesh apply-component-edit set-texture edit-lighting add-camera set-camera set-timeline edit-animation render path-render export export-scene-glb undo
+docs: new import add-paragraph set-paragraph format-text add-sheet set-cell set-range read-range format-range add-chart add-slide set-slide place-slide-picture slides import-pdf inspect render-slide export export-slides undo
+
+[shared]
+add-hint: Add a shape hint that guides a morph between two shape keys. | tween correspondence
+add-symbol: Create a reusable animated symbol, optionally from a layer. | nested clip instance library
+add-text: Add an editable text layer with an embedded font. | type title heading headline label write words typography
+add-track: Add a named video or audio track to the timeline. | lane
+align: Align layers to each other or to the artboard. | center middle left right top bottom line up
+apply: Run many edits from one JSON array as a single revision. | batch bulk multiple several operations at once
+apply-asset-variant: Show or hide linked pictures as a named variant defines. | visibility version
+apply-gradient-preset: Apply a saved gradient fill to layers. | swatch
+apply-position-velocity: Set the speed at position keys for smoother movement. | easing curve graph motion speed
+author-action: Write a reusable action recipe from a JSON specification. | macro script automate
+bounce: Mix the timeline sound to one stereo WAV, AIFF, FLAC, BWF or M4A file. | export audio mixdown render sound save song music
+bounds: Read the position and size of a layer on the artboard. | geometry measure rectangle where
+capture-action: Apply a batch of edits and record it as a reusable action recipe. | macro record automate
+clear-handoff: Delete the handoff note of the project.
+clear-hints: Remove all shape hints from one shape key. | tween morph
+clear-last-extension: Forget the extension command that ran last. | plugin
+clear-motion-path: Stop a layer from following its motion path. | animate along curve
+clear-span: Remove the start and end frames of a layer, so it shows all the time. | visibility timing duration
+comment-revision: Attach a comment to a changed layer between two revisions. | review note
+compare-asset-link: Compare a linked picture with its source file. | changed missing outdated
+compare-revisions: List the differences between two saved revisions. | diff history changes
+copy-revision: Copy an older revision into a new project file. | history branch duplicate recover
+copy-selection: Copy layers to a fragment file for another project. | clipboard transfer between files
+create: Draw a rectangle, ellipse or path layer. | add shape circle square box line polygon curve vector draw background gradient fill
+create-version: Save the current state as a named version. | snapshot milestone checkpoint
+delete: Delete a layer. | remove erase
+delete-version: Delete a named version. | snapshot
+describe: Show all details of one command. | help arguments options
+detach-motion-guide: Turn a guide-driven motion path into an independent path.
+distribute: Space layers evenly. | gap equal spacing arrange
+duplicate: Duplicate a layer. | copy clone
+edit-artwork-view: Add, change or remove a saved artwork view. | zoom camera bookmark
+edit-layout-guides: Add, move, lock or remove layout guides on an artboard. | ruler snap line
+edit-symbol: Edit the layers inside a symbol with a batch of edits. | nested
+embed-asset-link: Turn a linked picture into an ordinary embedded picture. | unlink
+export: Export an artboard as SVG. | save vector file
+export-aaf: Export the timeline as AAF for another editor. | Avid Premiere Pro Tools interchange
+export-gradient-presets: Save the gradient presets of the project to a file. | swatches library
+export-selection: Export chosen layers as one PNG, SVG or PDF. | save layer image cutout transparent background
+find-artwork-text: Find words in the text layers of the artwork. | search copy
+gradient-presets: List the saved gradient fills. | swatches
+group: Group layers. | combine folder parent
+help: Show the main commands of a workspace and the names of all others.
+import-aaf: Create a project from an AAF timeline. | Avid Premiere Pro Tools interchange open
+import-gradient-presets: Load gradient presets from a file. | swatches library
+inspect: Show the saved project, or one layer, as JSON. | read list layers state look document contents what
+inspect-action: Check an action recipe without a project. | macro validate
+inspect-extension: Check an extension manifest before you install it. | plugin permissions
+install-extension: Install a reviewed extension. | plugin add-on
+jump-revision: Move to any saved revision with undo or redo steps. | history go back restore
+list-artwork-views: List the saved artwork views.
+list-asset-links: List the linked picture files of the project. | external sources missing
+list-extensions: List the installed extensions. | plugins
+list-layout-guides: List the layout guides of an artboard. | rulers
+list-revisions: List the saved revisions that undo and redo can reach. | history steps
+list-versions: List the named versions of the project. | snapshots
+move: Move a layer to an x and y position. | position place shift
+move-hint: Move one side of a shape hint. | morph tween
+move-span: Move a layer and its keys to another start frame. | timing shift retime
+move-to-track: Move a clip to another track. | lane
+navigate-artboard: Find the previous, next or named artboard. | page
+new: Create a blank project. | start file canvas document
+onion: Render a frame with ghosts of the frames around it. | animation onion skin
+outline-text: Convert a text layer into an editable path. | glyphs curves outlines shapes
+paste-selection: Paste layers from a fragment file. | clipboard transfer import
+paste-to-artboards: Copy layers to other artboards at the same position. | every page repeat duplicate
+place-aaf: Add an AAF timeline to an existing project. | Avid Premiere interchange
+place-asset-link: Place a PNG or JPEG that stays linked to its source file. | external image picture
+place-symbol: Place an instance of a symbol. | reuse nested animation
+preview-action: Test an action recipe on a copy of the project. | macro dry run
+preview-artwork-replace: Preview a find and replace in text layers.
+preview-asset-variant: Preview which linked pictures a variant shows.
+preview-extension: Preview what an extension command changes. | plugin dry run
+preview-guide-snap: Preview where a layer snaps to the guides. | align
+preview-last-extension: Preview the last extension command again. | plugin repeat
+preview-paste: Preview a paste from a fragment file. | clipboard
+preview-paste-to-artboards: Preview copies of layers on other artboards.
+preview-position-velocity: Preview a new speed at position keys. | easing curve graph
+preview-revision-jump: Preview a move to another saved revision. | history
+preview-selection-export: Preview the size and content of a layer export.
+proof-artboard: Render one artboard as a small PNG to check it. | thumbnail look
+proof-artwork-view: Render a saved artwork view as PNG. | region crop
+read-aaf: Inspect an AAF file before import. | Avid Premiere interchange
+read-aaf-export: Check what an AAF export keeps and loses.
+read-handoff: Read the handoff note of the project. | message next agent
+read-symbol: Read one symbol and its layers.
+read-symbols: List the symbols of the project. | nested library
+redo: Redo the last undone edit. | history
+refresh-asset-link: Update a linked picture from its changed source file. | reload
+relink-asset-link: Point a linked picture to a moved or renamed file. | missing path
+remove-gradient-preset: Delete a saved gradient fill. | swatch
+remove-hint: Remove one shape hint. | morph tween
+remove-key: Remove a keyframe or one property of it. | animation delete
+remove-symbol: Delete an unused symbol.
+remove-track: Delete an empty track. | lane
+rename-version: Rename a named version.
+render: Render an artboard to a PNG or JPEG file. | export image picture save bitmap screenshot output
+render-revision: Render an older revision as PNG. | history look
+render-symbol: Render one symbol as SVG.
+reorder: Change the stacking order of a layer. | front back above below z-order arrange raise lower
+replace-artwork-text: Find and replace words in text layers. | change copy
+replace-version: Overwrite a named version with the current state. | snapshot update
+replay-action: Run an action recipe on a project. | macro play automate
+restore-version: Go back to a named version. | snapshot recover
+revert-revision-layer: Undo the changes to one layer between two revisions. | history partial
+run-extension: Run a command of an installed extension. | plugin
+run-last-extension: Run the last extension command again. | plugin repeat
+sample: Read the layer values at one animation frame. | evaluate keys position time
+save-gradient-preset: Save a gradient fill for reuse. | swatch
+save-tracks: Turn the automatic timeline lanes into named tracks.
+select: Select a layer for later commands with @selection. | active
+selection: Show the selected layer. | active current
+set: Change the color, stroke, size, opacity, name, blend mode or visibility of a layer. | shape edit fill gradient hide show lock transparency style recolor properties
+set-guide: Mark a path as a motion guide that does not render. | animate along path
+set-handoff: Write a handoff note into the project. | message next agent
+set-keep-area: Keep the area of a shape constant while it morphs. | squash stretch volume tween
+set-key: Set a keyframe for position, opacity, rotation, scale or shape. | animate animation move fade in out tween motion easing keyframe spin zoom
+set-motion-path: Move a layer along a path. | animate follow curve trajectory
+set-onion: Choose which layers show as onion-skin ghosts. | animation
+set-span: Set the first and last frame in which a layer shows. | timing duration visible trim start end appear
+set-symbol: Change the name or length of a symbol.
+set-symbol-instance: Change the symbol, offset or playback of an instance. | loop hold
+set-text: Change the words, font, size or spacing of a text layer. | edit rewrite tracking leading typography
+set-timeline: Set the frame rate and the number of frames. | fps duration length animation start
+set-track: Rename, reorder, lock or disable a track. | lane mute
+split-layer: Split a layer into two at a frame. | cut clip in half razor blade
+sync-compare: Compare the project with a copy in a shared folder. | cloud team
+sync-publish: Publish the project to a shared folder. | share upload team
+sync-pull: Get shared changes from a folder. | download team update
+text-on-path: Set one line of text along a path. | curve circle arc type badge
+transform: Rotate, scale, translate or skew a layer. | turn resize flip mirror matrix size horizontally vertically
+undo: Undo the last edit. | history back revert
+ungroup: Remove a group and keep its layers. | split folder
+uninstall-extension: Remove an installed extension. | plugin
+view-bounds: Read the area that fits a layer, an artboard or all artwork. | zoom fit
+
+[audio]
+add-mix-bus: Add a mix bus. | return aux submix group
+add-note: Add a note or a drum hit to a pattern. | melody beat step sequencer music
+add-pattern: Add an empty beat or note pattern. | drum loop music compose sequencer song
+apply-mix-strip: Apply a saved channel strip to a track. | preset effects
+apply-waveform-sync: Move a recording into sync with a reference recording. | align waveforms camera sound
+audition-mix-range: Hear or measure a range of the mix. | listen preview loudness peak level
+audition-plugin-bounce: Compare the dry and processed sound of a plug-in take. | listen
+browse-samples: List and search the sound samples in a folder. | library kit
+consolidate-clips: Join the clips in a range into one new clip. | merge glue
+correct-take-timing: Move a take by its measured recording delay. | latency compensation
+discover-plugin-parameters: List the parameters of a CLAP or VST3 plug-in. | effect
+edit-arrangements: Create, change or switch song arrangements. | structure sections verse chorus
+edit-clip-gain: Set, change or bypass the gain of a clip. | volume louder quieter level
+edit-plugin-automation: Change the automation in a plug-in request file.
+export-midi: Export patterns as a MIDI file. | notes
+export-mix-strip: Save the channel strip of a track as a preset. | effects
+export-plugin-bounce: Export a track range for an external plug-in. | effect request
+export-stems: Export each voice or track as its own audio file. | separate multitrack zip
+fade-clip: Fade a clip in or out. | volume smooth music
+favorite-sample: Mark a sample as a favorite. | library
+find-transients: Find the attacks in a clip. | onset beat detection hits
+heal-clip: Join two neighboring clips that were split. | merge undo cut
+import: Create a project from a WAV, AIFF, FLAC, M4A or MIDI file. | open sound music recording
+import-plugin-bounce: Add a processed plug-in take to the project. | effect
+inspect-clap-editor-report: Read a saved report of a CLAP plug-in editor.
+inspect-mix-strip: Read a saved channel strip preset. | effects
+inspect-plugin-bounce: Check a processed plug-in take before import. | effect
+inspect-sample: Read the length, rate and channels of a sound sample. | wav info
+inspect-vst3: List the effects in a VST3 plug-in bundle.
+interact-clap-editor: Click once in the editor of a CLAP plug-in.
+list-arrangements: List the song arrangements. | structure
+make-pattern-unique: Give one placed pattern its own copy. | independent duplicate variation
+measure-roundtrip: Measure the recording delay from a test sound and its return. | latency
+midi-info: Read the tracks and notes of a MIDI file. | inspect
+monitor-pcm: Listen to a live PCM input with gain. | microphone
+move-clip: Move a clip to another start time. | shift position timeline
+new: Create a blank project for sound or music. | start song file
+note-tool: Quantize, arpeggiate or change many notes at once. | humanize transpose chord timing
+place: Add an audio file to the timeline. | background music sound clip import voice insert wav song
+place-midi: Add the notes of a MIDI file to the timeline. | music import
+place-pattern: Place a pattern in the song. | playlist arrange beat repeat
+place-sample: Add a sound sample as a clip or an instrument voice. | drum hit effect
+plugin-bounce-tracks: List the tracks that an external plug-in can process. | effect
+prepare-return-test: Create a test sound that measures the recording delay. | latency
+preview-arrangement-edit: Preview a change to the song arrangements.
+preview-consolidate-clips: Preview clips joined into one new clip. | merge glue
+preview-heal-clip: Preview the join of two split clips. | merge
+preview-make-pattern-unique: Preview an independent copy of a placed pattern.
+preview-mix-range: Preview one gain or pan value over a range. | automation volume
+preview-mix-strip: Preview a channel strip on a track. | preset effects
+preview-mix-thinning: Preview fewer automation keys in a range. | simplify reduce
+preview-mix-transfer: Preview automation copied or moved to another place. | gain pan
+preview-note-tool: Preview quantized, arpeggiated or changed notes. | chord humanize
+preview-plugin-automation-transfer: Preview plug-in automation copied to another range.
+preview-punch-range: Preview a range replaced by a part of another take. | comp fix
+preview-render-clip-gain: Preview clip gain written into a new source. | bake volume
+preview-repeat-clip: Preview a clip repeated to a length. | loop
+preview-sample: Convert a sample to a WAV that you can hear. | listen
+preview-split-mono: Preview a stereo track split into left and right tracks. | channels
+preview-split-placement: Preview a placed pattern split at a tick. | cut
+preview-strip-silence: Preview the removal of silent parts. | gate quiet pauses
+preview-take-timing: Preview a take moved by its recording delay. | latency
+preview-track-print: Preview a track printed with its effects. | freeze bounce
+preview-waveform-sync: Preview a recording synced to a reference. | align waveforms
+print-track: Print a track with its effects to a new clip. | freeze bounce in place render
+process-plugin-bounce: Process a request file with a CLAP or VST3 effect. | plug-in render
+punch-range: Replace a range with a part of another take. | comp fix mistake
+read-beat-clock: Convert between ticks, beats, bars and time. | tempo position
+read-beat-instruments: List the synths and samples of the beat voices. | drum kit sound
+read-clip-gain: Read the gain of a clip. | volume
+read-mix-effects: List the built-in effects and their parameters. | gain polarity delay distortion rectifier
+read-mixer: Read the levels, sends and effects of all tracks. | volume pan routing
+read-plugin-automation: Read the automation in a plug-in request file.
+record-midi: Record MIDI from a file or live input. | keyboard notes
+record-pcm: Record raw PCM sound as a clip. | microphone capture voice
+remove-clip: Delete an audio clip. | sound
+remove-mix-bus: Delete a mix bus. | aux
+remove-note: Delete a note from a pattern. | hit
+remove-pattern: Delete a pattern. | beat
+remove-placement: Remove a placed pattern from the song.
+render-clip-gain: Write the gain of a clip into a new source. | bake volume
+render-plugin-audition: Render a short test of a plug-in effect. | listen
+repeat-clip: Repeat a clip until it fills a length. | loop music longer duplicate
+reset-beat-instrument: Give a beat voice its default sound again. | drum
+review-clap-editor: Open the editor of a CLAP plug-in on a private display. | screenshot
+review-stereo-mix: Check the mix for phase and mono problems. | stereo correlation width compatibility
+set-beat-sample: Use a sound sample as a beat voice. | drum instrument
+set-beat-sample-controls: Change the root key and playback of a sample voice. | drum instrument
+set-beat-synth: Set the synth sound of a beat voice. | instrument waveform oscillator envelope
+set-clip: Set the gain, mute or lock of a clip. | volume louder quieter silence loudness song music
+set-mix-track: Set the volume, pan, mute, solo, sends or effects of a track. | mixer gain echo delay low pass filter ducking sidechain level loudness song
+set-note: Change the pitch, time, length or velocity of a note. | shift transpose
+set-pattern: Change the name or length of a pattern. | bars
+set-placement: Change the pattern, start, track or mute of a placement. | move
+set-tempo: Set the tempo and swing of the song. | bpm speed
+set-tempo-map: Set tempo changes over time. | bpm
+split-clip: Split an audio clip at a sample. | cut razor in two
+split-placement: Split a placed pattern at a tick. | cut
+split-track-mono: Split a stereo track into left and right tracks. | channels
+stream-approved-effect: Process live PCM with a CLAP or VST3 effect. | plug-in real time
+strip-silence: Remove the silent parts of a track. | pauses quiet gate dead air
+strip-silence-tracks: List the tracks from which silence can be removed.
+thin-mix-automation: Remove automation keys that are not needed. | simplify reduce
+transfer-mix-automation: Copy or move gain or pan automation. | volume track
+transfer-plugin-automation: Copy or move plug-in automation to another range.
+trim-clip: Set the start and end of an audio clip. | shorten cut crop length
+write-mix-range: Set one gain or pan value over a range. | automation volume duck lower music under voice
+
+[canvas]
+add-board: Add an artboard with its own size. | page format banner poster social size
+add-color: Add a named color token. | palette swatch brand
+add-color-mode: Add a color mode, such as dark. | theme light
+add-component-variant: Add a variant to a component. | state button
+add-font: Add a font to a font collection.
+add-font-collection: Create a font collection. | library
+add-font-family: Add all styles of a font family to a collection.
+add-frame: Create an automatic layout around layers. | auto layout flex row column grid stack padding gap
+add-page: Add a page to a publication. | book magazine
+add-parent: Add a parent page to a publication. | master template
+add-story: Add a text story to a publication. | article body copy
+add-story-frame: Add a text frame for a story to a page. | box column
+add-story-style: Add a paragraph style. | typography
+add-story-table: Add a table to a story.
+apply-brand-kit: Apply a brand kit of colors, logo and font to the project. | identity theme
+apply-layout-suggestion: Apply a suggested automatic layout. | arrange
+apply-publication-numbering: Set the page numbers of a publication section. | folio
+apply-publication-relink-batch: Relink many missing pictures of a publication. | artwork
+attach-story-frame: Add an existing frame to a text story. | flow thread
+bind-color: Link a fill or stroke to a color token. | theme variable
+boards: List the artboards with their sizes. | pages
+clear-brand-kit: Remove the brand kit from the project.
+clear-component-override: Remove one override from a component instance. | reset
+clear-frame: Remove an automatic layout and keep its layers. | flex
+clear-frame-item: Remove the layout settings of one child layer. | flex
+clear-interaction: Remove a prototype interaction from a layer. | link hotspot
+clear-prototype-boolean: Delete a true or false variable of the prototype.
+clear-text-wrap: Stop text from flowing around an object. | runaround
+colors: List the color tokens. | palette swatches
+create-component: Turn a layer or group into a reusable component. | symbol button design system
+detach-component-instance: Turn a component instance into ordinary layers. | unlink
+detach-page: Separate a page from its parent page. | master
+duplicate-publication-pages: Duplicate a page or a spread of a publication. | copy
+edit-project-font-labels: Tag fonts or mark them as favorites.
+export-booklet: Export the pages as a print booklet PDF. | imposition saddle stitch fold
+export-brand-kit: Save the brand kit to a file. | identity share
+export-colors: Export the color tokens as JSON or CSS. | palette variables
+export-font-session: Export embedded fonts for use on this computer.
+export-idml: Export the publication for InDesign as IDML.
+export-indd-preview: Save the preview picture inside an InDesign file.
+export-indd-rendition: Save the cached picture of one graphic in an InDesign file.
+export-penpot: Export the design as a Penpot file.
+export-press-pdf: Export a print-ready CMYK PDF with bleed. | commercial printer pdf/x
+export-proof: Export a PDF or picture proof of the publication. | review
+export-prototype: Export a clickable prototype as HTML. | interactive web demo
+export-publication: Export the publication as EPUB or PowerPoint. | ebook pptx
+export-publication-package: Export the publication with its fonts and pictures as ZIP. | collect links
+export-sketch: Export the design as a Sketch app file.
+fit-board: Resize an artboard to fit its artwork. | crop trim
+font-collections: List the font collections. | library
+generate-publication-index: Create the index of a publication. | book
+import: Create a project from an SVG file. | open vector
+import-colors: Import color tokens from JSON. | palette dtcg
+import-idml: Create a project from an InDesign IDML file. | open
+import-indd-stories: Create a project from the text of an InDesign file. | recover
+import-penpot: Create a project from a Penpot file. | open
+import-sketch: Create a project from a Sketch app file. | open
+insert-table-column: Insert a column in a story table.
+insert-table-row: Insert a row in a story table.
+inspect-font: Read the names, axes and license of a font file.
+inspect-idml: Inspect an InDesign IDML file before import.
+inspect-idml-export: Check what an IDML export keeps and loses.
+inspect-indd: Inspect an InDesign file.
+inspect-indd-stories: Read the text stories in an InDesign file.
+inspect-penpot: Inspect a Penpot file before import.
+inspect-penpot-export: Check what a Penpot export keeps and loses.
+inspect-penpot-place: Check a Penpot file before you place it.
+inspect-penpot-refresh: Check a Penpot library update.
+inspect-press-pdf: Check a press PDF before export. | preflight print
+inspect-publication-export: Check an EPUB or PowerPoint export. | preflight
+inspect-sketch: Inspect a Sketch app file before import.
+inspect-sketch-export: Check what a Sketch export keeps and loses.
+link-story-frame: Let text flow from one frame to the next. | thread
+merge-table-cells: Merge cells in a story table.
+move-page: Move a page to another position. | reorder
+move-story-frame: Change the order of a frame in its story. | thread
+new: Create a blank project for a layout or a graphic. | start file design poster banner thumbnail
+override-item: Make a parent-page item editable on one page. | master
+pack-brand-kit: Create a brand kit from colors, a logo and a font. | identity
+place-component: Place an instance of a component. | reuse
+place-idml: Add an InDesign IDML file to the project.
+place-indd-preview: Place the preview picture of an InDesign file.
+place-native-cached-artwork: Restore one missing picture from an InDesign file. | relink
+place-native-cached-batch: Restore several missing pictures from an InDesign file. | relink
+place-penpot: Add a Penpot file to the project.
+preview: Play a prototype and simulate clicks. | interaction test
+preview-booklet: Preview the sheets of a print booklet. | imposition
+preview-brand-kit: Preview a brand kit on the project. | identity
+preview-colors: Preview an import of color tokens. | palette
+preview-component-overrides: Preview a reset or promotion of component overrides.
+preview-font: Render sample text in a font file. | specimen
+preview-font-session: Preview an export of embedded fonts.
+preview-native-cached-artwork: Preview one picture restored from an InDesign file.
+preview-native-cached-batch: Preview several pictures restored from an InDesign file.
+preview-publication-duplicate: Preview duplicated publication pages.
+preview-publication-numbering: Preview new page numbers for a section. | folio
+preview-publication-package: Check a publication package before export.
+preview-publication-relink: Preview a new source for a missing picture.
+preview-publication-relink-batch: Preview new sources for many missing pictures.
+promote-component-overrides: Write instance overrides back to the main component. | push
+read-brand-kit: Read the brand kit and its local overrides. | identity
+read-components: List the components, variants and instances. | design system
+read-project-font-labels: List the embedded fonts with tags and favorites.
+read-publication: Read the pages, parents and settings of a publication. | layout
+read-publication-artwork: List the pictures in a publication and their status. | links missing
+read-publication-index: Read the index of a publication. | book
+read-publication-numbering: Read the page numbers of a publication. | folio
+read-stories: Read the text stories, frames and overset text. | overflow
+read-story-tables: Read the tables in the stories.
+read-text-wrap: Read which objects push text away. | runaround
+refresh-penpot-library: Update components from a newer Penpot library.
+refresh-publication-index: Update the index of a publication. | book
+relink-publication-artwork: Give a missing publication picture a new source.
+remove-board: Delete an artboard. | page
+remove-color: Delete a color token. | palette
+remove-color-mode: Delete a color mode. | theme
+remove-font: Remove a font from a collection.
+remove-font-collection: Delete a font collection.
+remove-index-reference: Delete an index entry. | book
+remove-page: Delete a publication page.
+remove-story: Delete a text story.
+remove-story-frame: Delete a text frame.
+remove-story-style: Delete a paragraph style.
+remove-story-table: Delete a story table.
+remove-table-column: Delete a column of a story table.
+remove-table-row: Delete a row of a story table.
+rename-color-mode: Rename a color mode. | theme
+reorder-board: Change the order of an artboard. | page
+reset-component-overrides: Reset a component instance to its main component.
+revert-item: Reset an overridden parent-page item. | master
+revert-page: Reset all overridden parent-page items on a page. | master
+scan-fonts: List the fonts in a folder. | find available system
+set-board: Change the size, position, name or lock of an artboard. | resize dimensions page canvas vertical portrait
+set-board-color-mode: Use a color mode on one artboard. | dark theme
+set-brand-overrides: Change brand kit values for this project only.
+set-color: Change the value or name of a color token. | palette edit
+set-component-instance: Change the variant, name or position of an instance. | swap
+set-component-override: Change text, color or visibility in one component instance.
+set-font-collection: Rename or recolor a font collection.
+set-frame: Change the direction, gap, padding or size of an automatic layout. | flex
+set-frame-item: Set how one child fills or sizes in an automatic layout. | flex
+set-index-reference: Add or change an index entry. | book
+set-interaction: Make a layer open another artboard on click, hover or delay. | prototype link navigation
+set-page: Change the name, parent or number of a page. | folio
+set-parent: Change the name or page numbers of a parent page. | master
+set-prototype-boolean: Create or change a true or false variable of the prototype. | condition
+set-publication-layout: Set facing or single pages and the first page number. | spread book
+set-story: Change the text, name or style of a story. | article
+set-story-frame: Change the page, size or position of a text frame.
+set-story-paragraph-style: Apply a style to one story paragraph.
+set-story-run: Style some characters of a story. | bold color size
+set-story-style: Change a paragraph style. | typography
+set-story-table: Change the position, name or settings of a story table.
+set-table-cell: Change the text or colors of a table cell.
+set-table-column: Set the width of a table column.
+set-table-row: Set the height of a table row.
+set-text-wrap: Make text flow around an object. | runaround
+split-table-cell: Split a merged table cell.
+start-publication: Turn a project into a publication with pages. | book magazine brochure
+suggest-layout: Suggest an automatic layout for layers. | arrange
+unbind-color: Unlink a fill or stroke from its color token.
+unlink-story-frame: Stop the text flow after a frame. | thread
+use-color-mode: Switch the whole project to a color mode. | dark theme
+
+[docs]
+accept-change: Accept a suggested change. | review track
+accept-comparison: Copy changes from a revised document into this one. | merge diff
+add-chart: Add a chart to a sheet. | graph plot bar column line area
+add-comment: Comment on a part of a paragraph. | review note
+add-highlight-rule: Color cells that match a rule. | conditional formatting
+add-paragraph: Add a paragraph, a heading or a list item. | write text
+add-pdf-bookmark: Add a bookmark to a PDF. | outline
+add-pdf-field: Add a text field or a checkbox to a PDF form.
+add-pivot: Add a pivot table. | summarize group
+add-sheet: Add a sheet to the workbook. | spreadsheet
+add-slide: Add a slide. | presentation deck
+add-slide-rectangle: Add a rectangle to a slide. | shape box
+add-slide-table: Add a table to a slide.
+add-table: Turn a range into a table with a style. | spreadsheet
+apply-master-layout: Apply a layout to a slide. | template
+apply-report-structure: Move, promote or demote a heading with its content. | outline
+apply-report-style: Apply a paragraph style in a report.
+apply-slide-arrangement: Align or distribute objects on a slide.
+check-list-validation: Test an input against the dropdown list of a cell.
+clear-freeze-panes: Unfreeze the rows and columns of a sheet.
+clear-highlight-rules: Remove color rules from a range. | conditional formatting
+clear-list-validation: Remove dropdown lists from a range.
+clear-range: Empty the cells in a range. | delete
+clear-range-filter: Remove the filter of a sheet.
+compare: List the differences between two documents. | diff
+copy-text-fragment: Copy styled text to a file. | clipboard
+correct-pdf-ocr: Correct a recognized word in a scanned PDF. | text
+delete-sheet-view: Delete a saved sheet view.
+distinct-rows: Remove duplicate rows from a range. | unique
+duplicate-pdf-page: Duplicate a PDF page.
+duplicate-slide: Duplicate a slide.
+edit-report-sources: Add or change sources and citations. | bibliography reference
+edit-slide-comments: Add, reply to or resolve comments on slides.
+edit-slide-timing: Set slide durations and transitions. | animation rehearsal
+export: Export a document, a sheet or a report as DOCX, ODT, PDF, Markdown, XLSX or CSV. | save word excel
+export-chart: Export a chart as SVG. | graph
+export-index-docx: Export a document with its index as DOCX. | word
+export-pdf: Export an edited PDF. | save
+export-pdf-bates: Export PDFs with Bates numbers. | legal stamp
+export-protected-pdf: Export a PDF with a password. | encrypt
+export-redacted-pdf: Export a PDF with its redactions applied. | black out
+export-report: Export a report as PDF. | document pages
+export-slides: Export the slides as PowerPoint, PDF, GIF or pictures. | pptx presentation deck
+extract-pdf-pages: Save chosen PDF pages as a new PDF. | split
+fill-down: Copy the first row of a range down. | spreadsheet
+find-report: Find words in a report. | search
+format-range: Format cells: bold, color, number format, alignment. | spreadsheet style currency
+format-text: Make a part of a paragraph bold, italic, colored or linked. | style
+group-subtotals: Create a sheet with grouped rows and subtotals. | sum outline
+import: Create a project from a DOCX, ODT, RTF, XLSX, CSV or PPTX file. | open word excel powerpoint
+import-index-docx: Create a project from a DOCX with an index. | word
+import-outline: Create slides from a Markdown or text outline. | presentation
+import-pdf: Open a PDF for page editing. | load
+import-protected-pdf: Open a PDF that has a password. | encrypted
+import-sheet: Add a CSV or TSV file as a new sheet. | spreadsheet data
+insert-pdf-blank-page: Insert a blank page in a PDF.
+inspect-text-fragment: Check a file of copied styled text.
+merge: Create documents from a template and the records of a sheet. | mail merge letters
+merge-recipients: Create mail-merge documents for chosen recipients. | letters
+move-paragraph: Move a paragraph. | reorder
+move-pdf-bookmark: Change the order of a PDF bookmark. | outline
+move-pdf-page: Change the order of a PDF page.
+move-slide: Move a slide. | reorder
+move-slide-object: Change the stacking order of an object on a slide.
+new: Create a blank document project. | start write file
+paint-text-format: Copy the format of text to other text. | style painter
+paste-text-fragment: Paste styled text from a file. | clipboard
+pdf-ocr-status: Check if text recognition for PDFs can run here. | tesseract
+pdf-security-status: Check if PDF passwords and signatures can work here.
+pick-text-format: Read the format of a character for the format painter.
+place-slide-clip: Place a sound or a video on a slide. | audio media
+place-slide-picture: Place a picture on a slide. | image photo
+preview-distinct-rows: Preview the removal of duplicate rows. | unique
+preview-fill-down: Preview a copy of the first row down.
+preview-format-painter: Preview a copied text format.
+preview-group-subtotals: Preview grouped rows with subtotals.
+preview-merge: Preview one mail-merge document. | letter
+preview-merge-recipients: Preview the chosen mail-merge recipients.
+preview-outline: Preview the slides from an outline.
+preview-paste-text-fragment: Preview a paste of styled text.
+preview-pdf-bates: Preview Bates numbers on PDFs.
+preview-pdf-field: Preview a new PDF form field.
+preview-pdf-page: Render a PDF page as SVG. | look
+preview-replace-report: Preview a find and replace in a report.
+preview-report-index: Preview a change to the index of a report.
+preview-report-sources: Preview a change to sources and citations.
+preview-report-structure: Preview a moved, promoted or demoted heading.
+preview-sheet-view: Preview a saved sheet view.
+preview-slide-arrangement: Preview aligned or distributed slide objects.
+preview-slide-timing: Preview slide durations and transitions.
+preview-sort-range: Preview sorted rows.
+preview-sparklines: Preview small charts in cells.
+preview-split-column: Preview a column split by a separator.
+propose-paragraph: Suggest a change to a paragraph. | track changes review
+read-aloud-script: Read the document as text for speech. | narration tts
+read-chart: Read a chart and its data. | graph
+read-freeze-panes: Read the frozen rows and columns.
+read-highlight-rules: Read the color rules of a sheet. | conditional formatting
+read-list-validation: Read the dropdown lists of a sheet.
+read-list-validation-options: Read the choices of one dropdown cell.
+read-merge-recipient-fields: Read the fields of the mail-merge recipients.
+read-pdf: Read the pages and text of a PDF. | extract
+read-pdf-bookmarks: List the PDF bookmarks. | outline
+read-pdf-form: Read the form fields of a PDF.
+read-pdf-ocr: Read the recognized text of a scanned page.
+read-pivot: Read a pivot table.
+read-pivot-details: Read the records behind a pivot cell.
+read-range: Read cells with inputs and calculated values. | spreadsheet formula
+read-range-filter: Read the filter of a sheet.
+read-report: Read the page layout of a report. | document
+read-report-index: Read the index of a report.
+read-report-structure: Read the headings of a report as a tree. | outline
+read-review: Read the comments and suggested changes. | track
+read-sheet-views: List the saved views of a sheet.
+read-slide-comments: Read the comments on slides.
+read-slide-links: Read the links on a slide.
+read-slide-masters: Read the slide masters, layouts and themes. | template
+read-slide-media: List the sounds and videos on a slide.
+read-slide-playback: Read how media plays on a slide.
+read-slide-table: Read a table on a slide.
+read-sparklines: Read the small charts in cells.
+read-table: Read a table of a sheet.
+read-workbook-macros: List the macros of a workbook. | vba
+recognize-pdf: Recognize the text on a scanned PDF page. | ocr
+refresh-pivot: Update a pivot table from its data.
+reject-change: Reject a suggested change. | review track
+remove-chart: Delete a chart. | graph
+remove-master-layout: Delete a slide layout.
+remove-master-placeholder: Delete a placeholder from a slide master.
+remove-master-theme: Delete a slide theme.
+remove-paragraph: Delete a paragraph.
+remove-pdf-annotation: Delete a note or highlight from a PDF.
+remove-pdf-bookmark: Delete a PDF bookmark.
+remove-pdf-location: Delete a saved place in a PDF.
+remove-pdf-page: Delete a PDF page.
+remove-pdf-page-text: Delete text that was added to a PDF page.
+remove-pdf-redaction: Delete a planned PDF redaction.
+remove-pivot: Delete a pivot table.
+remove-report-contents: Delete the table of contents.
+remove-report-index: Delete the index of a report.
+remove-report-index-mark: Delete one index mark.
+remove-report-note: Delete a footnote or endnote.
+remove-report-reference: Delete a cross-reference.
+remove-report-section: Delete a report section.
+remove-report-style: Delete a paragraph style.
+remove-report-table: Delete a report table.
+remove-report-watermark: Delete the watermark of a report.
+remove-sheet: Delete a sheet.
+remove-slide: Delete a slide.
+remove-slide-clip: Delete a sound or a video from a slide.
+remove-slide-link: Delete a link from a slide.
+remove-slide-master: Delete a slide master.
+remove-slide-object: Delete an object from a slide.
+remove-sparklines: Delete small charts from cells.
+remove-table: Turn a table back into plain cells.
+remove-workbook-macros: Delete the macros of a workbook. | vba
+rename-pdf-bookmark: Rename a PDF bookmark.
+rename-sheet: Rename a sheet.
+rename-sheet-view: Rename a saved sheet view.
+render-report-page: Render a report page as SVG. | look
+render-slide: Render a slide as PNG or JPEG. | picture look
+reopen-comment: Reopen a resolved comment.
+replace-report: Find and replace words in a report.
+replace-sheet-view: Overwrite a saved sheet view.
+replace-slide-picture: Replace a picture on a slide. | swap image
+reply-comment: Reply to a comment.
+reset-layout-placeholder: Reset a layout placeholder to its master.
+reset-pdf-page-crop: Remove the crop of a PDF page.
+reset-slide-placeholder: Reset a slide placeholder to its layout.
+resolve-comment: Mark a comment as resolved. | close
+restore-sheet-view: Apply a saved sheet view.
+retarget-pdf-bookmark: Point a PDF bookmark to another page.
+review-pdf-redaction: Check the planned redactions of a PDF.
+rotate-pdf-page: Rotate a PDF page. | turn
+save-pdf-location: Save a found place in a PDF.
+save-sheet-view: Save the frozen panes and filter as a view.
+search-pdf: Find words in a PDF.
+set-cell: Set the value or formula of a cell. | spreadsheet
+set-chart: Change a chart. | graph
+set-freeze-panes: Freeze rows and columns of a sheet. | header
+set-layout-placeholder: Change a placeholder of a slide layout.
+set-list-validation: Give cells a dropdown list. | choices
+set-master-layout: Create or change a slide layout. | template
+set-master-placeholder: Create or change a placeholder of a slide master.
+set-master-theme: Create or change a slide theme. | colors
+set-paragraph: Change the text or style of a paragraph. | edit
+set-pdf-annotation: Add or change a note or highlight in a PDF. | comment
+set-pdf-field: Fill in a field of a PDF form.
+set-pdf-page-crop: Crop a PDF page.
+set-pdf-page-text: Add or change text on a PDF page. | stamp
+set-pdf-redaction: Mark an area of a PDF for redaction. | black out
+set-pivot: Change a pivot table.
+set-range: Write a block of cells. | spreadsheet values data
+set-range-filter: Filter the rows of a sheet.
+set-report-contents: Add or change the table of contents. | toc
+set-report-index: Add or change the index of a report.
+set-report-index-mark: Mark a term for the index.
+set-report-note: Add or change a footnote or endnote.
+set-report-reference: Add or change a cross-reference.
+set-report-section: Set the header, footer or page numbers of a section.
+set-report-style: Create or change a paragraph style.
+set-report-table: Add or change a table in a report.
+set-report-watermark: Add or change a watermark.
+set-slide: Change the title, text, layout or notes of a slide. | speaker
+set-slide-background: Set the background color of a slide.
+set-slide-chart: Add or change a chart on a slide. | graph
+set-slide-footer: Set the footer and numbers of all slides.
+set-slide-link: Link slide text to a web address or a slide. | url
+set-slide-master: Create or change a slide master. | template
+set-slide-object: Move, resize, crop or rename an object on a slide.
+set-slide-placeholder: Change a placeholder on one slide.
+set-slide-playback: Set how media plays on a slide. | autoplay loop
+set-slide-table: Change a table on a slide.
+set-slide-theme: Set the theme of all slides. | colors look
+set-sparklines: Add or change small charts in cells.
+set-table: Change the range, name or style of a table.
+show-pivot-details: Create a sheet with the records behind a pivot cell. | drill down
+sign-pdf: Sign a PDF with a certificate. | digital signature
+slides: Read all slides and their notes. | presentation list
+sort-range: Sort the rows of a range. | order
+split-column: Split a column into several by a separator. | text to columns
+start-report: Give a document a paged report layout. | print
+verify-pdf-signatures: Check the signatures of a PDF.
+
+[draw]
+add-envelope-pin: Add a pin to an envelope warp. | distort puppet
+add-live-effect: Add a drop shadow or a blur to a layer. | glow soft effect
+add-scene-camera: Add a camera that frames the whole stage. | pan zoom
+bind-pattern: Fill a layer with a pattern. | texture tile
+clear-object-blend-spine: Remove the path that a blend follows.
+clear-pattern: Remove the pattern fill from a layer.
+clip: Use a member of a group as its clipping mask. | cut out shape
+combine: Combine two shapes: union, subtract, intersect or exclude. | boolean merge unite cut hole
+create-pattern: Create a repeating pattern from layers. | texture tile seamless
+crop-shapes: Keep only the artwork inside the top shape. | pathfinder boolean
+delete-selection: Delete a saved selection set.
+detach-symbol: Turn a symbol instance into ordinary layers. | break apart
+divide-shapes: Cut overlapping shapes into separate pieces. | pathfinder boolean
+edit-colors: Change the colors of many layers at once. | recolor palette saturation grayscale
+edit-draw-scene: Create, rename, reorder or edit an animation scene.
+edit-path-endpoints: Join or average the ends of paths. | connect close
+edit-perspective: Set a perspective grid and attach paths to it. | vanishing point 3d
+edit-scene-frame-time: Insert or remove frames in a scene. | longer shorter timing
+enable-live-effect: Turn a live effect on or off. | shadow blur
+expand-compound: Turn a compound shape into ordinary paths.
+expand-envelope: Turn an envelope warp into ordinary paths. | distort
+expand-object-blend: Turn a blend into ordinary layers.
+export-vector-pdf: Export artboards as a vector PDF or an AI file. | illustrator print
+find-similar: Find layers with the same fill, stroke or shape. | select same color
+import: Create a project from an SVG file. | open vector artwork
+import-draw-animation: Create a project from an animation file. | flash xfl fla
+import-vector-pdf: Create a project from a PDF or an AI file. | illustrator open
+insert-path-anchors: Add points to a path without a change of its shape. | subdivide
+inspect-draw-animation: Inspect an animation file before import. | xfl
+inspect-vector-pdf: Inspect a PDF or an AI file before import. | illustrator
+inspect-vector-pdf-export: Check what a vector PDF export keeps.
+list-selections: List the saved selection sets.
+make-compound: Create a live compound shape from layers. | boolean
+make-envelope: Warp artwork with an envelope grid. | distort bend mesh
+make-object-blend: Create steps between two shapes. | morph interpolate gradient
+move-compound-member: Change the order of a member in a compound shape.
+move-envelope-pin: Move a pin of an envelope warp. | distort
+move-live-effect: Change the order of live effects. | shadow blur
+move-point: Move one point of a path. | anchor handle edit bezier
+outline-stroke: Turn a stroke into a filled shape. | expand line contour
+place-pattern-art: Place the tile of a pattern as editable layers.
+place-vector-pdf: Place a PDF or AI page in the project. | illustrator import
+points: List the points of a path. | anchors handles nodes bezier
+preview-color-edit: Preview new colors for many layers. | recolor
+preview-detach-symbol: Preview a symbol instance as ordinary layers.
+preview-insert-path-anchors: Preview new points on a path.
+preview-object-blend: Preview the steps between two shapes. | morph
+preview-object-blend-spine: Preview a new path for a blend.
+preview-outline-stroke: Preview a stroke as a filled shape.
+preview-path-endpoints: Preview joined or averaged path ends.
+preview-perspective: Preview a path on the perspective grid.
+preview-scene-frame-time: Preview inserted or removed scene frames.
+preview-scene-stretch: Preview a scene with a new length. | duration retime
+preview-shift-keys: Preview keyframes moved in time.
+preview-simplify-path: Preview a path with fewer points. | smooth reduce
+preview-split-grid: Preview a rectangle split into a grid.
+read-appearance: Read the live effects, gradients and patterns of layers. | shadow
+read-compounds: Read the compound shapes.
+read-envelope: Read an envelope warp.
+read-object-blends: Read the blends between shapes.
+read-perspective: Read the perspective grid.
+read-scene-camera: Read the camera of the stage at a frame. | pan zoom
+read-scenes: List the animation scenes and their frames.
+recall-selection: Get the layers of a saved selection set.
+release-compound: Split a compound shape into its layers.
+release-envelope: Remove an envelope warp and keep the artwork. | distort
+release-object-blend: Remove a blend and keep its two shapes.
+remove-envelope-pin: Delete a pin of an envelope warp.
+remove-live-effect: Remove a shadow or a blur from a layer. | effect
+remove-pattern: Delete a pattern.
+remove-scene-camera: Delete the stage camera or one of its keys.
+rename-selection: Rename a saved selection set.
+render: Render artwork as PNG, JPEG, GIF, WebP, APNG or a frame sequence. | export image picture save animation screenshot output bitmap
+replace-draw-animation: Replace the project with an animation file. | xfl
+replace-object-blend-spine: Make a blend follow a path.
+replace-pattern-art: Change the artwork of a pattern.
+reverse-gradient: Reverse the gradient of a layer. | flip
+reverse-object-blend-spine: Reverse the direction of a blend.
+save-selection: Save a set of layers by name. | select
+seek-scene: Find the first frame of a scene.
+set-compound-mode: Change how shapes combine in a compound. | boolean union subtract
+set-envelope-point: Move a point or a handle of an envelope warp. | distort
+set-live-effect: Change a shadow or a blur of a layer. | effect glow shadow blur
+set-object-blend: Change the number of steps in a blend.
+set-pattern: Change the size, layout or offset of a pattern. | brick grid tile
+set-scene-camera: Set a camera key: position and zoom of the stage. | pan animate
+shift-keys: Move keyframes in time. | timing delay
+simplify-path: Remove points that a path does not need. | smooth reduce
+split-grid: Split a rectangle into a grid of rectangles. | rows columns table
+trim-shapes: Remove the hidden parts of overlapping shapes. | pathfinder boolean
+unclip: Remove the clipping mask of a group.
+
+[photo]
+add-album: Create a photo album. | library collection
+add-layer: Add an empty raster layer to paint on. | pixels blank
+add-mask: Add a mask to a layer. | hide part transparent cut out background remove
+add-photo: Add a photo to the library. | catalog import
+add-photos: Add several photos to the library. | catalog import
+add-sampler-point: Add a point that shows the color under it. | eyedropper pick
+adjust: Change the exposure of a layer, or desaturate, invert, posterize or threshold it. | brightness brighter darken lighten grayscale black white negative color
+apply-mask: Write the mask into the pixels and remove it. | transparency
+apply-mask-effect: Apply a saved local effect to photo masks. | preset
+check-thumbnail: Check a video thumbnail against its episode. | youtube cover
+clear-sampler-points: Remove all color sample points.
+clone: Paint with pixels from another place. | stamp retouch copy remove object
+convert-depth-to-eight: Convert a 16-bit or HDR photo to 8 bits.
+create-thumbnail: Create a video thumbnail from an episode frame, with title and logo. | youtube cover
+create-virtual-copy: Create a second edit of a library photo. | variant version
+crop: Crop the picture to a rectangle, optionally to a new size. | cut trim aspect ratio
+delete-mask-effect: Delete a saved local effect. | preset
+delete-photo-export-preset: Delete a saved export preset.
+delete-sampler-point: Remove one color sample point.
+detach-virtual-copy: Turn a virtual copy into an independent photo.
+develop: Develop a photo: exposure, white balance, tone curve, lens, crop and local masks. | raw temperature tint contrast saturation shadows vignette color correct grade
+edit-catalog-fields: Change titles, keywords or ratings of many photos. | metadata tags library
+edit-layer-comps: Save, change or apply layer comps. | variants states visibility
+edit-photo-stack: Stack or unstack library photos. | group burst
+edit-photo-trash: Move photos to the trash or restore them. | delete
+edit-print-layout: Set up a photo print page. | paper
+edit-smart: Edit the layers inside a smart object. | nested
+edit-smart-album: Create or change an album that fills by rules. | filter
+exclude-photo: Take a photo out of an album.
+export: Export an artboard as SVG, or the layers as ORA, PSD or PSB. | photoshop save
+export-collection: Export many library photos with one setting. | batch convert folder
+export-contact-sheet: Export photos as a PDF contact sheet. | print overview grid
+export-depth: Export a 16-bit or HDR picture. | tiff high bit
+export-layer-comps: Export each layer comp as a picture. | variants batch
+export-photo: Export a developed library photo as PNG or JPEG. | save
+export-print-layout: Export the photo print page as PDF. | paper
+export-print-template: Save a print layout for reuse.
+export-slides: Export photos as a PowerPoint slideshow. | presentation
+export-smart: Save the contents of a smart object to a file.
+export-xmp: Export photo metadata and settings as XMP. | lightroom sidecar
+heal: Repair pixels with texture from another place. | retouch blemish stamp
+import: Create a project from a PNG, JPEG, ORA, PSD or PSB file. | open image photo photoshop
+import-depth: Create a project from a 16-bit or HDR picture. | tiff png
+import-photos: Import photos to the library and handle duplicates. | catalog batch
+import-print-template: Load a print layout.
+import-xmp: Import photo metadata and settings from XMP. | lightroom sidecar
+include-photo: Put a photo in an album.
+layer-comps: List the saved layer comps. | variants states
+lens-correction: Correct barrel or pincushion distortion. | straighten fisheye warp
+list-actions: List the actions saved in the project. | macro
+list-develop-variants: List the saved develop settings of a photo. | versions
+list-mask-effects: List the saved local effects. | presets
+list-photo-export-presets: List the saved export presets.
+move-sampler-point: Move a color sample point.
+new: Create a blank picture project. | start image canvas file
+paint: Paint or erase on a raster layer or its mask. | brush draw stroke airbrush eraser
+perspective-crop: Straighten a picture from four corners. | rectify skew deskew keystone
+photos: List and filter the photos in the library. | search catalog
+place: Place a PNG or JPEG picture as a new layer. | insert image add import logo screenshot photo
+place-photo: Place a library photo as a layer. | insert
+place-smart: Place a picture or a project as a smart object. | nested embed
+place-smart-stack: Combine several exposures in one smart object. | average median noise hdr
+plan-layer-comp-export: List the files that a layer comp export creates.
+preview-action: Preview the result of an action on a layer. | macro
+preview-catalog-fields: Preview new metadata for many photos. | keywords
+preview-catalog-sync: Preview settings copied between photos. | develop
+preview-collection-export: Preview an export of many photos. | batch
+preview-contact-sheet: Preview a contact sheet as PNG. | print
+preview-depth-export: Preview a 16-bit or HDR export.
+preview-develop-variant: Compare a saved develop variant with the photo.
+preview-development: Render a photo with new develop settings. | raw look
+preview-import-photos: Preview an import and its duplicates. | catalog
+preview-layer-comp: Render a layer comp without a change.
+preview-lens-correction: Preview a lens correction. | distortion
+preview-mask-effect: Preview a local effect on a photo mask.
+preview-mask-refinement: Preview an expanded, contracted or inverted mask.
+preview-perspective-crop: Preview a picture straightened from four corners.
+preview-photo-stack: Preview a change to photo stacks.
+preview-photo-trash: Preview photos moved to the trash.
+preview-repair: Render a repair without a change. | heal blemish
+preview-slides: Preview the slideshow of photos.
+preview-smart-album: Preview the photos of a rule album.
+preview-smart-stack: Preview combined exposures. | median average
+preview-thumbnail: Preview a video thumbnail from an episode frame. | youtube
+preview-xmp: Preview an XMP import. | lightroom
+rasterize-smart: Turn a smart object into a pixel layer. | flatten
+read-action: Read one saved action. | macro
+read-depth: Read the bit depth and settings of a 16-bit photo.
+read-depth-source: Read the bit depth of a picture file.
+read-dimensions: Read the pixel size, density and print size. | ppi dpi resolution
+read-photo-export-preset: Read one export preset.
+read-photo-stacks: Read the photo stacks.
+read-photo-trash: List the photos in the trash.
+read-print-layout: Read the photo print page.
+read-sampler-points: Read the colors at the sample points. | rgb value eyedropper
+read-smart: Read the contents of a smart object.
+read-smart-albums: List the rule albums and their photos.
+read-thumbnail: Read the source frame of a video thumbnail.
+refine-mask: Expand, contract, outline or invert a mask. | edge grow shrink border
+remove-action: Delete a saved action. | macro
+remove-album: Delete an album.
+remove-develop-variant: Delete a saved develop variant.
+remove-filter: Delete a saved photo filter. | search
+remove-mask: Remove a mask and keep the pixels.
+remove-photo: Remove a photo from the library.
+rename-develop-variant: Rename a develop variant.
+rename-mask-effect: Rename a saved local effect.
+rename-photo-export-preset: Rename an export preset.
+render-print-page: Render the photo print page as PNG.
+repair: Repair blemishes and small areas automatically. | content aware fill spot heal inpaint remove object
+replace-smart: Replace the contents of a smart object. | swap image
+resize: Change the pixel size of a picture. | scale resample width height smaller bigger upscale downscale
+restore-develop-variant: Apply a saved develop variant.
+save-action: Save an action in the project. | macro record
+save-develop-variant: Save the develop settings of a photo by name.
+save-filter: Save a photo search as a filter.
+save-mask-effect: Save the settings of a mask as a local effect. | preset
+save-photo-export-preset: Save export settings by name.
+set-album: Rename an album.
+set-density: Set the print density. | ppi dpi resolution
+set-depth: Set exposure and crop of a 16-bit photo. | hdr
+set-mask: Set density, feather or on and off for a mask. | soft edge
+set-photo: Set the name, rating, flag or label of a photo. | stars
+set-smart-stack-mode: Change how a stack of exposures combines. | median mean
+set-thumbnail-crop: Set the focus and zoom of a video thumbnail. | youtube
+suggest-repair-corner: Find the edges that a corner repair needs.
+sync-catalog: Copy settings from one photo to others. | develop batch metadata
+
+[sculpt]
+add-camera: Add a named camera. | view
+add-dimension: Add a length that drives a sketch. | parametric cad
+add-material-comment: Add a comment to a material graph.
+add-material-node: Add a node to a material graph. | procedural texture
+add-sketch-entity: Add a line, rectangle, circle or arc to a sketch. | cad draw
+add-sketch-layer: Add a drafting layer to a sketch. | cad
+add-texture-layer: Add a paint layer to a texture.
+add-texture-mask: Add a mask to a texture layer.
+apply-component-edit: Move, extrude or bevel vertices, edges or faces. | mesh modeling
+apply-material: Bake a material graph into the texture of a mesh. | procedural
+apply-modifier-edit: Add or change subdivision, bevel and boolean modifiers. | smooth mesh stack
+apply-sculpt-stroke: Sculpt the mesh with a brush stroke. | clay push pull
+apply-sketch-boundary: Trim or extend a sketch line. | cad
+apply-sketch-corner: Round or chamfer a sketch corner. | fillet cad
+apply-sketch-offset: Create an offset copy of a sketch shape. | parallel cad
+apply-sketch-window-move: Move all sketch shapes in a window. | cad
+apply-stencil-placement: Repeat or mirror stencil pieces on a sheet. | array
+arrange-material: Arrange the nodes of a material graph. | tidy layout
+assign-material-output: Connect a node to a material output channel. | roughness color normal
+assign-stencil-mat: Put a stencil piece on a cutting mat. | plotter
+bake: Bake a normal, occlusion or other map from the mesh. | texture ao
+bake-physics: Calculate the physics animation. | simulation cloth rigid
+capture-sculpt-stroke: Convert a pointer gesture into a sculpt stroke. | brush
+clear-detail-source: Remove the high-detail mesh used for baking.
+clear-physics: Remove the physics setup. | simulation
+clear-sketch-parallel: Remove a parallel relation of a sketch. | constraint cad
+clear-texture-mask: Empty the mask of a texture layer.
+connect-material: Connect two nodes of a material graph. | wire
+copy-texture-mask: Copy a texture mask to another layer.
+create-sketch-arc: Add an arc from points to a sketch. | cad
+create-texture: Create a texture image for a material. | paint uv
+delete-sketch-layer-state: Delete a saved state of the sketch layers.
+dry-run-stencil: Simulate the cut of a stencil sheet. | plotter
+duplicate-material-nodes: Duplicate nodes of a material graph.
+duplicate-texture-layer: Duplicate a texture layer.
+edit-animation: Add or change keys of the 3D animation. | animate move rotate object camera
+edit-geometry: Create or change procedural geometry. | parametric nodes
+edit-lighting: Add or change the lights of the scene. | lamp sun shadow environment
+edit-material-controls: Change the exposed controls and presets of a material.
+edit-rig: Add or change bones, weights and poses. | skeleton armature skin joint
+edit-scene: Add, move, copy or remove objects in the 3D scene. | object primitive cube sphere transform
+edit-texture-channel-mix: Mix the channels of texture layers.
+edit-texture-decal: Project a picture onto a mesh as a decal. | sticker logo
+edit-texture-stack: Reorder or change the layers of a texture.
+export: Export the mesh as OBJ, GLB, USD or USDZ. | save model 3d
+export-animated-scene-glb: Export the animated scene as GLB. | gltf 3d
+export-dwg: Export the sketch as a DWG drawing. | autocad
+export-dxf: Export the sketch as a DXF drawing. | autocad
+export-material-branch: Save a part of a material graph to a file.
+export-material-map: Export one map of a material as PNG. | texture
+export-mesh-map: Export a baked map of the mesh. | texture normal
+export-sbs: Export the material graph as SBS. | substance
+export-scene-glb: Export the scene as GLB. | gltf 3d model
+export-sketch: Export the sketch as SVG at real size. | cad
+export-stencil: Export the stencil as SVG.
+export-stencil-print-proof: Export a test print of a stencil. | print
+export-stencil-registration: Export the alignment marks of a stencil.
+export-stencil-sheet: Export one stencil sheet as SVG or DXF. | plotter cut
+export-stencil-sheet-map: Export a map of all stencil sheets.
+export-texture: Export a texture as PNG.
+export-texture-channel: Export one texture channel as PNG. | roughness metallic
+export-texture-mask: Export a texture mask as PNG.
+fill-texture-channel: Fill a texture channel with one value. | roughness metallic
+fit-camera: Find a camera position that shows the whole mesh. | frame view zoom
+flatten-texture: Merge all layers of a texture.
+geometry-template: Print a ready example of procedural geometry. | vase
+import: Create a project from an OBJ or GLB mesh. | open model 3d
+import-animated-scene-glb: Create a project from an animated GLB scene. | gltf 3d
+import-dense-mesh: Import a very large OBJ mesh. | high poly scan
+import-dwg: Import a DWG drawing as a sketch. | autocad
+import-dxf: Import a DXF drawing as a sketch. | autocad
+import-sbs: Import an SBS material graph. | substance
+import-scene-glb: Create a project from a GLB scene. | gltf 3d model open
+import-stencil: Import an SVG as a stencil.
+import-texture-mask: Import a PNG as a texture mask.
+init-material: Add a material graph to the project. | procedural
+init-sketch: Add a CAD sketch to the project.
+inspect-motion-sheet: Check the frames of an animation overview.
+inspect-path: Check the files of an offline path-traced render.
+inspect-stencil-registration: Check the alignment marks of a stencil.
+invert-texture-mask: Turn the result of a texture mask around.
+invert-texture-mask-values: Invert the pixels of a texture mask.
+layout-material-nodes: Align or distribute chosen material nodes.
+material-node-png: Render one material node as PNG. | texture
+mesh: Read the points, normals and triangles of the mesh. | geometry
+move-stencil-contour: Move a stencil shape.
+new: Create a blank project for 3D work. | start file
+new-material: Create a project with a material graph. | procedural texture
+new-sketch: Create a project with a CAD sketch. | drawing
+object-mesh: Read the mesh of one scene object. | geometry
+paint-texture: Paint color on the texture of a mesh. | brush
+paint-texture-channel: Paint roughness, metal or another channel. | brush
+paint-texture-mask: Paint on the mask of a texture layer. | brush
+paste-material-branch: Paste a saved part of a material graph.
+path-render: Render a realistic picture with path tracing. | ray tracing global illumination
+path-sequence: Render animation frames with path tracing. | ray tracing
+pick-texture-layer: Find the texture layer under a pixel.
+pick-texture-ray: Find the texture layer under a point in the view.
+place: Add an OBJ or GLB mesh to a project without one. | model 3d
+plot-sketch: Export the sketch sheet as SVG, PDF or PNG. | cad print
+preflight-dense-mesh: Check the size of a large OBJ before import. | high poly
+preview-component-edit: Preview an edit of vertices, edges or faces. | extrude bevel
+preview-geometry: Preview procedural geometry.
+preview-material-duplicate: Preview duplicated material nodes.
+preview-material-layout: Preview aligned material nodes.
+preview-modifier-edit: Preview a change to the modifiers.
+preview-paste-material-branch: Preview a pasted material branch.
+preview-restore-sketch-layer-state: Preview a saved state of the sketch layers.
+preview-rig: Preview a rig or a pose. | skeleton bones
+preview-sculpt-stroke: Preview a sculpt stroke. | brush
+preview-sketch-arc: Preview an arc in the sketch.
+preview-sketch-boundary: Preview a trimmed or extended sketch line.
+preview-sketch-corner: Preview a round or chamfered sketch corner. | fillet
+preview-sketch-offset: Preview an offset sketch shape.
+preview-sketch-window-move: Preview moved sketch shapes.
+preview-stencil-mat: Preview a stencil piece on a mat.
+preview-stencil-placement: Preview repeated or mirrored stencil pieces.
+preview-texture-channel-mix: Preview mixed texture channels.
+preview-texture-decal: Preview a picture projected on the mesh. | sticker
+preview-texture-stack: Preview changed texture layers.
+read-animation: Read the keys of the 3D animation.
+read-cameras: List the cameras.
+read-components: List vertices, edges or faces of a mesh. | topology
+read-detail-source: Read the high-detail mesh used for baking.
+read-dwg: Check a DWG drawing before import. | autocad
+read-dxf: Check a DXF drawing before import. | autocad
+read-geometry: Read the procedural geometry of an object. | nodes
+read-lighting: Read the lights and the environment.
+read-material: Read the material graph. | nodes procedural
+read-material-comments: List the comments in the material graph.
+read-material-sbs: Check if the material graph can be saved as SBS. | substance
+read-modifier-edges: List the edges that a modifier can use. | crease bevel
+read-modifiers: Read the modifiers of an object. | subdivision bevel boolean
+read-physics: Read the physics setup. | simulation
+read-rig: Read the bones, weights and poses. | skeleton
+read-sbs: Check an SBS file before import. | substance
+read-scene: List the objects, materials and transforms of the scene. | 3d
+read-sculpt-strokes: List the sculpt strokes of an object. | brush
+read-sketch: Read the sketch shapes and dimensions. | cad
+read-sketch-dwg: Check what a DWG export keeps. | autocad
+read-sketch-dxf: Check what a DXF export keeps. | autocad
+read-sketch-layer-states: List the saved states of the sketch layers.
+read-sketch-plot: Read the paper and scale of the sketch sheet. | print
+read-sketch-window: Find the sketch shapes in a window. | select
+read-stencil: Read the stencil shapes.
+read-stencil-print-proof: Check a test print of a stencil.
+read-stencil-production: Read the sheets and cut settings of a stencil. | plotter
+read-stencil-sheet-map: Read the map of all stencil sheets.
+read-texture-channel-mix: Read mixed texture channels.
+read-texture-decals: Read the pictures projected on the mesh. | sticker
+read-texture-layers-at: Read the texture layers at one pixel.
+read-texture-ray: Read the texture under a point in the view.
+release-stencil-mat: Take a stencil piece off its mat.
+remove-camera: Delete a camera.
+remove-material-comment: Delete a comment of the material graph.
+remove-material-node: Delete a node of the material graph.
+remove-mesh: Delete the mesh.
+remove-mesh-map: Delete a baked map of the mesh.
+remove-sketch-detail: Delete a measurement, block, array or hatch.
+remove-sketch-item: Delete a sketch shape, layer or dimension.
+remove-stencil-contour: Delete a stencil shape.
+remove-stencil-mat: Delete a cutting mat.
+remove-texture: Delete a texture of the mesh.
+remove-texture-channel: Delete a channel of a texture layer.
+remove-texture-layer: Delete a texture layer.
+remove-texture-mask: Delete the mask of a texture layer.
+rename-camera: Rename a camera.
+rename-sketch-layer-state: Rename a saved state of the sketch layers.
+render: Render the 3D scene or mesh as PNG. | image picture view shaded wireframe turntable
+render-material: Render a material on a sphere or a plane. | preview
+render-motion-sheet: Render an overview of animation frames. | contact sheet
+restore-sketch-layer-state: Apply a saved state of the sketch layers.
+sample-animation: Read the scene at one animation frame.
+sample-physics: Read the physics result at one frame. | simulation
+save-sketch-layer-state: Save the visibility, color and lock of the sketch layers.
+select-components: Check chosen vertices, edges or faces.
+set-block: Create or change a reusable sketch block. | symbol cad
+set-block-instance: Place a sketch block. | symbol cad
+set-camera: Move, turn or zoom a camera. | view angle perspective
+set-detail-source: Set the high-detail mesh used for baking. | high poly normal
+set-dimension: Change a length that drives the sketch. | parametric cad
+set-environment: Set the environment picture for the light. | hdri sky
+set-hatch: Fill a sketch area with a hatch. | section cad
+set-material: Change the name or seed of a material graph.
+set-material-comment: Change or move a comment of the material graph.
+set-material-node: Change the settings of a material node.
+set-material-node-bypass: Turn a material node off or on.
+set-measurement: Add or change a measured length in a sketch. | annotation cad
+set-mesh: Set the position, rotation and scale of the mesh. | transform turn
+set-mesh-map: Load a PNG as a baked map of the mesh.
+set-physics: Set up falling objects or cloth. | simulation rigid gravity
+set-radial-measurement: Add a measured radius or diameter to a sketch.
+set-sketch-array: Repeat a sketch block in a grid or a circle. | polar pattern
+set-sketch-entity: Change a sketch shape. | edit cad
+set-sketch-layer: Change the name, color, visibility or lock of a sketch layer.
+set-sketch-parallel: Keep two sketch lines parallel. | constraint cad
+set-sketch-plot: Set the paper, scale and title of the sketch sheet. | print
+set-sketch-unit: Set the unit of a sketch. | mm cm inch
+set-stencil-mat: Set the size of a cutting mat.
+set-stencil-point: Move one point of a stencil shape.
+set-stencil-production: Set the cut width, tiles and bridges of a stencil. | kerf plotter
+set-stencil-sheet: Set the size of the stencil sheet.
+set-texture: Use a PNG as the color texture of a material. | uv image
+set-texture-layer: Change the opacity, blend or visibility of a texture layer.
+set-texture-mask: Change the settings of a texture mask.
+snap-sketch: Find the nearest snap point in a sketch. | cad
+trace-stencil: Trace a picture into a stencil. | vectorize bitmap image vector
+
+[video]
+add-adjustment-layer: Tint everything below a layer for a range of frames. | grade color overlay
+add-caption: Add a caption to a caption track. | subtitle
+add-caption-track: Add a caption track. | subtitles
+add-composition: Create a nested composition. | precomp
+add-marker: Add a marker or a chapter to the timeline.
+add-title: Add a title text for a range of frames. | lower third text overlay heading caption fade
+apply-caption-gesture: Move or trim several captions together. | subtitle timing
+apply-episode: Put the accepted episode cuts on the timeline. | edit recording
+apply-point-track: Make a layer follow a tracked point. | motion tracking attach
+apply-scene-detection: Split or mark the timeline at detected scene cuts.
+attach-recording: Link a long MOV or MP4 recording to the project. | footage import video clip source add
+bake-audio-keys: Turn sound levels into animation keys. | music react visualizer beat
+browse-recordings: List the MOV and MP4 files in a folder. | footage
+cancel-episode-render: Stop an episode render.
+cancel-recording-proxy: Stop the creation of a proxy.
+cancel-render: Stop a queued render.
+check-transcript-timing: Find transcript words with wrong times.
+clear-layer-motion: Remove masks, matte and depth from a layer.
+clear-motion: Remove all masks, mattes, camera and light controls.
+close-gap: Remove an empty gap and move later clips earlier. | timeline
+codec-status: Check if ffmpeg and ffprobe can be found. | mp4 encoder install
+compare-frame-snapshot: Compare a frame with a saved snapshot. | before after wipe difference
+correct-transcript-segment: Correct the text or time of a transcript segment.
+correct-transcript-word: Correct one word of a transcript.
+create-multicam: Create a multicam program from several cameras. | angles
+create-recording-proxy: Create a small proxy of a recording. | fast preview
+delete-marker: Delete a marker.
+duplicate-caption: Duplicate a caption. | subtitle
+edit-composition: Edit the layers inside a composition. | precomp nested
+edit-composition-guides: Change the composition guides of a frame. | safe area thirds
+edit-episode-caption-pass: Rewrite the captions of an episode clip.
+edit-episode-choice: Accept, reject, trim, reorder or hold an episode cut. | dissolve transition
+edit-episode-graphics: Add or change a graphic over an episode. | overlay logo lower third
+edit-episode-publication: Change the title, description or chapters of an episode. | youtube metadata
+edit-label-preset: Change the names and colors of timeline labels.
+edit-level-controls: Capture sound levels and link them to layers. | music react visualizer audio
+edit-motion-controller: Add or change a controller that moves layers. | null object parent
+episode-delivery-preset: Show the MP4 settings of an episode render. | h264 aac youtube
+export-captions: Export a caption track as SRT or VTT. | subtitles
+export-clip-grade: Save the color grade of a clip. | look preset
+export-composition-guides: Save the composition guides to a file.
+export-episode-captions: Export the episode captions as SRT or VTT. | subtitles youtube
+export-episode-metadata: Export the title, description and chapters of an episode. | youtube
+export-episode-package: Export the finished video with captions, thumbnail and metadata. | youtube upload publish
+export-fcpxml: Export the timeline for Final Cut Pro. | interchange
+export-label-preset: Save timeline labels to a file.
+export-markers: Export the markers as CSV. | chapters
+export-otio: Export the timeline as OpenTimelineIO. | interchange
+export-render: Save a finished queued render to a file.
+export-transcript: Export a transcript as JSON.
+extract-range: Cut out a range and close the gap. | remove delete ripple
+find-through-edits: Find cuts between frames that belong together.
+find-video-gaps: Find the empty gaps in the timeline. | black
+flatten-multicam: Turn a multicam program into ordinary clips.
+import: Create a project from a MOV, MP4, SVG, OTIO or FCPXML file. | open footage video clip
+import-animation: Create a project from an After Effects or Lottie file. | aep json
+import-captions: Import SRT or VTT captions. | subtitles
+import-composition-guides: Load composition guides from a file.
+import-label-preset: Load timeline labels from a file.
+import-transcript: Add a transcript file to a recording. | whisper speech words
+inspect-episode-package: Check an episode package before export.
+inspect-episode-render: Read the progress and result of an episode render.
+inspect-frame-snapshot: Read the details of a saved frame snapshot.
+inspect-recording-proxy: Check a proxy and its source.
+join-through-edit: Join two clips at a cut that is not needed. | merge
+lanes: Read the picture and sound lanes of the timeline. | tracks overview
+lift-range: Remove a range and leave a gap. | delete cut
+link: Link a picture clip and a sound clip. | together sync
+link-windows: Link a picture and a recorder clip that are in sync.
+list-duplicate-frames: Find source frames that are used twice.
+list-episode-renders: List the episode renders and their progress.
+list-markers: List the markers. | chapters
+list-recordings: List the linked recordings. | footage
+list-renders: List the queued renders and their status.
+list-transcript-speakers: List the speakers of a transcript.
+match-source-frame: Find the source frame that a timeline frame shows.
+merge-caption-with-next: Join a caption with the next one. | subtitle
+new: Create a blank video or animation project. | start file vertical portrait shorts size
+next-marker: Find the next marker.
+paste-attributes: Copy framing, opacity, blend and grade to other clips. | style effects
+paste-keys: Copy keyframes to another layer or time. | animation duplicate
+place-composition: Place a composition on the timeline. | precomp nested
+place-mov: Place a MOV or MP4 clip on the timeline. | footage video movie insert add under graphics
+place-product-insert: Place a rendered 3D view over an episode. | sculpt overlay
+place-sequence: Place a folder of numbered PNG frames as a clip. | image sequence import animation frames
+point-track-frame: Render the source frame for a point track.
+precompose: Move layers into a new composition. | nest group
+preview-audio-keys: Preview animation keys from sound levels. | music
+preview-caption-gesture: Preview moved or trimmed captions. | subtitles
+preview-clip-grade: Preview exposure, contrast and saturation of a clip. | color
+preview-clip-picture-replacement: Preview another picture in a clip.
+preview-close-gap: Preview a closed gap.
+preview-composition-guides: Preview composition guides.
+preview-edit: Preview a slip, roll, slide, ripple or speed change. | trim
+preview-episode: Preview an episode cut without a change.
+preview-episode-audio: Hear a part of the episode mix. | listen dialogue
+preview-episode-caption: Render an episode frame with its caption. | subtitle burned
+preview-episode-caption-pass: Preview new captions for an episode clip.
+preview-episode-graphics: Render the graphics of an episode frame. | overlay
+preview-episode-picture-hold: Preview a still picture over continuing sound.
+preview-flatten-multicam: Preview a multicam program as ordinary clips.
+preview-frame-hold: Preview a frozen frame. | freeze still
+preview-import-composition-guides: Preview an import of composition guides.
+preview-import-label-preset: Preview an import of timeline labels.
+preview-join-through-edit: Preview two joined clips.
+preview-label-preset: Preview changed timeline labels.
+preview-layer-masks: Preview the masks of a layer.
+preview-level-control: Measure the sound levels in a range of frames. | audio
+preview-link-windows: Check if a picture and a recorder clip can be linked.
+preview-paste-attributes: Preview copied framing, blend and grade. | style
+preview-paste-keys: Preview copied keyframes.
+preview-point-track: Track a point through a clip and show the result. | motion tracking
+preview-product-insert: Preview a rendered 3D view over an episode.
+preview-range-edit: Preview a removed range. | lift extract
+preview-recording: Show a frame or hear a part of a recording. | footage look png
+preview-recording-slate: Preview new scene and take notes of a recording.
+preview-relink-recording: Check a new path for a recording.
+preview-reverse-keys: Preview keyframes in reverse order.
+preview-scene-detection: Find the scene cuts in a clip. | shots split
+preview-speech-range: Find the media range of spoken words.
+preview-transcript: Check a transcript file before import. | whisper
+preview-transcript-alignment: Check the word times of a transcript with Whisper.
+preview-transcript-segment-correction: Preview a corrected transcript segment.
+preview-transcript-speaker: Preview a new speaker name.
+preview-unpack-composition: Preview a composition as ordinary layers.
+previous-marker: Find the previous marker.
+probe-recording: Read the codec, size, rate and length of a MOV or MP4. | info metadata duration
+queue-episode-render: Queue the MP4 render of an episode. | export youtube
+queue-render: Queue a PNG or APNG render of the timeline. | background job
+read-animation: Inspect an After Effects or Lottie file before import. | aep json
+read-captions: Read the caption tracks. | subtitles
+read-clip-grade: Read the color grade of a clip.
+read-clip-labels: Read the labels of the clips. | color
+read-composition: Read one composition. | precomp
+read-composition-guides: Read the composition guides. | safe area thirds
+read-composition-unpack: Check if a composition can become ordinary layers.
+read-compositions: List the compositions. | precomp nested
+read-episode: Read the episode draft, its choices and its program. | cut
+read-episode-audio: Read the dialogue and mix settings of an episode. | voice loudness
+read-episode-caption-pass: Read the edited captions of an episode clip.
+read-episode-graphics: Read the graphics over an episode. | overlay
+read-episode-publication: Read the captions, chapters and texts of an episode. | youtube
+read-expressions: Read the expressions and their values. | formula
+read-frame-hold: Read the frozen frame of a clip. | freeze
+read-frame-monitor: Measure a composited frame. | exposure false color
+read-label-presets: Read the names and colors of timeline labels.
+read-layer-masks: Read the masks of a layer.
+read-level-controls: Read the captured sound levels and their links. | audio
+read-motion: Read the masks, mattes, camera and light keys.
+read-motion-controllers: Read the controllers that move layers. | null
+read-multicam: Read the multicam program. | angles
+read-recording-slate: Read the scene and take notes of recordings.
+read-scopes: Measure the colors of a frame. | waveform parade scope levels
+read-timeline: Inspect an OTIO or FCPXML file before import.
+read-title-keys: Read the text changes of a title over time.
+read-transcript: Read the transcript of a recording. | speech words
+read-transcript-segment: Read one transcript segment and its words.
+rebuild-recording-proxy: Create the proxy of a recording again.
+recording-proxy-progress: Read the progress of a proxy.
+recording-status: Check if a linked recording is present and unchanged. | missing
+refresh-product-insert: Render a placed 3D view again after a change.
+relink-recording: Point a recording to a moved file. | missing path
+remove-caption: Delete a caption. | subtitle
+remove-caption-track: Delete a caption track. | subtitles
+remove-composition: Delete an unused composition.
+remove-episode-render: Delete a finished episode render.
+remove-expression: Remove an expression from a property. | formula
+remove-motion-key: Delete a mask, camera, light or depth key.
+remove-multicam: Remove the multicam program and keep the cameras.
+remove-multicam-cut: Remove a cut from a multicam program.
+remove-recording: Remove a linked recording from the project.
+remove-recording-proxy: Delete the proxy of a recording.
+remove-render: Delete a finished queued render.
+remove-title-key: Delete a text change of a title.
+remove-transcript: Delete the transcript of a recording.
+rename-transcript-speaker: Rename a speaker in a transcript.
+render: Render the timeline to MP4, MOV, GIF, WebP, APNG or frames, or one frame to PNG or JPEG. | export movie video save file output youtube encode h264 mp4 screenshot image
+render-composition: Render one composition as SVG. | precomp
+render-frame-monitor: Render a frame with false color or other checks. | exposure
+render-source-frame: Render the original source frame of a clip.
+replace-clip-picture: Replace the picture of a clip and keep its time. | swap
+retime-clip: Change the speed of a clip or play it backwards. | slow motion fast reverse time lapse speed ramp
+reverse-keys: Reverse the order of keyframes. | animation backwards
+reverse-match-source-frame: Find the timeline frame that shows a source frame.
+review-episode-draft: Check an episode draft against the current project.
+ripple: Trim a clip edge and move later clips along. | shorten extend
+roll: Move the cut between two neighboring clips. | edit point
+run-episode-render: Render the queued episode to MP4. | export youtube video
+run-render: Run a queued render.
+save-episode-draft: Save a proposed cut of an episode. | edit decision list recording
+search-speech: Find spoken phrases and pauses in recordings. | silence transcript
+search-transcript: Find words in the transcript of a recording.
+seek: Find the next or previous cut, key or clip edge. | navigate
+set-adjustment-layer: Change the range or tint of an adjustment layer. | grade
+set-blur: Blur a layer. | gaussian soft focus
+set-camera-key: Set a camera key: position, zoom and distance. | pan zoom ken burns push animate
+set-caption: Change the text or time of a caption. | subtitle
+set-caption-track: Change the name, language, style or lock of a caption track. | subtitles look position burn
+set-clip-grade: Set exposure, contrast and saturation of a clip. | color correct brightness look
+set-clip-label: Give clips a colored label. | organize
+set-composition: Change the name or length of a composition.
+set-composition-instance: Change the time or source start of a placed composition.
+set-depth-key: Set the depth of a layer for the camera. | parallax 2.5d z
+set-episode-audio: Set the voice, music and loudness of an episode. | dialogue lufs normalize mix
+set-expression: Drive a property with a formula. | expression automate sine oscillate
+set-frame-hold: Freeze a clip on one frame. | still pause freeze frame
+set-layer-masks: Set the masks of a layer. | shape cut out
+set-light-key: Set an ambient light key. | brightness color fade
+set-marker: Change a marker. | chapter
+set-mask-key: Set a rectangular mask key. | wipe reveal crop animate
+set-matte: Use another layer as a track matte. | alpha luma mask reveal text
+set-multicam-angle: Change the source, name or offset of a camera angle.
+set-multicam-audio: Choose the sound of a multicam program.
+set-multicam-grade: Set the color grade of an angle or a cut. | multicam
+set-multicam-range: Set the start and end of a multicam program.
+set-recording-slate: Set the scene and take notes of a recording. | metadata
+set-title-key: Change the words of a title at a frame. | text animate count
+slide: Move a clip between its neighbors and trim them.
+slip: Change which part of the source a clip shows. | content offset
+split-caption: Split a caption in two. | subtitle
+switch-angle: Cut to another camera angle at a frame. | multicam
+take-frame-snapshot: Save a frame to compare it later. | reference still
+transcribe-recording: Transcribe the speech of a recording with Whisper. | speech to text subtitles captions
+unlink: Unlink a picture clip and its sound. | separate detach audio
+unpack-composition: Turn a composition into ordinary layers. | flatten precomp
+verify-episode-delivery: Check the finished MP4 of an episode. | quality youtube

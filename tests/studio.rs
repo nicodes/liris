@@ -1052,7 +1052,7 @@ fn boots_on_loopback_and_serves_assets_and_compatible_project_metadata() {
     workspace.new_project("main.json");
     let output = workspace
         .liris()
-        .args(["studio", "--help"])
+        .args(["studio", "api", "licenses"])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -1856,7 +1856,7 @@ fn rejects_malformed_png_queries_unknown_boards_and_oversized_renders() {
         "board=main&board=main",
         "scale=0",
         "scale=9",
-        "scale=1.5",
+        "scale=0.05",
         "scale=%2B1",
         "scale=",
         "scale=1&%73cale=2",
@@ -3252,7 +3252,7 @@ fn studio_docx_downloads_and_imports_share_saved_paragraphs() {
     let initial = fs::read(workspace.0.join("initial.docx")).unwrap();
     let help = workspace
         .liris()
-        .args(["studio", "--help"])
+        .args(["studio", "api", "docs_routes", "sculpt_routes"])
         .output()
         .unwrap();
     assert!(help.status.success());
@@ -3353,7 +3353,7 @@ fn studio_obj_routes_share_revisioned_meshes_with_cli() {
     workspace.new_project("main.json");
     let help = workspace
         .liris()
-        .args(["studio", "--help"])
+        .args(["studio", "api", "docs_routes", "sculpt_routes"])
         .output()
         .unwrap();
     assert!(help.status.success());
@@ -17676,7 +17676,7 @@ fn studio_command_finder_shares_canonical_metadata_and_is_read_only() {
     assert_eq!(row["studio"]["control"], "photo-library");
     let cli = workspace
         .liris()
-        .args(["commands", "--workspace", "photo", "--query", "photos"])
+        .args(["commands", "--workspace", "photo", "--limit", "100"])
         .output()
         .unwrap();
     assert!(cli.status.success());
