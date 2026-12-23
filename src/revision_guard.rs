@@ -58,13 +58,16 @@ pub(crate) fn describe_as_optional(description: &mut Value) {
         option["required"] = false.into();
         option["default"] = "the current revision".into();
     }
+    if let Some(fields) = description.as_object_mut() {
+        fields.remove("requires_revision");
+    }
     if let Some(syntax) = description["syntax"].as_str() {
         description["syntax"] = optional_syntax(syntax).into();
     }
 }
 
 fn optional_syntax(syntax: &str) -> String {
-    for value in ["REVISION", "N"] {
+    for value in ["REVISION", "N", "nonnegative-integer"] {
         let plain = format!(" {FLAG} {value}");
         if let Some(rest) = syntax.strip_suffix(&plain) {
             return format!("{rest} [{FLAG} {value}]");
