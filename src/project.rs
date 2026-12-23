@@ -1585,7 +1585,7 @@ impl Snapshot {
 
     /// Writes finished bytes without replacing an existing file.
     pub fn write_export(&self, path: &Path, bytes: &[u8]) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         store_tracked_limit(path, bytes, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
