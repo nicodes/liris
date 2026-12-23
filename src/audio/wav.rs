@@ -161,6 +161,12 @@ impl Deref for WaveBytes {
     }
 }
 
+impl PartialEq for WaveBytes {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
 impl fmt::Debug for WaveBytes {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{} WAV bytes", self.len())

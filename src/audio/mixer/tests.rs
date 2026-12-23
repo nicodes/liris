@@ -957,10 +957,7 @@ fn solo_safe_follows_saved_source_audibility_through_returns_and_stems() {
         .bounce_flac_with_depth(Some(7), Some(19), WavDepth::Pcm24)
         .unwrap();
     assert_eq!(
-        crate::audio::flac::normalize(&streamed)
-            .unwrap()
-            .bytes
-            .as_slice(),
+        crate::audio::flac::normalize(&streamed).unwrap().bytes[..],
         doc.bounce_wav_with_depth(Some(7), Some(19), WavDepth::Pcm24)
             .unwrap()
     );

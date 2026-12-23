@@ -159,7 +159,7 @@ fn streamed_mix_matches_wav_and_honors_bounds_at_both_depths() {
             output
         );
         assert_eq!(
-            normalize(&output).unwrap().bytes.as_slice(),
+            normalize(&output).unwrap().bytes[..],
             doc.bounce_wav_with_depth(start, end, depth).unwrap()
         );
         let limit = doc

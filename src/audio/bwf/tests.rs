@@ -168,7 +168,7 @@ fn bounce_uses_identical_pcm_and_explicit_rebased_metadata() {
             .bounce_bwf_with_depth(start, end, depth, Some("tail"))
             .unwrap();
         assert_eq!(bwf.len(), plain.len() + CHUNK_BYTES);
-        assert_eq!(wav::Wave::normalize(&bwf).unwrap().bytes.as_ref(), &plain);
+        assert_eq!(wav::Wave::normalize(&bwf).unwrap().bytes[..], plain);
         assert_eq!(metadata(&bwf)["time_reference"], (clock + 14).to_string());
         assert_eq!(metadata(&bwf)["description"], "  Field session");
         let offset = depth.header_bytes() - 8;

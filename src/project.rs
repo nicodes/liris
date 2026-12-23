@@ -4980,7 +4980,16 @@ impl ProjectFile {
     }
 
     fn load(&self) -> Result<StoredProject, ProjectError> {
-        let (file, _) = self.open_snapshot_file()?;
+        let (file, metadata) = self.open_snapshot_file()?;
+        let loaded = self.load_snapshot_file(&file);
+        if loaded.is_ok() {
+            return loaded;
+        }
+        // A commit between the two reads can remove a sound of the older revision.
+        let (file, current) = self.open_snapshot_file()?;
+        if current.modified().ok() == metadata.modified().ok() && current.len() == metadata.len() {
+            return loaded;
+        }
         self.load_snapshot_file(&file)
     }
 
