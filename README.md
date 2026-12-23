@@ -4887,6 +4887,24 @@ liris video undo interview.json --if-revision 3
 
 Removing a link leaves the recording on disk. Leave out `--id` to generate a new identifier. A project can hold up to 256 links. Each path must stay under the media root. Symbolic links and movies with external data references are refused. The supported inputs are local MOV and MP4 files. Probing requires local FFmpeg and FFprobe, including support for seekable `fd:` input. Listing saved metadata works offline without the original. Checking the file reads the full contents in blocks and can take time on long recordings.
 
+### Put a recording on the timeline as a layer
+
+`place-recording` adds a shot of any length as one picture layer. The project saves the path, the digest and the used range. The pictures stay in the recording, so the project file stays small. Set the project clock first, and keep `intro.mp4` in the folder of the project or in the media root.
+
+```text
+liris video set-timeline interview.json --fps 60 --frames 600
+liris video place-recording interview.json shot intro.mp4 --start 60 --from 120 --frames 240
+liris video place-recording interview.json inset intro.mp4 --x 1240 --y 640 --width 640 --rate 50
+liris video apply interview.json '[{"op":"set_key","id":"shot","frame":60,"opacity":0},{"op":"set_key","id":"shot","frame":75,"opacity":1}]'
+liris video render interview.json film.mp4
+```
+
+`--start` and `--frames` count timeline frames. `--from` and `--to` count project frames in the recording at normal speed, also if the recording has a different frame rate. `--rate 50` plays at half speed, and `retime-clip` changes the speed later. Each project frame shows the last source picture at or before its time. Without a position and size, the picture fits inside the artboard. With only `--width` or `--height` it keeps its proportions.
+
+Draw above the layer, move and scale it with keys, and use blend modes, opacity and clip grades. To mask it, put it in a group with a shape and use `clip`. It also works inside a composition. `set-span`, `move-span`, `split-layer`, `slip`, `roll`, `slide` and `ripple` keep the unused parts of the recording. A batch can add many shots at once with the operation `place_recording`, which takes the ID of a linked recording. The sound of the recording is not placed.
+
+Every render command looks for the recording in `LIRIS_MEDIA_ROOT` and then in the folder of the project. Use `render --media-root DIR` for another folder. Liris compares the file with the saved digest, then reads it as a stream through FFmpeg. Rec. 709 SDR sources of up to 9 million pixels in one picture are supported. HDR sources are refused. In an SVG export or in Studio, a footage layer whose recording is absent shows a grey rectangle.
+
 ### Check a picture and its sound at the same source time
 
 In **Recordings**, select a linked source and enter a time. For the linked interview above, these commands use the original recording directly. Use an available time inside the take and the revision reported by `list-recordings`.

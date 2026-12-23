@@ -279,12 +279,8 @@ impl Document {
                 for key in &mut layer.keyframes {
                     key.frame -= start;
                 }
-                if let Some(sequence) = layer
-                    .raster
-                    .as_mut()
-                    .and_then(|raster| raster.sequence.as_mut())
-                {
-                    sequence.start -= i64::from(start);
+                if let Some(clock) = crate::timeline::layer_clock_start(&mut layer) {
+                    *clock -= i64::from(start);
                 }
                 if let Some(origin) = layer
                     .instance

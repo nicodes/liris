@@ -1967,6 +1967,11 @@ pub enum ProjectEdit {
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
     Recording(crate::recordings::RecordingEdit),
+    /// Links the recording first, if it is new to the project, then adds one picture layer.
+    PlaceFootage(
+        Option<crate::recordings::PreparedRecording>,
+        crate::FootagePlacement,
+    ),
     RecordingSlate(crate::recordings::slate::Edit),
     Episode(Box<crate::episode::EpisodeEdit>),
     VerifiedEpisode(VerifiedEpisodeEdit),
@@ -2702,7 +2707,29 @@ impl ProjectFile {
 
     /// Reads a complete snapshot while allowing concurrent atomic commits.
     pub fn read(&self) -> Result<Snapshot, ProjectError> {
-        self.load().map(StoredProject::into_snapshot)
+        let mut snapshot = self.load().map(StoredProject::into_snapshot)?;
+        if snapshot.document.has_footage() {
+            snapshot.document.set_media_folders(self.media_folders());
+        }
+        Ok(snapshot)
+    }
+
+    /// Where linked recordings are looked up: LIRIS_MEDIA_ROOT, then the project's own folder.
+    pub fn media_folders(&self) -> Vec<PathBuf> {
+        let root = std::env::var_os("LIRIS_MEDIA_ROOT")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let own = std::path::absolute(&self.path)
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_path_buf));
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for folder in root.into_iter().chain(own) {
+            let folder = fs::canonicalize(&folder).unwrap_or(folder);
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        folders
     }
 
     /// Publishes reviewed print proof bytes under the project revision lock.
@@ -4578,6 +4605,15 @@ impl ProjectFile {
                     ));
                 }
                 project.edit_document(revision, |edited| edited.edit_recording(edit))?;
+            }
+            ProjectEdit::PlaceFootage(source, placement) => {
+                project.edit_document(revision, |edited| {
+                    if let Some(source) = source {
+                        edited.edit_recording(crate::recordings::RecordingEdit::Attach(source))?;
+                    }
+                    edited.place_footage(placement)?;
+                    edited.reconcile_saved_tracks()
+                })?;
             }
             ProjectEdit::EpisodeAudio(settings) => {
                 if expected_revision.is_none() {

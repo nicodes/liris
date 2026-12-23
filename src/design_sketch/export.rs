@@ -434,9 +434,7 @@ impl Export<'_> {
                     .raster
                     .as_ref()
                     .ok_or("missing Canvas raster record")?;
-                if raster.sequence.is_some()
-                    || raster.mask.is_some()
-                    || self.doc.is_smart_layer(&layer.id)
+                if raster.is_timed() || raster.mask.is_some() || self.doc.is_smart_layer(&layer.id)
                 {
                     self.report.warn("Canvas raster sequences, masks and Smart Object editing links were omitted");
                 }

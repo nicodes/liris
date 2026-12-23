@@ -15,6 +15,7 @@ use resvg::{
 use crate::{
     Document, MAX_FILE_BYTES,
     raster::{NativeRasterAssets, RENDER_ASSET_PREFIX},
+    timeline::busiest_frame,
 };
 
 pub(super) use thin_rect::RasterGrid;
@@ -34,6 +35,9 @@ pub const PNG_MAX_DIMENSION: u32 = 16_384;
 pub const PNG_MAX_PIXELS: u64 = 9_000_000;
 /// Maximum estimated simultaneous bytes for raster and composition surfaces.
 pub const PNG_MAX_SURFACE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Source image pixels that one frame can show.
+const MAX_SOURCE_PIXELS: u64 = 36_000_000;
 
 pub(super) struct PngPlan<'a> {
     board: Option<&'a str>,
@@ -89,25 +93,27 @@ impl<'a> PngPlan<'a> {
         let (mut source_pixels, mut source_peak) = document.nested_raster_work()?;
         let hidden = document.nonrendering_group_members();
         let appearance_peak = document.png_appearance_budget(scale.ceil() as u32, &hidden)?;
-        for raster in document
+        let mut shown = Vec::new();
+        for (raster, span) in document
             .layers
             .iter()
             .filter(|layer| layer.visible && !hidden.contains(layer.id.as_str()))
-            .filter_map(|layer| layer.raster.as_ref())
+            .filter_map(|layer| Some((layer.raster.as_ref()?, layer.span)))
         {
-            source_pixels += raster.pixels()
+            let pixels = raster.pixels()
                 * if raster.mask.as_ref().is_some_and(|mask| mask.active()) {
                     2
                 } else {
                     1
                 };
+            shown.push((span, pixels));
             source_peak = source_peak.max(raster.pixels());
-            if source_pixels > 36_000_000 {
-                return Err("PNG render exceeds the source image pixel budget".into());
-            }
         }
-        if source_pixels > 36_000_000 {
-            return Err("PNG render exceeds the source image pixel budget".into());
+        source_pixels += busiest_frame(shown);
+        if source_pixels > MAX_SOURCE_PIXELS {
+            return Err(format!(
+                "One frame shows {source_pixels} source image pixels. The limit is {MAX_SOURCE_PIXELS}. Hide a layer, or place smaller pictures"
+            ));
         }
         Ok(Self {
             board,

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{LayerSpan, Timeline, layer_sequence, saved_tracks::TrackKind};
+use super::{LayerSpan, Timeline, layer_clock, layer_sequence, saved_tracks::TrackKind};
 use crate::Document;
 
 #[derive(Serialize)]
@@ -75,20 +75,14 @@ impl Document {
         for layer in &self.layers {
             let Some(span) = layer.span else { continue };
             let lane = coverage.assign(span);
-            let (source_in, source_out) = if let Some(sequence) = layer_sequence(layer) {
-                let source_in = sequence.index_at(span.start).ok_or_else(|| {
-                    format!(
-                        "layer {:?} span is outside its image sequence source",
-                        layer.id
-                    )
-                })?;
-                let source_last = sequence.index_at(span.end - 1).ok_or_else(|| {
-                    format!(
-                        "layer {:?} span is outside its image sequence source",
-                        layer.id
-                    )
-                })?;
-                (Some(source_in as u32), Some(source_last as u32 + 1))
+            let (source_in, source_out) = if let Some(clock) = layer_clock(layer) {
+                let source_in = clock
+                    .index_at(span.start)
+                    .ok_or_else(|| format!("layer {:?} span is outside its source", layer.id))?;
+                let source_last = clock
+                    .index_at(span.end - 1)
+                    .ok_or_else(|| format!("layer {:?} span is outside its source", layer.id))?;
+                (Some(source_in), Some(source_last + 1))
             } else if let Some((start, end)) = self.composition_source_span(layer)? {
                 (Some(start), Some(end))
             } else {
@@ -104,6 +98,10 @@ impl Document {
                 source_out,
                 playback: layer_sequence(layer)
                     .map(|sequence| sequence.playback_info(span))
+                    .or_else(|| {
+                        crate::raster::layer_footage(layer)
+                            .map(|footage| json!({"rate":footage.rate,"reverse":false}))
+                    })
                     .transpose()?
                     .flatten(),
                 locked: layer.locked,

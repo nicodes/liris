@@ -173,7 +173,7 @@ impl Document {
             || layer.transform.is_some()
             || !layer.effects.is_empty()
             || raster.mask.is_some()
-            || raster.sequence.is_some()
+            || raster.is_timed()
             || raster.is_smart()
             || self.depth_photo.is_some()
             || self.artboards.is_some()

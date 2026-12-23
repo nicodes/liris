@@ -11,7 +11,7 @@ use crate::{
     presentation, valid_layer_id,
 };
 
-use super::{LayerSpan, Timeline};
+use super::{LayerSpan, Timeline, busiest_frame};
 
 pub(crate) mod compositions;
 pub(crate) mod detach;
@@ -168,7 +168,6 @@ impl Budget {
     fn include(&mut self, child: Self, depth: usize) -> Result<(), String> {
         self.nodes += child.nodes;
         self.paths = self.paths.saturating_add(child.paths);
-        self.pixels = self.pixels.saturating_add(child.pixels);
         self.peak = self.peak.max(child.peak);
         self.depth = self.depth.max(child.depth + depth);
         self.validate()
@@ -191,6 +190,12 @@ impl SymbolLibrary {
         self.definitions
             .values()
             .flat_map(|definition| &definition.layers)
+    }
+
+    pub(crate) fn layers_mut(&mut self) -> impl Iterator<Item = &mut Layer> {
+        self.definitions
+            .values_mut()
+            .flat_map(|definition| &mut definition.layers)
     }
 
     fn find(&self, id: &str) -> Result<&Definition, String> {
@@ -254,27 +259,31 @@ impl SymbolLibrary {
             pixels: 0,
             peak: 0,
         };
-        for raster in definition
+        let mut shown = Vec::new();
+        for (raster, span) in definition
             .layers
             .iter()
-            .filter_map(|layer| layer.raster.as_ref())
+            .filter_map(|layer| Some((layer.raster.as_ref()?, layer.span)))
         {
             let pixels = u64::from(raster.width)
                 * u64::from(raster.height)
                 * if raster.mask.is_some() { 2 } else { 1 };
-            budget.pixels += pixels;
+            shown.push((span, pixels));
             budget.peak = budget.peak.max(pixels);
         }
         budget.validate()?;
-        for instance in definition
+        for (instance, span) in definition
             .layers
             .iter()
-            .filter_map(|layer| layer.instance.as_ref())
+            .filter_map(|layer| Some((layer.instance.as_ref()?, layer.span)))
         {
             self.lookup(instance)?;
             let child = self.budget(&instance.symbol, stack, memo)?;
+            shown.push((span, child.pixels));
             budget.include(child, 1)?;
         }
+        budget.pixels = busiest_frame(shown);
+        budget.validate()?;
         stack.remove(id);
         memo.insert(id.into(), budget);
         Ok(budget)
@@ -355,13 +364,18 @@ impl Document {
         let mut stage = Budget::default();
         let mut stack = HashSet::new();
         let mut memo = HashMap::new();
-        for instance in self
+        let mut shown = Vec::new();
+        for (instance, span) in self
             .layers
             .iter()
-            .filter_map(|layer| layer.instance.as_ref())
+            .filter_map(|layer| Some((layer.instance.as_ref()?, layer.span)))
         {
-            stage.include(library.budget(&instance.symbol, &mut stack, &mut memo)?, 0)?;
+            let budget = library.budget(&instance.symbol, &mut stack, &mut memo)?;
+            shown.push((span, budget.pixels));
+            stage.include(budget, 0)?;
         }
+        stage.pixels = busiest_frame(shown);
+        stage.validate()?;
         Ok((stage.pixels, stage.peak))
     }
 
@@ -411,15 +425,19 @@ impl Document {
             library.budget(id, &mut stack, &mut memo)?;
         }
         let mut stage = Budget::default();
-        for instance in self
+        let mut shown = Vec::new();
+        for (instance, span) in self
             .layers
             .iter()
-            .filter_map(|layer| layer.instance.as_ref())
+            .filter_map(|layer| Some((layer.instance.as_ref()?, layer.span)))
         {
             library.lookup(instance)?;
             stage.nodes += 1;
+            shown.push((span, memo[&instance.symbol].pixels));
             stage.include(memo[&instance.symbol], 0)?;
         }
+        stage.pixels = busiest_frame(shown);
+        stage.validate()?;
         self.validate_symbol_masks()?;
         for layer in self.layers.iter().chain(library.layers()) {
             if let Some(instance) = &layer.instance {

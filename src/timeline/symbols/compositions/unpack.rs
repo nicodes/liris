@@ -173,13 +173,8 @@ impl Document {
                 child.name = Some(source.id.clone());
             }
             child.span = Some(span);
-            if let Some(sequence) = child
-                .raster
-                .as_mut()
-                .and_then(|raster| raster.sequence.as_mut())
-            {
-                sequence.start = sequence
-                    .start
+            if let Some(clock) = crate::timeline::layer_clock_start(&mut child) {
+                *clock = clock
                     .checked_add(origin)
                     .ok_or("Unpack sequence source clock overflows")?;
             }

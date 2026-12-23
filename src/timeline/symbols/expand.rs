@@ -68,7 +68,12 @@ impl Expander<'_> {
             for child in &mut source.layers {
                 child.keyframes.clear();
                 child.span = None;
-                if let Some(raster) = &mut child.raster {
+                // Footage keeps its clock: the evaluated index names the picture to decode.
+                if let Some(raster) = child
+                    .raster
+                    .as_mut()
+                    .filter(|raster| raster.footage.is_none())
+                {
                     raster.asset = raster.display_asset().to_owned();
                     raster.sequence = None;
                     raster.sampled_frame = None;

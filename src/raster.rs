@@ -97,8 +97,11 @@ pub(crate) use publication::{
     fit_native_publication_artwork, fit_publication_artwork, normalize_cached_clipped_jpeg,
     normalize_cached_tiff_placement, normalize_publication_artwork,
 };
+mod footage;
 mod sequence;
 pub(crate) use adjust::Adjustment;
+pub use footage::FootagePlacement;
+pub(crate) use footage::{Footage, layer_footage};
 pub use jpeg::JPEG_IMPORT_MAX_BYTES;
 pub(crate) use jpeg::normalize_cached_jpeg_placement;
 pub(crate) use jpeg::validate_cached_jpeg;
@@ -127,6 +130,8 @@ pub(super) struct RasterIds {
 pub(super) struct NativeRasterAssets {
     images: BTreeMap<String, Image>,
     grades: BTreeMap<String, Image>,
+    /// Pictures of linked footage, for one frame.
+    footage: BTreeMap<String, Image>,
     pub(super) graded_bytes: u64,
     pub(super) encoded_bytes: u64,
 }
@@ -167,7 +172,29 @@ impl NativeRasterAssets {
 
     pub(super) fn start_grade_frame(&mut self) {
         self.grades.clear();
+        self.footage.clear();
         self.graded_bytes = 0;
+    }
+
+    fn footage_asset(
+        &mut self,
+        document: &Document,
+        layer: &Layer,
+        grade: Option<crate::timeline::multicam::Grade>,
+    ) -> Result<String, String> {
+        let raster = layer.raster.as_ref().expect("footage raster");
+        let mut key = raster.footage_key().expect("footage clock");
+        if let Some(grade) = grade {
+            key.push('-');
+            key.push_str(&grade_digest(grade));
+        }
+        if !self.footage.contains_key(&key) {
+            let image = document
+                .footage_image(raster, grade, true)
+                .map_err(|error| format!("footage layer {:?}: {error}", layer.id))?;
+            self.footage.insert(key.clone(), image);
+        }
+        Ok(key)
     }
 
     fn graded_asset(
@@ -198,17 +225,18 @@ impl NativeRasterAssets {
         self.images
             .get(key)
             .or_else(|| self.grades.get(key))
+            .or_else(|| self.footage.get(key))
             .map(|image| Arc::clone(&image.png))
     }
 }
 
 fn grade_asset_key(raster: &Raster, grade: crate::timeline::multicam::Grade) -> String {
+    format!("grade-{}-{}", raster.display_asset(), grade_digest(grade))
+}
+
+fn grade_digest(grade: crate::timeline::multicam::Grade) -> String {
     let fields = serde_json::to_string(&grade).expect("finite saved grade");
-    format!(
-        "grade-{}-{}",
-        raster.display_asset(),
-        digest(fields.as_bytes())
-    )
+    digest(fields.as_bytes())
 }
 
 fn graded_image(
@@ -242,6 +270,12 @@ pub(super) struct Raster {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) sequence: Option<Sequence>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) footage: Option<Footage>,
     #[serde(
         default,
         deserialize_with = "super::present",
@@ -447,6 +481,7 @@ impl Assets {
             original: None,
             mask: None,
             sequence: None,
+            footage: None,
             sampled_frame: None,
             smart: None,
             width: image.width,
@@ -490,6 +525,7 @@ impl Assets {
             original: None,
             mask,
             sequence: None,
+            footage: None,
             sampled_frame: None,
             smart: None,
             width,
@@ -622,6 +658,16 @@ impl Raster {
                 return Err("invalid Smart Object raster metadata".into());
             }
         }
+        if let Some(footage) = &self.footage {
+            footage.validate()?;
+            if self.sequence.is_some()
+                || self.original.is_some()
+                || self.mask.is_some()
+                || self.smart.is_some()
+            {
+                return Err("linked footage cannot hold painted pixels, a painted mask or a sequence. Use a clip group as its mask".into());
+            }
+        }
         if let Some(sequence) = &self.sequence {
             sequence.validate_map()?;
             if sequence.frames.first() != Some(&self.asset)
@@ -710,7 +756,15 @@ impl Raster {
         Ok(())
     }
 
+    /// Shows different pictures at different frames.
+    pub(crate) fn is_timed(&self) -> bool {
+        self.sequence.is_some() || self.footage.is_some()
+    }
+
     fn require_static_pixels(&self) -> Result<(), String> {
+        if self.footage.is_some() {
+            return Err("linked footage has no pixels in the project to edit. Draw on a layer above it, or use a clip group, a blend mode or a clip grade".into());
+        }
         if self.sequence.is_some() {
             return Err("PNG sequence frames cannot be edited as individual raster pixels".into());
         }
@@ -1041,6 +1095,7 @@ impl Placement {
             original: None,
             mask: None,
             sequence: None,
+            footage: None,
             sampled_frame: None,
             smart: None,
             width: image.width,
@@ -1296,13 +1351,36 @@ impl Document {
             let grade = layer
                 .clip_grade
                 .filter(|grade| self.symbol_frame.is_some() && !grade.is_neutral());
-            if let Some(grade) = grade {
+            if grade.is_some() {
                 grade_pixels += raster.pixels();
                 if grade_pixels > crate::timeline::clip_grade::MAX_FRAME_GRADE_PIXELS {
                     return Err(
                         "Frame exceeds the eight-million-pixel clip grade work limit".into(),
                     );
                 }
+            }
+            if raster.footage.is_some() {
+                let key = if let Some(native) = native_assets.as_deref_mut() {
+                    native.footage_asset(self, layer, grade)?
+                } else {
+                    // An editor must still open a project whose recording is absent.
+                    let key = raster.footage_key().expect("footage clock");
+                    if let Ok(image) = self.footage_image(raster, grade, false) {
+                        embedded_grade_bytes += image.png.len() as u64;
+                        if embedded_grade_bytes > super::MAX_FILE_BYTES {
+                            return Err("Footage pictures exceed the 32 MiB SVG limit".into());
+                        }
+                        graded_images.insert(key.clone(), image);
+                        key
+                    } else {
+                        raster.asset.clone()
+                    }
+                };
+                bind_image(&mut bindings.images, &key, format!("_liris_raster_{index}"));
+                bindings.layer_images.insert(layer.id.clone(), key);
+                continue;
+            }
+            if let Some(grade) = grade {
                 let key = if let Some(native) = native_assets.as_deref_mut() {
                     native.graded_asset(self, raster, grade)?
                 } else {
@@ -1371,6 +1449,7 @@ impl Document {
                         .images
                         .get(digest)
                         .or_else(|| native.grades.get(digest))
+                        .or_else(|| native.footage.get(digest))
                 })
                 .or_else(|| graded_images.get(digest))
                 .or_else(|| derivatives.get(digest.as_str()).copied())

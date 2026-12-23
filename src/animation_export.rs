@@ -271,6 +271,15 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
                     changes[(boundary - from) as usize] = true;
                 }
             }
+            if layer
+                .raster
+                .as_ref()
+                .is_some_and(|raster| raster.footage.is_some())
+            {
+                for frame in (from + 1).max(span.start)..=to.min(span.end - 1) {
+                    changes[(frame - from) as usize] = true;
+                }
+            }
             if let Some(sequence) = layer
                 .raster
                 .as_ref()

@@ -324,6 +324,7 @@ impl Document {
                 asset: digest_preview.clone(),
                 original: None,
                 sequence: None,
+                footage: None,
                 mask: None,
                 smart: None,
                 sampled_frame: None,

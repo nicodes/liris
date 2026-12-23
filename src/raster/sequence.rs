@@ -320,6 +320,7 @@ impl SequencePlacement {
                 retime: None,
                 frame_hold: None,
             }),
+            footage: None,
             sampled_frame: None,
             smart: None,
         };

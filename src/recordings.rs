@@ -431,6 +431,11 @@ impl crate::Document {
                         "Recording {id:?} is used by an episode draft or program"
                     ));
                 }
+                if let Some(layer) = self.uses_recording(&id) {
+                    return Err(format!(
+                        "Recording {id:?} is used by footage layer {layer:?}. Delete the layer first"
+                    ));
+                }
                 let index = sources
                     .iter()
                     .position(|source| source.id == id)
