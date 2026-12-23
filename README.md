@@ -1590,7 +1590,7 @@ liris draw create lantern.json path lantern --points '110,90* 210,90* 240,230 16
 liris draw render lantern.json lantern.png
 ```
 
-They work together with each other, and with caps and joins. They exclude dashes and need `scaling` set to `transform`. Use `outline-stroke` to turn the line into a filled path. PDF, Penpot, Sketch and Lottie exports contain the filled shape of the line.
+The light belongs to the shape: if you rotate the shape with `transform`, the direction of `light` and `edge` turns with it. They work together with each other, and with caps and joins. They exclude dashes and need `scaling` set to `transform`. Use `outline-stroke` to turn the line into a filled path. PDF, Penpot, Sketch and Lottie exports contain the filled shape of the line.
 
 ## Style a stroke
 
