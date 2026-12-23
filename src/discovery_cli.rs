@@ -3,11 +3,17 @@ use std::{collections::BTreeSet, sync::OnceLock};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{Result, Workspace, command_verbs, describe, option};
+use crate::{
+    Result, Workspace,
+    command_search::{self, Entry, Summaries, Summary},
+    command_verbs, describe, help_cli, option,
+};
 
 const SCHEMA_VERSION: u8 = 1;
 const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 100;
+const DEFAULT_MATCHES: usize = 5;
+const MAX_MATCHES: usize = 25;
 const MAX_QUERY_BYTES: usize = 160;
 const WORKSPACES: [Workspace; 7] = [
     Workspace::Audio,
@@ -23,6 +29,7 @@ const WORKSPACES: [Workspace; 7] = [
 struct Command {
     workspace: &'static str,
     verb: &'static str,
+    summary: &'static str,
     syntax: String,
     example: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -417,30 +424,101 @@ fn studio_destination(workspace: Workspace, verb: &str) -> Option<StudioDestinat
     Some(match_link.destination)
 }
 
+/// The one-line summaries of all commands.
+pub(crate) fn summaries() -> &'static Summaries {
+    static SUMMARIES: OnceLock<Summaries> = OnceLock::new();
+    SUMMARIES.get_or_init(Summaries::load)
+}
+
+pub(crate) fn summary(workspace: Workspace, verb: &'static str) -> Summary {
+    summaries()
+        .get(workspace.name(), verb)
+        .unwrap_or_else(|| panic!("{} {verb} has no line in summaries.txt", workspace.name()))
+}
+
+pub(crate) fn verbs(workspace: Workspace) -> BTreeSet<&'static str> {
+    command_verbs(workspace).collect()
+}
+
+/// The full invocation of a command, with the same first words for all.
+pub(crate) fn full_syntax(workspace: Workspace, verb: &str, description: &Value) -> String {
+    let short = description["syntax"].as_str().unwrap_or_default();
+    let command = format!("liris {} {verb}", workspace.name());
+    let mut operands = short.strip_prefix(&command).unwrap_or(short).trim();
+    let edits_project = description["arguments"][0]["type"] == "project-file";
+    if edits_project {
+        operands = operands.strip_prefix("FILE").unwrap_or(operands).trim();
+    }
+    let mut syntax = command;
+    if edits_project
+        && !["PROJECT", "EPISODE"]
+            .iter()
+            .any(|name| operands.starts_with(name))
+    {
+        syntax.push_str(" PROJECT");
+    }
+    if !operands.is_empty() {
+        syntax.push(' ');
+        syntax.push_str(operands);
+    }
+    let guard = description["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|option| option["name"] == "--if-revision");
+    if let Some(guard) = guard
+        && !syntax.contains("--if-revision")
+    {
+        syntax.push_str(if guard["required"] == true {
+            " --if-revision N"
+        } else {
+            " [--if-revision N]"
+        });
+    }
+    syntax
+}
+
 fn help() -> Value {
     json!({
         "schema_version": SCHEMA_VERSION,
-        "usage": "liris commands [--workspace NAME] [--query TEXT] [--limit N] [--offset N] [--details]",
+        "usage": "liris commands [--workspace NAME] [--limit N] [--offset N] [--details]",
+        "purpose": "List every command as data. To search for a command, use liris find WORDS...",
         "workspaces": WORKSPACES.map(Workspace::name),
         "workspace_aliases": {"vector":"draw"},
         "options": [
             option("workspace", "workspace-name", false),
-            option("query", "search-text", false),
             option("limit", "positive-integer", false),
             option("offset", "nonnegative-integer", false),
             option("details", "switch", false),
         ],
         "default_limit": DEFAULT_LIMIT,
         "max_limit": MAX_LIMIT,
-        "max_query_bytes": MAX_QUERY_BYTES,
-        "query_matching": "All terms must occur as substrings across the workspace and verb names. Terms ignore ASCII case and split on whitespace, hyphens, underscores and dots.",
-        "pagination": "Sorts by canonical workspace then verb. total counts all matches, and count counts this page. next_offset is null on the last page. An offset past the end returns an empty page.",
-        "result": "Each row includes the canonical workspace, verb, syntax and a complete usage example.",
+        "pagination": "Sorts by canonical workspace then verb. total counts all commands, and count counts this page. next_offset is null on the last page. An offset past the end returns an empty page.",
+        "result": "Each row includes the canonical workspace, verb, summary, syntax and a complete usage example.",
         "details": "Includes each current result's full workspace describe metadata.",
         "examples": [
-            ["liris","commands","--workspace","docs","--query","slide media"],
             ["liris","commands","--limit","10","--offset","10"],
-            ["liris","commands","--workspace","canvas","--query","export","--limit","3","--details"],
+            ["liris","commands","--workspace","canvas","--limit","3","--details"],
+        ],
+    })
+}
+
+fn find_help() -> Value {
+    json!({
+        "usage": "liris find WORDS... [--workspace NAME] [--limit N]",
+        "purpose": "Search all commands by what they do. The best match is first.",
+        "workspaces": WORKSPACES.map(Workspace::name),
+        "options": [
+            option("workspace", "workspace-name", false),
+            option("limit", "positive-integer", false),
+        ],
+        "default_limit": DEFAULT_MATCHES,
+        "max_limit": MAX_MATCHES,
+        "matching": "Searches names, summaries and related words. A match does not have to contain all words. A command that is the same in several workspaces shows one time, with the others in also_in.",
+        "next": "liris WORKSPACE describe VERB shows every option of one command.",
+        "examples": [
+            ["liris","find","fade","out","music"],
+            ["liris","find","crop","--workspace","photo"],
         ],
     })
 }
@@ -465,12 +543,6 @@ impl Default for Options<'_> {
     }
 }
 
-fn terms(query: &str) -> impl Iterator<Item = &str> {
-    query
-        .split(|c: char| c.is_whitespace() || matches!(c, '-' | '_' | '.'))
-        .filter(|term| !term.is_empty())
-}
-
 fn parse_number(flag: &str, value: &str) -> Result<u64> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(format!("{flag} requires a nonnegative integer"));
@@ -480,75 +552,226 @@ fn parse_number(flag: &str, value: &str) -> Result<u64> {
         .map_err(|_| format!("{flag} exceeds the supported integer range"))
 }
 
+fn parse_limit(flag: &str, value: &str, maximum: usize) -> Result<usize> {
+    let limit = parse_number(flag, value)?;
+    if !(1..=maximum as u64).contains(&limit) {
+        return Err(format!("{flag} requires an integer from 1 to {maximum}"));
+    }
+    Ok(limit as usize)
+}
+
 fn parse_workspace(value: &str) -> Result<Workspace> {
     let name = if value == "vector" { "draw" } else { value };
     WORKSPACES
         .into_iter()
         .find(|workspace| workspace.name() == name)
-        .ok_or_else(|| format!("Unknown workspace {value:?}. Run liris commands --help"))
+        .ok_or_else(|| {
+            format!(
+                "Unknown workspace {value:?}. Use one of {}",
+                WORKSPACES.map(Workspace::name).join(", ")
+            )
+        })
 }
 
 fn validate_query(value: &str) -> Result<()> {
     if value.len() > MAX_QUERY_BYTES
         || value.chars().any(|c| c.is_control() && !c.is_whitespace())
-        || terms(value).next().is_none()
+        || command_search::words(value).next().is_none()
     {
         return Err(format!(
-            "--query requires search text up to {MAX_QUERY_BYTES} bytes"
+            "A search needs words, up to {MAX_QUERY_BYTES} bytes in total"
         ));
     }
     Ok(())
 }
 
-fn parse_options(args: &[String]) -> Result<Options<'_>> {
-    let mut options = Options::default();
-    let mut seen = BTreeSet::new();
+/// Split the arguments into words and `--flag value` pairs.
+type Flags<'a> = Vec<(&'a str, &'a str)>;
+fn parse_flags<'a>(
+    command: &str,
+    args: &'a [String],
+    valued: &[&str],
+    switches: &[&str],
+) -> Result<(Vec<&'a str>, Flags<'a>)> {
+    let mut words = Vec::new();
+    let mut flags: Flags = Vec::new();
     let mut args = args.iter().map(String::as_str);
     while let Some(flag) = args.next() {
-        if !matches!(
-            flag,
-            "--workspace" | "--query" | "--limit" | "--offset" | "--details"
-        ) {
-            return Err(format!(
-                "Unknown commands option {flag:?}. Run liris commands --help"
-            ));
-        }
-        if !seen.insert(flag) {
-            return Err(format!("Duplicate commands option {flag}"));
-        }
-        if flag == "--details" {
-            options.details = true;
+        if !flag.starts_with("--") {
+            words.push(flag);
             continue;
         }
-        let value = args
-            .next()
-            .filter(|value| !value.starts_with("--"))
-            .ok_or_else(|| format!("{flag} requires a value"))?;
+        if !valued.contains(&flag) && !switches.contains(&flag) {
+            if command == "commands" && flag == "--query" {
+                return Err(
+                    "liris commands has no --query. To search, run liris find WORDS...".into(),
+                );
+            }
+            return Err(format!(
+                "Unknown {command} option {flag:?}. Run liris {command} --help"
+            ));
+        }
+        if flags.iter().any(|(seen, _)| *seen == flag) {
+            return Err(format!("Duplicate {command} option {flag}"));
+        }
+        let value = if switches.contains(&flag) {
+            ""
+        } else {
+            args.next()
+                .filter(|value| !value.starts_with("--"))
+                .ok_or_else(|| format!("{flag} requires a value"))?
+        };
+        flags.push((flag, value));
+    }
+    Ok((words, flags))
+}
+
+fn parse_options(args: &[String]) -> Result<Options<'static>> {
+    let (words, flags) = parse_flags(
+        "commands",
+        args,
+        &["--workspace", "--limit", "--offset"],
+        &["--details"],
+    )?;
+    if !words.is_empty() {
+        return Err(format!(
+            "liris commands lists all commands. To search, run liris find {}",
+            words.join(" ")
+        ));
+    }
+    let mut options = Options::default();
+    for (flag, value) in flags {
         match flag {
             "--workspace" => options.workspace = Some(parse_workspace(value)?),
-            "--query" => {
-                validate_query(value)?;
-                options.query = Some(value);
-            }
-            "--limit" => {
-                let limit = parse_number(flag, value)?;
-                if !(1..=MAX_LIMIT as u64).contains(&limit) {
-                    return Err(format!("--limit requires an integer from 1 to {MAX_LIMIT}"));
-                }
-                options.limit = limit as usize;
-            }
+            "--limit" => options.limit = parse_limit(flag, value, MAX_LIMIT)?,
             "--offset" => options.offset = parse_number(flag, value)?,
-            _ => unreachable!("recognized option requiring a value"),
+            _ => options.details = true,
         }
     }
     Ok(options)
 }
 
+fn asks_for_help(args: &[String]) -> bool {
+    matches!(args, [flag] if matches!(flag.as_str(), "help" | "--help" | "-h"))
+}
+
 pub(crate) fn run(args: &[String]) -> Result<Value> {
-    if matches!(args, [flag] if matches!(flag.as_str(), "help" | "--help" | "-h")) {
+    if asks_for_help(args) {
         return Ok(help());
     }
     page(parse_options(args)?, false)
+}
+
+/// Search in the order that suits a reader: Draw first, because the shared
+/// layer commands belong there.
+fn search(
+    workspace: Option<Workspace>,
+    query: &str,
+    studio: bool,
+) -> Vec<(Workspace, &'static str)> {
+    let commands: Vec<_> = help_cli::ORDER
+        .into_iter()
+        .filter(|item| workspace.is_none_or(|requested| requested == *item))
+        .flat_map(|item| verbs(item).into_iter().map(move |verb| (item, verb)))
+        .collect();
+    let entries: Vec<_> = commands
+        .iter()
+        .map(|&(workspace, verb)| Entry {
+            workspace: workspace.name(),
+            verb,
+            summary: summary(workspace, verb),
+            label: studio
+                .then(|| studio_destination(workspace, verb))
+                .flatten()
+                .map_or("", |item| item.label),
+            start: summaries().start(workspace.name()).contains(&verb),
+        })
+        .collect();
+    command_search::rank(&entries, query)
+        .into_iter()
+        .map(|index| commands[index])
+        .collect()
+}
+
+/// `liris find WORDS...`
+pub(crate) fn find(args: &[String]) -> Result<Value> {
+    if asks_for_help(args) {
+        return Ok(find_help());
+    }
+    let (words, flags) = parse_flags("find", args, &["--workspace", "--limit"], &[])?;
+    let query = words.join(" ");
+    if query.is_empty() {
+        return Err("Expected liris find WORDS..., such as liris find crop a photo".into());
+    }
+    validate_query(&query)?;
+    let mut workspace = None;
+    let mut limit = DEFAULT_MATCHES;
+    for (flag, value) in flags {
+        match flag {
+            "--workspace" => workspace = Some(parse_workspace(value)?),
+            _ => limit = parse_limit(flag, value, MAX_MATCHES)?,
+        }
+    }
+    let found = search(workspace, &query, false);
+    let mut matches: Vec<(Workspace, &str, Vec<&str>)> = Vec::new();
+    for (workspace, verb) in found {
+        let same = matches
+            .iter_mut()
+            .find(|(_, other, _)| *other == verb && summary(workspace, verb).shared);
+        match same {
+            Some((_, _, also)) => also.push(workspace.name()),
+            None => matches.push((workspace, verb, Vec::new())),
+        }
+    }
+    let rows = matches
+        .into_iter()
+        .take(limit)
+        .map(|(workspace, verb, also)| {
+            let description = describe(workspace, verb)?;
+            let mut row = json!({
+                "command": format!("{} {verb}", workspace.name()),
+                "summary": description["summary"],
+                "syntax": description["syntax"],
+                "example": description["examples"][0],
+            });
+            if !also.is_empty() {
+                row["also_in"] = json!(also);
+            }
+            Ok(row)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut result = json!({"matches": rows});
+    if rows.is_empty() {
+        result["hint"] = json!(
+            "No command matches. Use other words, or read all names in liris WORKSPACE help."
+        );
+    }
+    Ok(result)
+}
+
+/// What to run instead of a verb that does not exist.
+pub(crate) fn suggest(workspace: Option<Workspace>, wrong: &str) -> String {
+    let commands = help_cli::ORDER
+        .into_iter()
+        .filter(|item| workspace.is_none_or(|requested| requested == *item))
+        .flat_map(|item| verbs(item).into_iter().map(move |verb| (item, verb)));
+    let exact: Vec<_> = help_cli::ORDER
+        .into_iter()
+        .filter(|item| verbs(*item).contains(wrong))
+        .map(|item| format!("liris {} {wrong}", item.name()))
+        .collect();
+    let search = format!(
+        "To search, run liris find {}",
+        wrong.replace(['-', '_'], " ")
+    );
+    if !exact.is_empty() {
+        return format!("Did you mean {}? {search}", exact.join(" or "));
+    }
+    let near = command_search::closest(commands.map(|item| item.1), wrong, 3);
+    if near.is_empty() {
+        return search;
+    }
+    format!("Did you mean {}? {search}", near.join(" or "))
 }
 
 pub(crate) fn studio_search(
@@ -576,68 +799,15 @@ pub(crate) fn studio_search(
     )
 }
 
-type Catalog = Vec<(Workspace, &'static str)>;
-fn catalog() -> &'static Catalog {
-    static CATALOG: OnceLock<Catalog> = OnceLock::new();
-    CATALOG.get_or_init(|| {
-        WORKSPACES
-            .into_iter()
-            .flat_map(|workspace| {
-                let verbs: BTreeSet<_> = command_verbs(workspace).collect();
-                verbs.into_iter().map(move |verb| (workspace, verb))
-            })
-            .collect()
-    })
-}
-
 fn page(options: Options<'_>, studio: bool) -> Result<Value> {
-    let words: Vec<_> = terms(options.query.unwrap_or(""))
-        .map(str::to_ascii_lowercase)
-        .collect();
-    let mut matching: Vec<_> = catalog()
-        .iter()
-        .copied()
-        .filter(|(workspace, _)| {
-            options
-                .workspace
-                .is_none_or(|requested| requested == *workspace)
-        })
-        .filter_map(|(workspace, verb)| {
-            let destination = studio
-                .then(|| studio_destination(workspace, verb))
-                .flatten();
-            let label = destination.map_or(String::new(), |item| item.label.to_ascii_lowercase());
-            if !words.iter().all(|word| {
-                workspace.name().contains(word.as_str())
-                    || verb.contains(word.as_str())
-                    || label.contains(word.as_str())
-            }) {
-                return None;
-            }
-            let exact = terms(verb).eq(words.iter().map(String::as_str))
-                || terms(&label).eq(words.iter().map(String::as_str));
-            let starts = words
-                .iter()
-                .filter(|word| {
-                    terms(verb)
-                        .chain(terms(&label))
-                        .any(|part| part.starts_with(word.as_str()))
-                })
-                .count();
-            Some((workspace, verb, destination, exact, starts))
-        })
-        .collect();
-    if studio {
-        matching.sort_by_key(|(workspace, verb, destination, exact, starts)| {
-            (
-                !exact,
-                std::cmp::Reverse(*starts),
-                destination.is_none(),
-                workspace.name(),
-                *verb,
-            )
-        });
-    }
+    let matching: Vec<(Workspace, &'static str)> = match options.query {
+        Some(query) => search(options.workspace, query, studio),
+        None => WORKSPACES
+            .into_iter()
+            .filter(|item| options.workspace.is_none_or(|requested| requested == *item))
+            .flat_map(|item| verbs(item).into_iter().map(move |verb| (item, verb)))
+            .collect(),
+    };
     let total = matching.len();
     let start = usize::try_from(options.offset)
         .unwrap_or(usize::MAX)
@@ -646,12 +816,8 @@ fn page(options: Options<'_>, studio: bool) -> Result<Value> {
     let commands = matching[start..end]
         .iter()
         .enumerate()
-        .map(|(index, &(workspace, verb, destination, _, _))| {
+        .map(|(index, &(workspace, verb))| {
             let description = describe(workspace, verb)?;
-            let syntax = description["syntax"]
-                .as_str()
-                .ok_or_else(|| format!("No syntax for {} {verb}", workspace.name()))?
-                .to_owned();
             let example = description["examples"][0]
                 .as_str()
                 .ok_or_else(|| format!("No example for {} {verb}", workspace.name()))?
@@ -659,33 +825,37 @@ fn page(options: Options<'_>, studio: bool) -> Result<Value> {
             Ok(Command {
                 workspace: workspace.name(),
                 verb,
-                syntax,
+                summary: summary(workspace, verb).text,
+                syntax: description["syntax"].as_str().unwrap_or_default().into(),
                 example,
                 description: options.details.then_some(description),
                 rank: studio.then_some(start + index + 1),
-                studio: destination,
+                studio: studio
+                    .then(|| studio_destination(workspace, verb))
+                    .flatten(),
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(json!({
+    let mut page = json!({
         "schema_version": SCHEMA_VERSION,
         "workspaces": WORKSPACES.map(Workspace::name),
         "workspace": options.workspace.map(Workspace::name),
-        "query": options.query,
         "limit": options.limit,
         "offset": options.offset,
         "total": total,
         "count": commands.len(),
         "next_offset": (end < total).then_some(end),
         "commands": commands,
-    }))
+    });
+    if studio {
+        page["query"] = json!(options.query);
+    }
+    Ok(page)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command_help;
-
     fn discover(args: &[&str]) -> Value {
         run(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>()).unwrap()
     }
@@ -726,11 +896,15 @@ mod tests {
         let mut expected = Vec::new();
         let mut details = 0;
         for workspace in WORKSPACES {
-            let description = command_help(workspace);
-            assert!(!description.is_empty());
-            for (verb, syntax) in description {
-                let example = describe(workspace, &verb).unwrap()["examples"][0].clone();
-                expected.push(json!({"workspace":workspace.name(),"verb":verb,"syntax":syntax,"example":example}));
+            for verb in verbs(workspace) {
+                let details = describe(workspace, verb).unwrap();
+                expected.push(json!({
+                    "workspace":workspace.name(),
+                    "verb":verb,
+                    "summary":details["summary"],
+                    "syntax":details["syntax"],
+                    "example":details["examples"][0],
+                }));
             }
             let mut offset = 0;
             loop {
@@ -778,28 +952,142 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    fn names(args: &[&str]) -> Vec<String> {
+        let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        find(&args).unwrap()["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["command"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
     #[test]
-    fn command_discovery_query_normalizes_terms_and_handles_end_of_results() {
-        let expected = discover(&["--query", "video captions"]);
-        let mixed = discover(&["--query", "VIDEO.Captions"]);
-        assert_eq!(mixed["commands"], expected["commands"]);
-        assert!(expected["total"].as_u64().unwrap() > 0);
-        for row in expected["commands"].as_array().unwrap() {
-            assert_eq!(row["workspace"], "video");
-            assert!(row["verb"].as_str().unwrap().contains("captions"));
-        }
-        let workspace = discover(&["--workspace", "vector", "--query", "history"]);
-        assert_eq!(workspace["workspace"], "draw");
-        assert_eq!(
-            workspace["commands"],
-            discover(&["--workspace", "draw", "--query", "history"])["commands"]
-        );
-        assert_eq!(discover(&["--query", "nothing-will-match"])["total"], 0);
+    fn command_discovery_lists_with_paging_and_sends_searches_to_find() {
         let end = discover(&["--offset", "18446744073709551615"]);
         assert_eq!(end["count"], 0);
         assert!(end["next_offset"].is_null());
+        assert_eq!(discover(&["--workspace", "vector"])["workspace"], "draw");
         let default = discover(&[]);
         assert_eq!(default["count"], DEFAULT_LIMIT);
-        assert!(serde_json::to_vec(&default).unwrap().len() < 8 * 1024);
+        assert!(serde_json::to_vec(&default).unwrap().len() < 10 * 1024);
+        for args in [&["--query", "crop"][..], &["crop"]] {
+            let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            assert!(run(&args).unwrap_err().contains("liris find"));
+        }
+    }
+
+    #[test]
+    fn every_command_has_one_summary_and_every_summary_a_command() {
+        let mut used = BTreeSet::new();
+        for workspace in WORKSPACES {
+            let name = workspace.name();
+            for verb in verbs(workspace) {
+                let summary = summaries()
+                    .get(name, verb)
+                    .unwrap_or_else(|| panic!("Add a line for {name} {verb} to src/summaries.txt"));
+                used.insert((if summary.shared { "shared" } else { name }, verb));
+                assert!(
+                    summary.text.ends_with('.'),
+                    "{name} {verb}: {}",
+                    summary.text
+                );
+                assert!(summary.text.len() <= 110, "{name} {verb} is too long");
+            }
+            for verb in summaries().start(name) {
+                assert!(verbs(workspace).contains(verb), "no command {name} {verb}");
+            }
+            assert!(!summaries().start(name).is_empty());
+        }
+        for key in summaries().keys() {
+            assert!(
+                used.contains(&key),
+                "summaries.txt has no command for {key:?}"
+            );
+        }
+    }
+
+    /// Tasks in the words of somebody who does not know the names.
+    const TASKS: &[(&str, &str)] = &[
+        ("render png", "draw render"),
+        ("draw a circle", "draw create"),
+        ("change the color of a shape", "draw set"),
+        ("center the text", "draw align"),
+        ("bring layer to front", "draw reorder"),
+        ("rotate a layer", "draw transform"),
+        ("drop shadow", "draw add-live-effect"),
+        ("text along a curve", "draw text-on-path"),
+        ("change letter spacing of a title", "draw set-text"),
+        ("delete a keyframe", "draw remove-key"),
+        ("undo my last change", "draw undo"),
+        ("list the layers of the project", "draw inspect"),
+        ("resize an artboard", "canvas set-board"),
+        ("add a second artboard", "canvas add-board"),
+        ("which fonts are available", "canvas scan-fonts"),
+        ("crop a photo", "photo crop"),
+        ("make the picture brighter", "photo adjust"),
+        ("put a logo on the picture", "photo place"),
+        ("create a youtube thumbnail", "photo create-thumbnail"),
+        ("remove a blemish", "photo repair"),
+        ("cut a video clip in two", "video split-layer"),
+        ("render the timeline to mp4", "video render"),
+        ("add subtitles to a video", "video add-caption"),
+        ("slow motion", "video retime-clip"),
+        ("freeze frame", "video set-frame-hold"),
+        ("place numbered frames", "video place-sequence"),
+        ("camera zoom", "video set-camera-key"),
+        ("blur a layer", "video set-blur"),
+        ("find words in a transcript", "video search-transcript"),
+        ("add background music", "audio place"),
+        ("fade out music", "audio fade-clip"),
+        ("make a sound louder", "audio set-clip"),
+        ("lower the music under the voice", "audio write-mix-range"),
+        ("change the tempo", "audio set-tempo"),
+        ("import a 3d model", "sculpt import"),
+        ("light the 3d scene", "sculpt edit-lighting"),
+        ("extrude a face", "sculpt apply-component-edit"),
+        ("spreadsheet formula", "docs set-cell"),
+        ("export slides to powerpoint", "docs export-slides"),
+        ("make a bar chart", "docs add-chart"),
+    ];
+
+    #[test]
+    fn search_puts_the_right_command_first_for_plain_words() {
+        let wrong: Vec<_> = TASKS
+            .iter()
+            .filter_map(|(task, expected)| {
+                let found = names(&task.split(' ').collect::<Vec<_>>());
+                (found.first().map(String::as_str) != Some(*expected))
+                    .then(|| format!("{task}: expected {expected}, found {found:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn search_stays_small_and_merges_the_same_command_of_several_workspaces() {
+        for (task, _) in TASKS {
+            let args: Vec<_> = task.split(' ').map(String::from).collect();
+            let size = find(&args).unwrap().to_string().len();
+            assert!(size < 5_000, "{task}: {size} bytes");
+        }
+        let result = find(&["undo".to_owned()]).unwrap();
+        assert_eq!(result["matches"][0]["command"], "draw undo");
+        assert_eq!(result["matches"][0]["also_in"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            names(&["crop", "--workspace", "photo", "--limit", "1"]),
+            ["photo crop"]
+        );
+        assert!(names(&["zzzz"]).is_empty());
+        assert!(find(&["zzzz".to_owned()]).unwrap()["hint"].is_string());
+        assert!(find(&[]).is_err());
+    }
+
+    #[test]
+    fn a_wrong_verb_names_the_right_one() {
+        assert!(suggest(Some(Draw), "craete").contains("Did you mean create?"));
+        assert!(suggest(Some(Draw), "crop").contains("liris photo crop"));
+        assert!(suggest(None, "render").contains("liris draw render or"));
+        assert!(suggest(None, "remove-background").contains("liris find remove background"));
     }
 }

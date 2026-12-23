@@ -54,7 +54,7 @@ def home(cards: list[dict]) -> str:
 <section class="home-section"><h2>Work with your own agent</h2>
 <p>Give your agent the project path. It can discover commands and check the current revision before saving an edit.
 Open Studio to review the result.</p>
-{listing("liris commands --workspace draw --query import" + chr(10) + "liris draw describe apply")}
+{listing("liris find change the color of a shape" + chr(10) + "liris draw describe set")}
 <nav class="actions" aria-label="Learn more">
 <a class="button primary" href="guides/">Browse task guides</a>
 <a class="button secondary" href="setup/">Tools and troubleshooting</a></nav>
@@ -88,7 +88,7 @@ cd alpine-demo
 curl -fLO {SITE}examples/alpine.svg
 curl -fLO {SITE}examples/twilight.json
 {IMPORT}"""
-    discover = """liris commands --workspace draw --query import
+    discover = """liris find change several shapes in one step
 liris draw describe apply
 liris draw inspect alpine.json"""
     intro = heading("Quickstart", "Your first shared edit",
@@ -139,7 +139,7 @@ This command reverses the palette edit if the project is still at revision one.<
 {listing(results["undo"], "Undo result", "json")}
 <p>The sunset is back. Undo records a new revision so other editors can see the change.</p></section>
 <section id="discover"><h2>Find a command</h2>
-<p>Use <code>commands</code> to discover verbs and <code>describe</code> to check a verb’s arguments and examples.
+<p>Use <code>find</code> with plain words to get the right command and <code>describe</code> to check a verb’s arguments and examples.
 Both work without a project. Use <code>inspect</code> to read the specific file you are editing.</p>
 {listing(discover)}
 <p>Stop Studio with <kbd>Ctrl</kbd> + <kbd>C</kbd> in its terminal. For project libraries, desktop builds and shortcuts, read the

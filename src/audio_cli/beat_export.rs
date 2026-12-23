@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io::Write, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use liris::{
     MIDI_MAX_BYTES, MidiDrums, MidiOptions, MidiSplit, MidiTiming, STEMS_MAX_BYTES,
@@ -136,11 +136,7 @@ impl Format {
         let options = self.options(fields)?;
         if output == "-" {
             let bytes = options.render(snapshot, || false)?;
-            std::io::stdout()
-                .lock()
-                .write_all(&bytes)
-                .map_err(|error| error.to_string())?;
-            return Ok(None);
+            return crate::write_binary_stdout(&bytes);
         }
         let path = Path::new(output);
         let extensions: &[&str] = match self {
