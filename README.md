@@ -1369,7 +1369,7 @@ liris draw outline-text cover.json title
 liris draw undo cover.json
 ```
 
-Use `--font-file -` to read the font from standard input. To reuse an embedded font by ID, pass the value of `typography.font` from `inspect` as `--font ID`. A batch edit can provide that same `font` ID or the file bytes as a standard base64 string in `font_data`. Use `add_text`, `set_text` and `outline_text` in `apply`.
+Use `--font-file -` to read the font from standard input. To reuse an embedded font by ID, pass the value of `typography.font` from `inspect` as `--font ID`. In a batch, use `add_text`, `set_text` and `outline_text`. They take `font_file` with the path of the file, or `font` with the ID of an embedded font.
 
 The position is the top-left of the logical text box. Size is in pixels (0.1 to 1,296, default 32). Set `--tracking` in thousandths of an em (−500 to 5,000, default 0). For multiple lines, separate lines with a newline. Use `--leading` to set the distance between baselines as a multiple of the size (0.5 to 10, default 1.2) and `--align left|center|right` to position shorter lines. Each line is shaped in one direction, with one font for the layer. Use separate layers for mixed styles or directions.
 
@@ -1673,6 +1673,29 @@ liris draw render returned-garden.json cloth.png --scale 2
 
 The swatch copies its artwork. Later edits to the original shapes leave it unchanged. To revise every bound fill, use **Place editable copy**, edit that copy, then use **Replace tile artwork**. Use `set-pattern` for tile spacing and `bind-pattern` with a six-number matrix for the placement on one shape. Use `clear-pattern` to restore its solid fill before removing a bound swatch.
 
+## Draw a whole page in one batch
+
+`apply` takes a list of operations, as one edit and one Undo step. If one operation fails, nothing is saved. Each command that changes the project is an operation too:
+
+- Write the name of the command with underscores in `op`, such as `add_live_effect`.
+- Write its arguments and options by name, such as `"fit_width":380`. The object of the command is `id`.
+- A list is a JSON list, such as `"translate":[10,20]`.
+- A path starts at the folder where you run the command.
+
+```sh
+liris draw new sign.json --width 480 --height 200
+liris draw apply sign.json - <<'JSON'
+[
+  {"op":"create","kind":"rectangle","id":"board","x":40,"y":40,"width":400,"height":120,"fill":"#2c4a52"},
+  {"op":"add_text","id":"words","text":"Low tide","font_file":"lettering.ttf","x":60,"y":60,"fit_width":360,"fit_height":80,"align":"center","fill":"#f4e9cf"},
+  {"op":"make_envelope","id":"words","bend":0.2},
+  {"op":"add_live_effect","id":"words","kind":"outline","width":4,"color":"#1b2b30"}
+]
+JSON
+```
+
+An error names the operation: `change 3 (make_envelope "words"): ...`. One answer lists up to 10 errors that do not depend on each other. `draw describe apply` lists the operations, and `draw describe add_text` shows one of them.
+
 ## Add a shadow, a blur or an outline
 
 An effect works on everything that an object draws. The object can be a shape, live text, a picture, a symbol instance or a group. An effect on a group sees one silhouette, so an outline goes around the whole group and one shadow falls from it.
@@ -1685,15 +1708,15 @@ liris draw apply badge.json - <<'JSON'
   {"op":"create","kind":"ellipse","id":"left","x":70,"y":70,"width":120,"height":90,"fill":"#f4b860"},
   {"op":"create","kind":"ellipse","id":"right","x":230,"y":60,"width":120,"height":100,"fill":"#e2725b"},
   {"op":"create","kind":"path","id":"wire","points":"150,110@0 210,60@9 270,110@0","fill":"none","stroke":"#26343a"},
-  {"op":"group","id":"badge","members":["left","right","wire"]}
+  {"op":"group","id":"badge","members":["left","right","wire"]},
+  {"op":"add_live_effect","id":"badge","kind":"outline","width":8,"color":"#fff6e0"},
+  {"op":"add_live_effect","id":"badge","kind":"drop-shadow","x":0,"y":6,"blur":10,"opacity":0.45}
 ]
 JSON
-liris draw add-live-effect badge.json badge --kind outline --width 8 --color '#fff6e0'
-liris draw add-live-effect badge.json badge --kind drop-shadow --x 0 --y 6 --blur 10 --opacity 0.45
 liris draw render badge.json badge.png
 ```
 
-Effects run in order: here the shadow falls from the outlined group. The numbers use the pixels of the parent, so a scaled object keeps the width of its outline. Read `draw describe add-live-effect` for the settings. In Studio, open **Projects → Patterns and live effects** and choose **Live effects** to add, reorder, bypass or remove them. SVG export omits bypassed effects, so keep the project to restore them.
+Effects run in order: here the shadow falls from the outlined group. The numbers use the pixels of the parent, so a scaled object keeps the width of its outline. The command `draw add-live-effect` adds one effect, and `draw describe add-live-effect` lists the settings. In Studio, open **Projects → Patterns and live effects** and choose **Live effects** to add, reorder, bypass or remove them. SVG export omits bypassed effects, so keep the project to restore them.
 
 ## Place an object by name
 

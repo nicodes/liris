@@ -117,7 +117,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     }))
 }
 
-pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<Option<Value>> {
+/// The arguments and options of a command.
+fn read_words(args: &[String]) -> Result<(&[String], BTreeMap<&str, &str>)> {
     let positions = args
         .iter()
         .position(|arg| arg.starts_with("--"))
@@ -135,24 +136,13 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
             return Err("Repeated object blend option".into());
         }
     }
-    let revision = options
-        .remove("--if-revision")
-        .and_then(|value| value.parse::<u64>().ok())
-        .ok_or("Object blends require --if-revision N")?;
-    let snapshot = project.read().map_err(|error| error.to_string())?;
-    if snapshot.revision != revision {
-        return Err(ProjectError::Conflict {
-            current_revision: snapshot.revision,
-        }
-        .to_string());
-    }
-    if verb == "read-object-blends" && options.is_empty() && positions.len() <= 1 {
-        let mut report = snapshot
-            .document
-            .read_draw_object_blends(positions.first().map(String::as_str))?;
-        report["revision"] = json!(revision);
-        return Ok(Some(report));
-    }
+    Ok((positions, options))
+}
+
+/// The batch operation that a command stands for.
+pub(crate) fn change(verb: &str, args: &[String]) -> Result<Value> {
+    let (positions, mut options) = read_words(args)?;
+    options.remove("--if-revision");
     let steps = options
         .remove("--steps")
         .map(|value| {
@@ -163,12 +153,9 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
                 .ok_or("Object blend steps must be a nonnegative integer from 1 to 32")
         })
         .transpose()?;
-    let previewing = matches!(verb, "preview-object-blend" | "preview-object-blend-spine");
-    let board = if previewing {
-        options.remove("--board")
-    } else {
-        None
-    };
+    if verb.starts_with("preview-") {
+        options.remove("--board");
+    }
     if !options.is_empty() {
         return Err("Unknown object blend option".into());
     }
@@ -197,13 +184,38 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
         }
         _ => return Err("Invalid object blend arguments; see the command's --help".into()),
     };
-    if previewing {
+    Ok(json!({"op":"object_blend","edit":edit}))
+}
+
+pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<Option<Value>> {
+    let (positions, mut options) = read_words(args)?;
+    let revision = options
+        .remove("--if-revision")
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or("Object blends require --if-revision N")?;
+    let snapshot = project.read().map_err(|error| error.to_string())?;
+    if snapshot.revision != revision {
+        return Err(ProjectError::Conflict {
+            current_revision: snapshot.revision,
+        }
+        .to_string());
+    }
+    if verb == "read-object-blends" && options.is_empty() && positions.len() <= 1 {
+        let mut report = snapshot
+            .document
+            .read_draw_object_blends(positions.first().map(String::as_str))?;
+        report["revision"] = json!(revision);
+        return Ok(Some(report));
+    }
+    let change = change(verb, args)?;
+    if verb.starts_with("preview-") {
+        let board = options.remove("--board");
+        let edit = change["edit"].clone();
         let mut preview = snapshot.document.preview_draw_object_blend(edit, board)?;
         preview["revision"] = json!(revision);
         return Ok(Some(preview));
     }
-    let batch = EditBatch::try_from(vec![json!({"op":"object_blend","edit":edit})])
-        .map_err(|error| error.to_string())?;
+    let batch = EditBatch::try_from(vec![change]).map_err(|error| error.to_string())?;
     let saved = project
         .update(Some(revision), ProjectEdit::Batch(batch))
         .map_err(|error| error.to_string())?;

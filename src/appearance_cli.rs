@@ -190,13 +190,13 @@ fn boolean(text: &str) -> Result<bool> {
     text.parse().map_err(|_| "expected true or false".into())
 }
 
-#[allow(clippy::too_many_lines)]
-pub(crate) fn run(verb: &str, project: &ProjectFile, input: &[String]) -> Result<Option<Value>> {
-    let (_, action, syntax, _) = COMMANDS
-        .iter()
-        .find(|command| command.0 == verb)
-        .ok_or("unknown Draw appearance command")?;
-    let invalid = || format!("Expected liris draw {verb} PROJECT {syntax}");
+/// The options of a command, without its revision.
+type Flags<'a> = BTreeMap<&'a str, &'a str>;
+
+fn read_words<'a>(
+    verb: &str,
+    input: &'a [String],
+) -> Result<(&'a [String], Flags<'a>, Option<u64>)> {
     let start = input
         .iter()
         .position(|word| word.starts_with("--"))
@@ -204,7 +204,7 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, input: &[String]) -> Result
     let (positions, tail) = input.split_at(start);
     let mut flags = BTreeMap::new();
     if !tail.len().is_multiple_of(2) {
-        return Err(invalid());
+        return Err(expected(verb));
     }
     for pair in tail.chunks_exact(2) {
         if !pair[0].starts_with("--") || flags.insert(pair[0].as_str(), pair[1].as_str()).is_some()
@@ -217,9 +217,22 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, input: &[String]) -> Result
         .map(str::parse::<u64>)
         .transpose()
         .map_err(|_| "--if-revision requires a nonnegative integer")?;
-    if *action == "read" {
+    Ok((positions, flags, revision))
+}
+
+fn expected(verb: &str) -> String {
+    let syntax = COMMANDS
+        .iter()
+        .find(|command| command.0 == verb)
+        .map_or("", |command| command.2);
+    format!("Expected liris draw {verb} PROJECT {syntax}")
+}
+
+pub(crate) fn run(verb: &str, project: &ProjectFile, input: &[String]) -> Result<Option<Value>> {
+    let (positions, flags, revision) = read_words(verb, input)?;
+    if verb == "read-appearance" {
         if positions.len() > 1 || !flags.is_empty() {
-            return Err(invalid());
+            return Err(expected(verb));
         }
         let snapshot = project.read().map_err(|error| error.to_string())?;
         if revision.is_some_and(|expected| expected != snapshot.revision) {
@@ -234,8 +247,26 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, input: &[String]) -> Result
         result["revision"] = json!(snapshot.revision);
         return Ok(Some(result));
     }
+    let batch =
+        EditBatch::try_from(vec![change(verb, input)?]).map_err(|error| error.to_string())?;
+    let saved = project
+        .update(revision, ProjectEdit::Batch(batch))
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"action":verb,"revision":saved.revision,"selection":saved.document.inspect()["selection"]}),
+    ))
+}
+
+/// The batch operation that a command stands for.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn change(verb: &str, input: &[String]) -> Result<Value> {
+    let (_, action, ..) = COMMANDS
+        .iter()
+        .find(|command| command.0 == verb)
+        .ok_or("unknown Draw appearance command")?;
+    let (positions, mut flags, _) = read_words(verb, input)?;
     let [id, rest @ ..] = positions else {
-        return Err(invalid());
+        return Err(expected(verb));
     };
     let mut edit = json!({"action":action,"id":id});
     match (*action, rest) {
@@ -302,17 +333,10 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, input: &[String]) -> Result
         ("remove_effect", [at]) => {
             edit["index"] = json!(index(at)?);
         }
-        _ => return Err(invalid()),
+        _ => return Err(expected(verb)),
     }
     if let Some(flag) = flags.keys().next() {
         return Err(format!("unknown Draw appearance option {flag:?}"));
     }
-    let batch = EditBatch::try_from(vec![json!({"op":"appearance","edit":edit})])
-        .map_err(|error| error.to_string())?;
-    let saved = project
-        .update(revision, ProjectEdit::Batch(batch))
-        .map_err(|error| error.to_string())?;
-    Ok(Some(
-        json!({"action":verb,"revision":saved.revision,"selection":saved.document.inspect()["selection"]}),
-    ))
+    Ok(json!({"op":"appearance","edit":edit}))
 }

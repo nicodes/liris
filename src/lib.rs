@@ -54,6 +54,7 @@ pub use audio::{
     audition_sample, consolidate, plugin_bounce, punch, roundtrip, stereo_review, strip_silence,
     take_timing, transients, waveform_sync,
 };
+mod batch;
 mod boolean;
 mod bounded_output;
 mod bounds;
@@ -158,7 +159,8 @@ mod extensions;
 mod jpeg_render;
 mod local_path;
 mod operations;
-pub use operations::{audio_operations, describe_operation, is_operation};
+pub use batch::{BatchErrors, change_label};
+pub use operations::{audio_operations, check_operation, describe_operation, is_operation};
 pub mod org;
 mod path;
 mod placement;
@@ -2854,6 +2856,14 @@ impl Document {
         &self,
         changes: impl IntoIterator<Item = Result<Change, String>>,
     ) -> Result<Self, String> {
+        self.edited_batch(changes, &[])
+    }
+
+    fn edited_batch(
+        &self,
+        changes: impl IntoIterator<Item = Result<Change, String>>,
+        steps: &[batch::Step],
+    ) -> Result<Self, String> {
         let mut changes = changes.into_iter();
         let first = changes.next();
         if let Some(Ok(Change::Component {
@@ -2866,13 +2876,27 @@ impl Document {
             let plan = self.plan_role_transfer(edit)?;
             return self.edited_ordinary_changes(plan.changes.into_iter().map(Ok));
         }
-        self.edited_ordinary_changes(first.into_iter().chain(changes))
+        self.edited_steps(first.into_iter().chain(changes), steps, None)
     }
 
     fn edited_ordinary_changes(
         &self,
         changes: impl IntoIterator<Item = Result<Change, String>>,
     ) -> Result<Self, String> {
+        self.edited_steps(changes, &[], None)
+    }
+
+    /// Applies a batch. With `steps`, an error names its operation. Then a second pass gives the
+    /// errors of later operations too, if they do not depend on the first. It starts from the
+    /// operation number `failed`, and keeps a copy of the document before each operation.
+    fn edited_steps(
+        &self,
+        changes: impl IntoIterator<Item = Result<Change, String>>,
+        steps: &[batch::Step],
+        failed: Option<usize>,
+    ) -> Result<Self, String> {
+        let mut errors = BatchErrors::default();
+        let mut missing = HashSet::new();
         let mut candidate = self.clone();
         let mut processed_pixels = 0;
         let mut photo_work = raster::PhotoImportWork::default();
@@ -2893,6 +2917,18 @@ impl Document {
             if !matches!(&change, Ok(Change::Reorder { placed: true, .. })) {
                 number += 1;
             }
+            let step = steps.get(number.max(1) - 1);
+            if let Some(step) = step
+                && !errors.is_empty()
+                && step.needs(&missing)
+            {
+                missing.extend(step.own().map(str::to_owned));
+                errors.skip();
+                continue;
+            }
+            let before = failed
+                .is_some_and(|failed| number >= failed)
+                .then(|| candidate.clone());
             let result = change.and_then(|mut change| {
                 if matches!(&change, Change::ConsolidateClips(_))
                     && std::mem::replace(&mut consolidated, true)
@@ -3110,8 +3146,34 @@ impl Document {
                 }
                 Ok(())
             });
-            result.map_err(|error| format!("change {number}: {error}"))?;
+            let Err(error) = result else {
+                continue;
+            };
+            let Some(step) = step else {
+                return Err(format!("change {number}: {error}"));
+            };
+            if failed.is_none() && steps.len() > 1 {
+                let again = steps.iter().flat_map(batch::Step::changes);
+                return self.edited_steps(again, steps, Some(number));
+            }
+            errors.add(&step.label, &error);
+            let Some(before) = before.filter(|_| !errors.is_full()) else {
+                break;
+            };
+            candidate = before;
+            component_guard = candidate.component_guard()?;
+            compound_guard = candidate.compound_guard()?;
+            blend_guard = candidate.object_blend_guard()?;
+            missing.extend(
+                step.own()
+                    .filter(|id| {
+                        candidate.layers.iter().all(|layer| layer.id != *id)
+                            && candidate.groups.iter().all(|group| group.id != *id)
+                    })
+                    .map(str::to_owned),
+            );
         }
+        errors.into_result()?;
         if candidate.settle_components(&component_guard, &mut text_work)? {
             candidate.reflow_frames(&mut frame_work)?;
             candidate.validate_hierarchy()?;

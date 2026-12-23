@@ -8,6 +8,7 @@ mod artwork_views_cli;
 mod asset_links_cli;
 mod audio_cli;
 mod audio_keys_cli;
+mod batch_cli;
 mod canvas;
 mod command_search;
 mod compound_cli;
@@ -337,14 +338,16 @@ fn describe_with_batch(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     let example = description["examples"][0].as_str().unwrap_or_default();
     let operation = verb.replace('-', "_");
-    if let Some(batch) = batch_form(workspace, verb, example) {
+    if let Some(batch) = batch_form(workspace, verb, example, &description) {
         description["batch_example"] = json!(batch);
     } else if verb != "apply"
         && describe_details(Workspace::Draw, "apply")?["operations"]
             .as_array()
             .is_some_and(|known| known.contains(&json!(operation)))
     {
-        description["batch"] = json!(format!("In a batch, use the operation {operation:?}."));
+        description["batch"] = json!(format!(
+            "In a batch, use the operation {operation:?}. It takes the arguments and options of this command by name, with underscores."
+        ));
     } else if !description.to_string().contains("\"batch") {
         description["batch"] =
             json!("This command has no batch form. Run it as a separate command.");
@@ -353,7 +356,12 @@ fn describe_with_batch(workspace: Workspace, verb: &str) -> Result<Value> {
 }
 
 /// The operations of an example command line, if a batch accepts them.
-fn batch_form(workspace: Workspace, verb: &str, example: &str) -> Option<Vec<Value>> {
+fn batch_form(
+    workspace: Workspace,
+    verb: &str,
+    example: &str,
+    description: &Value,
+) -> Option<Vec<Value>> {
     let mut words = shell_words(example)
         .into_iter()
         .skip_while(|word| word != verb)
@@ -380,6 +388,9 @@ fn batch_form(workspace: Workspace, verb: &str, example: &str) -> Option<Vec<Val
     };
     if words.iter().any(reads) {
         return None;
+    }
+    if let Some(change) = batch_cli::example(workspace, description, &words) {
+        return Some(vec![change]);
     }
     let changes = steps(workspace, verb, &words).ok()?;
     EditBatch::try_from(changes.clone()).ok()?;
@@ -4509,6 +4520,15 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             }
         }
         "apply" => {
+            description["commands"] = json!({
+                "rule":"Each command that changes the project works in a batch too. Write its name as op, with underscores, and its arguments and options by name. The object of the command is id. Paths start at the folder where you run the command.",
+                "examples":[
+                    {"op":"add_text","id":"title","text":"Tide charts","font_file":"captions.ttf","x":16,"y":24,"size":32},
+                    {"op":"add_live_effect","id":"title","kind":"outline","width":4,"color":"#ffffff"},
+                    {"op":"transform","id":"title","translate":[10,20]}
+                ],
+                "errors":"An error gives the number of the change, its op and its ID. The answer lists up to 10 errors that do not depend on each other. Nothing is saved."
+            });
             description["pictures"] = json!({
                 "example":{"op":"place_image","id":"hero","source":"hero.png","x":0,"y":0,"width":640},
                 "source":"A PNG or JPEG file, read from the folder where you run the command. The project keeps a copy. Many layers with the same file share its pixels.",
@@ -5207,6 +5227,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
             let mut changes: Vec<Value> =
                 serde_json::from_slice(&input).map_err(|e| e.to_string())?;
             audio::operations::load_files(&mut changes)?;
+            batch_cli::expand(workspace, &mut changes)?;
             return Ok(changes);
         }
         ("create", [kind, id, flags @ ..]) => {
@@ -6270,7 +6291,8 @@ fn run() -> Result<Option<Value>> {
             return Ok(Some(audio::operations::describe(workspace.name(), name)?));
         }
         [command, verb] if matches!(command.as_str(), "describe" | "help") => {
-            return Ok(Some(describe(workspace, verb)?));
+            // A batch writes the names of the commands with underscores.
+            return Ok(Some(describe(workspace, &verb.replace('_', "-"))?));
         }
         [command, ..] if command == "describe" => {
             return Err(format!("Expected liris {} describe VERB", workspace.name()));

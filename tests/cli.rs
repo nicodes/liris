@@ -10994,6 +10994,121 @@ fn photo_clone_stroke_smoothing_preserves_repeated_samples_and_raw_default() {
     }
 }
 
+/// The error text of a batch that must fail.
+fn batch_error(workspace: &Workspace, changes: &str) -> String {
+    let output = workspace
+        .workspace_command("draw", &["apply", PROJECT, changes])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    error["error"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_batch_takes_each_editing_command_with_its_options_by_name() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    fs::write(workspace.0.join("fixture.ttf"), support::synthetic_ttf()).unwrap();
+    let shapes = json!([
+        {"op":"create","kind":"rectangle","id":"left","x":10,"y":10,"width":40,"height":40,"fill":"#aa3322"},
+        {"op":"create","kind":"rectangle","id":"right","x":30,"y":10,"width":40,"height":40,"fill":"#aa3322"},
+        {"op":"add_text","id":"title","text":"AB","font_file":"fixture.ttf","x":10,"y":60,"fit_width":100,"fit_height":30,"below":"right"},
+        {"op":"add_live_effect","id":"left","kind":"outline","width":5,"color":"#fbecc0"},
+        {"op":"make_envelope","id":"title","bend":0.13},
+        {"op":"transform","id":"left","translate":[5,6]}
+    ]);
+    assert_eq!(
+        workspace.ok(&["apply", PROJECT, &shapes.to_string()])["revision"],
+        1
+    );
+    let document = workspace.inspect();
+    let layer = |id: &str| {
+        document["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|layer| layer["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        layer("left")["transform"],
+        json!([1.0, 0.0, 0.0, 1.0, 5.0, 6.0])
+    );
+    assert!(layer("title")["typography"]["font"].is_string());
+    assert_eq!(document["layers"][1]["id"], "title");
+    assert_eq!(
+        workspace.ok(&["read-appearance", PROJECT, "left"])["appearance"]["effects"][0]["width"],
+        5.0
+    );
+    workspace.ok(&["read-envelope", PROJECT, "title"]);
+
+    // The same operation, written as `describe` shows it.
+    let described = workspace.ok(&["describe", "add_live_effect"]);
+    assert_eq!(described["batch_example"][0]["op"], "add_live_effect");
+    assert!(described["batch_example"][0]["id"].is_string());
+    assert!(workspace.ok(&["describe", "add_text"])["fields"]["font_file"].is_string());
+
+    for (change, expected) in [
+        (
+            json!({"op":"add_live_effect","id":"left","kind":"outline","breadth":5}),
+            "breadth",
+        ),
+        (
+            json!({"op":"render","id":"left"}),
+            "a batch cannot run render",
+        ),
+        (
+            json!({"op":"add_text","id":"more","text":"A","font_file":"none.ttf","x":0,"y":0}),
+            "none.ttf",
+        ),
+    ] {
+        let error = batch_error(&workspace, &json!([change]).to_string());
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn a_batch_lists_the_errors_that_do_not_depend_on_each_other() {
+    let workspace = Workspace::new();
+    workspace.create_project();
+    let shape = |id: &str| json!({"op":"create","kind":"rectangle","id":id,"x":0,"y":0,"width":9,"height":9});
+    let before = workspace.inspect();
+    let batch = json!([
+        shape("a"),
+        {"op":"group","id":"hero","members":["a","nobody"]},
+        {"op":"set","id":"hero","opacity":0.5},
+        {"op":"move","id":"a","x":4,"y":4},
+        {"op":"move","id":"stray","x":4,"y":4},
+        shape("a"),
+    ]);
+    let error = batch_error(&workspace, &batch.to_string());
+    assert!(error.contains("change 2 (group \"hero\")"), "{error}");
+    assert!(!error.contains("change 3"), "{error}");
+    assert!(!error.contains("change 4"), "{error}");
+    assert!(error.contains("change 5 (move"), "{error}");
+    assert!(error.contains("change 6 (create"), "{error}");
+    assert!(error.contains("1 later change"), "{error}");
+    assert_eq!(workspace.inspect(), before);
+
+    // Errors of the text of an operation and of its command come together.
+    let batch = json!([
+        {"op":"craete","id":"a"},
+        {"op":"add_live_effect","id":"a","kind":"glow"},
+        {"op":"set","id":"a","filll":"#fff"},
+    ]);
+    let error = batch_error(&workspace, &batch.to_string());
+    assert_eq!(error.lines().count(), 3, "{error}");
+    assert!(error.contains("create"), "{error}");
+
+    let broken: Vec<_> = (0..14)
+        .map(|_| json!({"op":"create","kind":"star"}))
+        .collect();
+    let error = batch_error(&workspace, &json!(broken).to_string());
+    assert_eq!(error.matches("(create)").count(), 10, "{error}");
+}
+
 #[test]
 fn editable_typography_embeds_reuses_and_outlines_an_original_font() {
     let workspace = Workspace::new();

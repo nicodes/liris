@@ -99,6 +99,14 @@ pub fn describe_operation(name: &str) -> Result<Value, String> {
     Ok(schema)
 }
 
+/// Reads an operation of a batch without using it.
+pub fn check_operation(value: &Value) -> Result<(), String> {
+    Change::parse_all(value).try_for_each(|change| match change {
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    })
+}
+
 /// Whether a batch knows this operation.
 pub fn is_operation(name: &str) -> bool {
     operations().iter().any(|known| known == name)
