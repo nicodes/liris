@@ -1,9 +1,12 @@
 mod branding;
 mod product;
 mod render;
+mod scene;
 pub use branding::{GraphicBrandBinding, GraphicBrandReference, GraphicStyleOverrides};
 pub use product::{PreparedProduct, ProductEdit, ProductInsert, ProductPlacement, ProductRender};
 pub use render::EpisodeGraphicsCompositor;
+pub(crate) use scene::SceneLibrary;
+pub use scene::{SCENE_MAX_BYTES, SceneInsert, ScenePlayback};
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -65,6 +68,8 @@ pub enum GraphicContent {
     Product {
         insert: ProductInsert,
     },
+    /// A Liris project of your own, drawn with its animation and transparency.
+    Scene(SceneInsert),
     Title {
         title: String,
         subtitle: Option<String>,
@@ -167,6 +172,9 @@ pub enum GraphicEdit {
         spec: Box<GraphicSpec>,
         #[serde(default)]
         replace: bool,
+        /// The bytes of the project that a scene names.
+        #[serde(skip)]
+        scene: Option<Vec<u8>>,
     },
     Pin {
         id: String,
@@ -186,6 +194,39 @@ pub struct GraphicStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_brand: Option<GraphicBrandReference>,
     pub diagnostics: Vec<String>,
+}
+
+impl GraphicEdit {
+    /// Reads the file of a scene. Call it before the edit goes to the project.
+    pub fn read_scene(
+        &mut self,
+        read: &mut dyn FnMut(&str, usize) -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        if let Self::Set { spec, scene, .. } = self
+            && let GraphicContent::Scene(insert) = &spec.content
+        {
+            let bytes = read(&insert.file, SCENE_MAX_BYTES);
+            *scene = Some(bytes.map_err(|error| format!("{}: {error}", insert.file))?);
+        }
+        Ok(())
+    }
+}
+
+impl GraphicContent {
+    /// The words that a viewer reads, in reading order.
+    pub(super) fn words(&self) -> Vec<&str> {
+        match self {
+            Self::Title { title, subtitle } => [Some(title), subtitle.as_ref()].to_vec(),
+            Self::LowerThird { name, role } => [Some(name), role.as_ref()].to_vec(),
+            Self::Callout { label, .. } => vec![Some(label)],
+            Self::Scene(scene) => scene.text.values().map(Some).collect(),
+            Self::Diagram { .. } | Self::Product { .. } => Vec::new(),
+        }
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect()
+    }
 }
 
 impl GraphicSpec {
@@ -214,6 +255,12 @@ impl GraphicSpec {
                 y: 180,
                 width: 440,
                 height: 130,
+            },
+            GraphicContent::Scene(_) => GraphicBox {
+                x: 0,
+                y: 0,
+                width: 1000,
+                height: 1000,
             },
             GraphicContent::Product { .. } => GraphicBox {
                 x: 550,
@@ -260,6 +307,10 @@ impl GraphicSpec {
             return Err("Invalid graphic ID, placement, style or animation keys".into());
         }
         let valid = match &self.content {
+            GraphicContent::Scene(scene) => {
+                scene.validate()?;
+                true
+            }
             GraphicContent::Product { insert } => insert.validate().is_ok(),
             GraphicContent::Title { title, subtitle } => {
                 text(title, 180) && subtitle.as_deref().is_none_or(|value| text(value, 240))
@@ -342,19 +393,30 @@ fn resolve(
             .find(|clip| clip.clip.id == id)
             .ok_or("Anchored clip is outside the approved episode")
     };
-    let from_source =
-        |clip: &ResolvedEpisodeClip, start: u64, end: u64| -> Result<GraphicRange, String> {
-            let source = &clip.clip.source;
-            let start = start.max(source.start_us);
-            let end = end.min(source.end_us);
-            if start >= end {
-                return Err("Graphic source range was trimmed out of the approved clip".into());
-            }
-            Ok(GraphicRange {
-                start_frame: offset_frame(start - source.start_us, clip, program.clock, false),
-                end_frame: offset_frame(end - source.start_us, clip, program.clock, true),
-            })
-        };
+    let from_source = |clip: &ResolvedEpisodeClip,
+                       start: u64,
+                       end: u64|
+     -> Result<GraphicRange, String> {
+        let source = &clip.clip.source;
+        let asked = (start, end);
+        let start = start.max(source.start_us);
+        let end = end.min(source.end_us);
+        if start >= end {
+            let seconds = |us: u64| us as f64 / 1e6;
+            return Err(format!(
+                "Graphic source range was trimmed out of the approved clip. The graphic has {} to {} seconds of the recording, and clip {} has {} to {}",
+                seconds(asked.0),
+                seconds(asked.1),
+                clip.clip.id,
+                seconds(source.start_us),
+                seconds(source.end_us)
+            ));
+        }
+        Ok(GraphicRange {
+            start_frame: offset_frame(start - source.start_us, clip, program.clock, false),
+            end_frame: offset_frame(end - source.start_us, clip, program.clock, true),
+        })
+    };
     let range = match anchor {
         GraphicAnchor::Output {
             start_frame,
@@ -398,7 +460,7 @@ fn resolve(
     Ok(range)
 }
 
-fn inspect(
+pub(super) fn inspect(
     doc: &Document,
     program: &EpisodeResolution,
     item: &EpisodeGraphic,
@@ -447,6 +509,20 @@ fn inspect(
         low |= bottom > 800;
         unsafe_area |= left < 50 || top < 50 || right > 950 || bottom > 950;
     }
+    // The box of a scene is its canvas, which is mostly empty.
+    if let GraphicContent::Scene(scene) = &item.spec.content {
+        (low, unsafe_area) = (false, false);
+        match doc.episode_scene(scene) {
+            Ok(document)
+                if range
+                    .is_some_and(|range| scene.is_cut_short(document, range, program.clock)) =>
+            {
+                diagnostics.push("The scene is longer than the graphic, so its end is cut".into());
+            }
+            Ok(_) => {}
+            Err(error) => diagnostics.push(error),
+        }
+    }
     if unsafe_area {
         diagnostics.push("Graphic or animation goes outside the title-safe area".into());
     }
@@ -490,6 +566,14 @@ impl Document {
             .preview_on_picture(frame, width, height, &picture)
     }
 
+    fn episode_scene(&self, scene: &SceneInsert) -> Result<&Document, String> {
+        self.episode
+            .as_deref()
+            .ok_or("Apply an approved episode first")?
+            .scenes
+            .document(scene)
+    }
+
     pub fn episode_graphics(&self) -> &[EpisodeGraphic] {
         self.episode
             .as_ref()
@@ -506,6 +590,7 @@ impl Document {
                 preview
                     .cues
                     .into_iter()
+                    .filter(|cue| !cue.repeats_a_graphic())
                     .map(|cue| (cue.cue.start_us, cue.cue.end_us))
                     .collect::<Vec<_>>()
             },
@@ -534,6 +619,9 @@ impl Document {
                     return Err("Product insert dimensions disagree with its PNG asset".into());
                 }
             }
+            if let GraphicContent::Scene(scene) = &item.spec.content {
+                self.episode_scene(scene)?;
+            }
             for font in item.spec.local_fonts() {
                 self.font_assets.require_font(font)?;
             }
@@ -557,8 +645,20 @@ impl Document {
             .cloned()
             .ok_or("Apply an approved episode first")?;
         match edit {
-            GraphicEdit::Set { spec, replace } => {
+            GraphicEdit::Set {
+                mut spec,
+                replace,
+                scene: file,
+            } => {
                 spec.validate()?;
+                if let GraphicContent::Scene(scene) = &mut spec.content {
+                    if let Some(file) = file {
+                        let source = episode.scenes.embed(&file);
+                        scene.source =
+                            Some(source.map_err(|error| format!("{}: {error}", scene.file))?);
+                    }
+                    scene.resolved(&episode.scenes)?;
+                }
                 if let GraphicContent::Product { insert } = &spec.content
                     && self.inspect_product_insert(&spec.id).ok() != Some(insert)
                 {
@@ -612,6 +712,15 @@ impl Document {
                 episode.graphics.remove(index);
             }
         }
+        let used = episode
+            .graphics
+            .iter()
+            .filter_map(|item| match &item.spec.content {
+                GraphicContent::Scene(scene) => scene.source.as_deref(),
+                _ => None,
+            })
+            .collect();
+        episode.scenes.keep(&used);
         self.episode = Some(Arc::new(episode));
         self.refresh_raster_assets()?;
         self.validate_episode_graphics()

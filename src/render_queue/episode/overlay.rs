@@ -175,10 +175,12 @@ impl<'a> Overlays<'a> {
 fn approved_captions(doc: &Document) -> Result<Vec<PublicationCue>, String> {
     let publication = doc.preview_episode_publication()?;
     publication.validate_caption_delivery()?;
-    if publication.cues.is_empty() {
+    let mut cues = publication.cues;
+    cues.retain(|cue| !cue.repeats_a_graphic());
+    if cues.is_empty() {
         return Err("No approved captions can be burned into this episode".into());
     }
-    Ok(publication.cues)
+    Ok(cues)
 }
 
 struct Captions {

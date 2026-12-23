@@ -10,10 +10,14 @@ use serde::{Deserialize, Serialize};
 use super::{EPISODE_SAMPLE_RATE, EpisodeResolution, ResolvedEpisodeClip};
 use crate::{
     Document,
-    audio::{episode_bed::EpisodeBed, fade::FadeShape, mixer::sidechain::Detector},
+    audio::{
+        episode_bed::{EpisodeBed, has_sound},
+        fade::FadeShape,
+        mixer::sidechain::Detector,
+    },
 };
 
-pub const EPISODE_PCM_POLICY_VERSION: &str = "liris-episode-pcm-v1";
+pub const EPISODE_PCM_POLICY_VERSION: &str = "liris-episode-pcm-v2";
 const MIN_GAIN_DB: f64 = -60.0;
 const MAX_GAIN_DB: f64 = 18.0;
 
@@ -227,14 +231,17 @@ impl Document {
 
 /// Prepare a stateful mixer from a pinned project. The caller supplies the
 /// rendered dry dialogue in contiguous 48 kHz stereo PCM blocks from sample zero.
+///
+/// The film has each sound that is on the timeline. Settings only change its level.
 pub fn prepare_episode_pcm_mix<'a>(
     document: &'a Document,
     program: &EpisodeResolution,
 ) -> Result<Option<EpisodeAudioProcessor<'a>>, String> {
-    document
-        .episode_audio()
-        .map(|settings| EpisodeAudioProcessor::new(document, program, settings, 0))
-        .transpose()
+    let settings = document.episode_audio().cloned();
+    if settings.is_none() && !has_sound(document) {
+        return Ok(None);
+    }
+    EpisodeAudioProcessor::new(document, program, &settings.unwrap_or_default(), 0).map(Some)
 }
 
 pub struct EpisodeAudioProcessor<'a> {
@@ -248,6 +255,8 @@ pub struct EpisodeAudioProcessor<'a> {
     dialogue_gain: f64,
     music: Option<(EpisodeBed<'a>, f64)>,
     effects: Option<(EpisodeBed<'a>, f64)>,
+    /// Tracks without a role in the mix. They play at the level of the project.
+    others: Vec<EpisodeBed<'a>>,
     ducking: Option<Detector>,
     meter: meter::Meter,
     original_full_scale_samples: u64,
@@ -263,17 +272,32 @@ impl<'a> EpisodeAudioProcessor<'a> {
         first_sample: u64,
     ) -> Result<Self, String> {
         settings.validate()?;
-        let bed = |settings: &BedSettings| {
-            EpisodeBed::new(
-                document,
-                &settings.track,
-                first_sample,
-                program.sample_count,
-            )
-            .map(|bed| (bed, amplitude(settings.gain_db)))
+        let bed = |track: Option<&str>| {
+            EpisodeBed::new(document, track, first_sample, program.sample_count)
         };
-        let music = settings.mix.music.as_ref().map(bed).transpose()?;
-        let effects = settings.mix.effects.as_ref().map(bed).transpose()?;
+        let role = |settings: &BedSettings| {
+            bed(Some(&settings.track)).map(|bed| (bed, amplitude(settings.gain_db)))
+        };
+        let music = settings.mix.music.as_ref().map(role).transpose()?;
+        let effects = settings.mix.effects.as_ref().map(role).transpose()?;
+        let others = if !has_sound(document) {
+            Vec::new()
+        } else if music.is_none() && effects.is_none() {
+            vec![bed(None)?]
+        } else {
+            let roles = [&settings.mix.music, &settings.mix.effects];
+            document
+                .audio_mix_routes()?
+                .iter()
+                .filter(|route| {
+                    !route.members.is_empty()
+                        && !roles
+                            .iter()
+                            .any(|role| role.as_ref().is_some_and(|role| role.track == route.id))
+                })
+                .map(|route| bed(Some(&route.id)))
+                .collect::<Result<_, _>>()?
+        };
         Ok(Self {
             clips: program.clips.clone(),
             current_clip: program
@@ -292,6 +316,7 @@ impl<'a> EpisodeAudioProcessor<'a> {
             dialogue_gain: amplitude(settings.mix.dialogue_gain_db),
             music,
             effects,
+            others,
             ducking: settings
                 .mix
                 .ducking
@@ -338,10 +363,15 @@ impl<'a> EpisodeAudioProcessor<'a> {
             let effects = self.effects.as_mut().map_or([0.0; 2], |(bed, gain)| {
                 bed.sample(position).map(|sample| sample * *gain)
             });
-            let out = [
+            let mut out = [
                 input[0] * voice_gain + music[0] + effects[0],
                 input[1] * voice_gain + music[1] + effects[1],
             ];
+            for bed in &mut self.others {
+                let sample = bed.sample(position);
+                out[0] += sample[0];
+                out[1] += sample[1];
+            }
             let scaled = out.map(|sample| (sample * 32768.0).round());
             let clipped = scaled
                 .iter()

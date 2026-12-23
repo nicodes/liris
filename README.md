@@ -5183,7 +5183,54 @@ liris video preview-episode-audio episode.json --from-sample 0 --duration-ms 150
 liris video set-episode-audio episode.json --spec '{"dialogue":{"noise":{"threshold_db":-45,"reduction_db":12},"fade_ms":12}}' --if-revision 6
 ```
 
-Episode time is measured in stereo sample frames at 48 kHz. Request 1 to 2,000 ms per preview. For music and sound effects, add tracks in Audio, read their IDs with `read-episode-audio` and assign them under **Mix**. Enable ducking to lower music during speech. The settings follow the approved program. Save them before queuing a new movie. Pass `--spec null` to `set-episode-audio` with the current revision to reset them.
+Episode time is measured in stereo sample frames at 48 kHz. Request 1 to 2,000 ms per preview. For music and sound effects, place the files in Audio. Each sound on the timeline is in the film at its own level. To change the level of a track or to duck it, read the track IDs with `read-episode-audio` and assign them under **Mix**. Enable ducking to lower music during speech. The settings follow the approved program. Save them before queuing a new movie. Pass `--spec null` to `set-episode-audio` with the current revision to reset them.
+
+### Build an episode from one file
+
+Write the full episode in one JSON file and run one command. Liris makes the project, links the recordings, cuts the clips, places graphics and sound, and writes the publication text.
+
+```json
+{
+  "width": 1920, "height": 1080, "fps": 30,
+  "media_root": "footage",
+  "recordings": {"harbor": "harbor.mp4"},
+  "clips": [
+    {"id": "dawn", "recording": "harbor", "start": 0, "end": 12.5, "chapter": "Dawn", "dissolve": 12},
+    {"id": "boats", "recording": "harbor", "start": 40, "end": 64, "speed": 2, "chapter": "The boats leave"},
+    {"id": "market", "recording": "harbor", "start": 90, "end": 104, "chapter": "The market"}
+  ],
+  "graphics": [
+    {"id": "title", "from": 0, "to": 2.5, "content": {"kind": "title", "title": "A harbor at work"}},
+    {"id": "place", "clip": "market", "from": 1, "to": 5, "content": {"kind": "lower_third", "name": "Ada", "role": "Fish market"}}
+  ],
+  "audio": [{"id": "music", "file": "music.wav", "start": 0, "gain_db": -6}],
+  "metadata": {"title": "A harbor at work", "description": "One morning in a small harbor."},
+  "captions_from_graphics": true
+}
+```
+
+```text
+liris video build-episode harbor.json harbor-plan.json
+```
+
+A graphic with `clip` shows from second `from` to second `to` of that clip and follows it. Without `clip`, the seconds count from the start of the film.
+
+Change the file and run the command again. Liris changes only what differs and lists it. If nothing differs, the project keeps its revision. A part that is absent from the plan stays as it is in the project. If a part is wrong, nothing is saved, and the error names the field, for example `clips[2]`. The commands for single changes work on the same project.
+
+### Put your own animated drawing over a film
+
+A graphic can be a Liris project. Draw a name tag, an arrow or a full title in Canvas or Video, animate it, and place it with the kind `scene`:
+
+```json
+{"id": "ada", "clip": "dawn", "from": 1, "to": 5,
+ "content": {"kind": "scene", "file": "name-tag.json", "text": {"name": "Ada"}, "hold_at": 20}}
+```
+
+- Transparent parts of the drawing show the film.
+- `text` gives new words to editable text layers, by layer ID. One name tag serves each name.
+- With `hold_at` the drawing waits on this frame. The frames after it play at the end of the graphic, so one animation fits each length. Without it the drawing stays on its last frame. `"playback": "loop"` repeats it.
+- The drawing fills the picture by default and keeps its proportions. Use `placement` for a smaller box.
+- Liris puts a copy of the drawing into the episode when you save the graphic. After a change to the drawing, save the graphic or run `build-episode` again.
 
 ### Review subtitles and publication text
 
@@ -5198,7 +5245,17 @@ liris video export-episode-captions episode.json crossing.vtt --format vtt --if-
 liris video export-episode-metadata episode.json publication.json --if-revision 8
 ```
 
-The title, description, chapters and show notes start with excerpts from approved speech and clip boundaries. Choose any additional public chapter markers explicitly. Check missing transcripts and revise the suggested copy before sharing. For example, use `{"action":"caption","id":"CUE_ID","text":"The lights come on."}` with the returned cue ID and current revision. Set the text to `null` to clear that correction. Changes to the edit or transcript can make corrections stale. Resolve any affected items before exporting. Files are written locally.
+The title, description and show notes start with excerpts from approved speech. A chapter starts at each timeline marker of the kind `chapter`, and at each clip with a chapter title. The chapter of a clip follows the clip when the cut changes. Use a marker of the kind `point` for a private note.
+
+```text
+liris video edit-episode-publication episode.json --spec '{"action":"chapter","id":"clip:harbor","text":"The harbor at dawn"}' --if-revision 8
+```
+
+`read-episode-publication` lists `chapter_problems`: video platforms want the first chapter at 0:00, at least three chapters, and at least 10 seconds each. If there is no problem, the exported description ends with the chapter lines.
+
+A film without speech can have subtitles too. `{"action":"captions_from_graphics","enabled":true}` makes cues from the words of titles, lower thirds and callouts, and they follow the cut. They go to SRT and WebVTT files and are not burned into the picture. For your own words, write a caption pass for a clip. It does not need a transcript.
+
+Check missing transcripts and revise the suggested copy before sharing. For example, use `{"action":"caption","id":"CUE_ID","text":"The lights come on."}` with the returned cue ID and current revision. Set the text to `null` to clear that correction. Changes to the edit or transcript can make corrections stale. Resolve any affected items before exporting. Files are written locally.
 
 ### Check the delivery copy
 

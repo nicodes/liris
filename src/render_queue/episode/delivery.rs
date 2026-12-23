@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, io::Seek};
 
 use crate::{
+    audio::episode_bed::has_sound,
     episode::audio::MixSettings,
     recordings::{RecordingStatus, same_recording_file},
 };
@@ -211,6 +212,13 @@ impl EpisodeRenderQueue {
                 Err(error) => checks.push(DeliveryCheck::new("output_identity", false, error)),
             },
             Err(error) => checks.push(DeliveryCheck::new("output_file", false, error)),
+        }
+        if audio_meter.status == "silent" && has_sound(&document) {
+            checks.push(DeliveryCheck::new(
+                "project_sound",
+                false,
+                "The project has audio clips, but the movie is silent. Check muted clips, tracks and their levels.",
+            ));
         }
         let ready = checks.iter().all(|check| check.passed)
             && decode

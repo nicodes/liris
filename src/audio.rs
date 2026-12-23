@@ -548,7 +548,41 @@ impl WavPlacement {
     }
 }
 
+impl WavPlacement {
+    /// Moves the clip to a time in seconds, on the clock of its own sound.
+    pub(crate) fn starting_at(mut self, seconds: f64) -> Result<Self, String> {
+        let start = (seconds * f64::from(self.wave.format.sample_rate)).round();
+        if !(0.0..f64::from(AUDIO_MAX_END)).contains(&start) {
+            return Err(format!("start {seconds} is outside the audio timeline"));
+        }
+        self.clip.start = start as u32;
+        self.clip.validate()?;
+        Ok(self)
+    }
+
+    /// Whether the document has this clip with the same sound at the same time.
+    pub(crate) fn is_in(&self, document: &Document) -> bool {
+        document.audio.as_ref().is_some_and(|audio| {
+            audio.clips.iter().any(|clip| {
+                clip.id == self.clip.id
+                    && clip.asset == self.clip.asset
+                    && clip.start == self.clip.start
+            })
+        })
+    }
+}
+
 impl Document {
+    pub(crate) fn audio_clip_ids(&self) -> Vec<String> {
+        let clips = self.audio.iter().flat_map(|audio| &audio.clips);
+        clips.map(|clip| clip.id.clone()).collect()
+    }
+
+    pub(crate) fn audio_clip_gain(&self, id: &str) -> Option<f64> {
+        let mut clips = self.audio.iter().flat_map(|audio| &audio.clips);
+        clips.find(|clip| clip.id == id).map(|clip| clip.gain_db)
+    }
+
     /// Creates an audio-only project with one clip at sample zero.
     pub fn from_wav(bytes: &[u8], id: &str) -> Result<Self, String> {
         Self::from_audio_placement(WavPlacement::new(bytes, id, 0)?)

@@ -2,6 +2,14 @@ use crate::{Document, episode::EPISODE_SAMPLE_RATE};
 
 use super::{AUDIO_MAX_END, flac::BLOCK, mixer::Render, stems::StemSource};
 
+/// Whether the project has any sound of its own, next to its recordings.
+pub(crate) fn has_sound(document: &Document) -> bool {
+    document
+        .audio
+        .as_ref()
+        .is_some_and(|audio| !audio.clips.is_empty() || audio.sequence.is_some())
+}
+
 pub(crate) struct EpisodeBed<'a> {
     renderer: Render<'a>,
     rate: u32,
@@ -13,9 +21,10 @@ pub(crate) struct EpisodeBed<'a> {
 }
 
 impl<'a> EpisodeBed<'a> {
+    /// One track, or without a track the full mix of the project.
     pub(crate) fn new(
         document: &'a Document,
-        track: &str,
+        track: Option<&str>,
         first: u64,
         duration: u64,
     ) -> Result<Self, String> {
@@ -23,10 +32,11 @@ impl<'a> EpisodeBed<'a> {
             .audio
             .as_ref()
             .ok_or("Add an Audio track for this episode bed")?;
-        if !document
-            .audio_mix_routes()?
-            .iter()
-            .any(|route| route.id == track)
+        if let Some(track) = track
+            && !document
+                .audio_mix_routes()?
+                .iter()
+                .any(|route| route.id == track)
         {
             return Err(format!("Audio track {track:?} is unavailable"));
         }
@@ -37,14 +47,13 @@ impl<'a> EpisodeBed<'a> {
         .min(u128::from(AUDIO_MAX_END)) as u32;
         let start = ((u128::from(first) * u128::from(rate)) / u128::from(EPISODE_SAMPLE_RATE))
             .min(u128::from(end.saturating_sub(1))) as u32;
-        let renderer = Render::new(
+        let renderer = Render::always(
             document,
             audio,
             start,
             end,
-            Some(StemSource::AudioTrack(track)),
-        )?
-        .ok_or("Cannot isolate this episode Audio track")?;
+            track.map(StemSource::AudioTrack),
+        )?;
         let render_start = renderer.start;
         Ok(Self {
             renderer,

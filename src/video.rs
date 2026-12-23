@@ -12,6 +12,7 @@ pub(crate) mod episode_audio;
 pub(crate) mod episode_delivery;
 pub(crate) mod episode_graphics;
 pub(crate) mod episode_package;
+pub(crate) mod episode_plan;
 pub(crate) mod episode_publication;
 pub(crate) mod episode_render;
 pub(crate) mod expression;
@@ -188,6 +189,7 @@ pub(super) const VERBS: &[&str] = &[
     "verify-episode-delivery",
     "inspect-episode-package",
     "export-episode-package",
+    "build-episode",
     "recording-status",
     "preview-relink-recording",
     "relink-recording",

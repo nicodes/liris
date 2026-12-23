@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use super::super::{
-    EPISODE_SAMPLE_RATE, EpisodeResolution, ResolvedEpisodeClip, SourceRange,
+    EPISODE_SAMPLE_RATE, EpisodeResolution, ResolvedEpisodeClip, SourceRange, graphics,
     timing::audio_output_us as movie_time,
 };
 use crate::{
@@ -220,6 +220,76 @@ impl Captions<'_> {
     }
 }
 
+/// Cues from the words of titles, lower thirds and callouts. Speech wins: a graphic
+/// that is on the screen during a spoken cue gets no cue.
+fn from_graphics(
+    doc: &Document,
+    resolution: &EpisodeResolution,
+    spoken: &[EpisodeCue],
+) -> Vec<EpisodeCue> {
+    let mut shown = Vec::new();
+    for item in doc.episode_graphics() {
+        let Some(range) = graphics::inspect(doc, resolution, item, &[]).range else {
+            continue;
+        };
+        let bounds = [range.start_frame, range.end_frame]
+            .map(|frame| frame_us(frame.min(resolution.frame_count), resolution.clock));
+        let free = spoken
+            .iter()
+            .all(|cue| cue.end_us <= bounds[0] || bounds[1] <= cue.start_us);
+        let lines: Vec<_> = item
+            .spec
+            .content
+            .words()
+            .iter()
+            .flat_map(|text| layout(text).lines().map(str::to_owned).collect::<Vec<_>>())
+            .collect();
+        if let Some(clip) = resolution.clip_at_frame(range.start_frame)
+            && free
+            && !lines.is_empty()
+        {
+            shown.push((bounds, clip, item.spec.id.as_str(), lines));
+        }
+    }
+    shown.sort_by_key(|(bounds, ..)| *bounds);
+    let mut cues = Vec::new();
+    // Graphics that start together share the time until the next one starts.
+    let starts: Vec<_> = shown.iter().map(|(bounds, ..)| bounds[0]).collect();
+    for group in shown.chunk_by(|left, right| left.0[0] == right.0[0]) {
+        let start = group[0].0[0];
+        let next = starts[starts.partition_point(|other| *other <= start)..]
+            .first()
+            .copied()
+            .unwrap_or(u64::MAX);
+        let end = group.iter().map(|(bounds, ..)| bounds[1]).max();
+        let end = end.unwrap_or(start).min(next);
+        let parts: Vec<_> = group
+            .iter()
+            .flat_map(|(_, clip, id, lines)| {
+                lines
+                    .chunks(2)
+                    .enumerate()
+                    .map(move |(part, lines)| (*clip, *id, part, lines.join("\n")))
+            })
+            .collect();
+        let boundary =
+            |index: usize| start + (end - start) * index as u64 / parts.len().max(1) as u64;
+        for (index, (clip, id, part, text)) in parts.iter().enumerate() {
+            cues.push(EpisodeCue {
+                id: format!("graphic:{id}:{part}"),
+                clip: clip.clip.id.clone(),
+                source: clip.clip.source.clone(),
+                start_us: boundary(index),
+                end_us: boundary(index + 1),
+                text: text.clone(),
+                speaker: None,
+                estimated: parts.len() > 1,
+            });
+        }
+    }
+    cues
+}
+
 pub(super) fn generate(
     doc: &Document,
     resolution: &EpisodeResolution,
@@ -240,6 +310,18 @@ pub(super) fn generate(
             {
                 writer.segment(segment)?;
             }
+        }
+    }
+    if doc
+        .episode
+        .as_ref()
+        .and_then(|episode| episode.publication.as_ref())
+        .is_some_and(|state| state.captions_from_graphics)
+    {
+        let shown = from_graphics(doc, resolution, &cues);
+        cues.extend(shown);
+        if cues.len() > MAX_CUES {
+            return Err("Approved episode exceeds 4,000 caption cues".into());
         }
     }
     cues.sort_by_key(|cue| (cue.start_us, cue.end_us));

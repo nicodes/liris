@@ -27,10 +27,15 @@ pub(super) struct Publication {
     passes: BTreeMap<String, caption_pass::SavedPass>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     metadata: BTreeMap<MetadataField, Override>,
+    /// Titles by chapter ID. A title for `clip:ID` starts a chapter at that clip.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     chapters: BTreeMap<String, Override>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    markers: BTreeSet<String>,
+    /// Older projects list the markers here that count as chapters. Each marker
+    /// of the kind chapter counts now.
+    #[serde(default, rename = "markers", skip_serializing)]
+    _markers: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    captions_from_graphics: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -63,8 +68,8 @@ pub enum PublicationEdit {
         id: String,
         text: Option<String>,
     },
-    PublicMarkers {
-        ids: BTreeSet<String>,
+    CaptionsFromGraphics {
+        enabled: bool,
     },
 }
 
@@ -87,6 +92,11 @@ pub struct PublicationCue {
 }
 
 impl PublicationCue {
+    /// The words are on the screen already, so they are never burned into the picture.
+    pub(crate) fn repeats_a_graphic(&self) -> bool {
+        self.cue.id.starts_with("graphic:")
+    }
+
     pub fn text(&self) -> &str {
         self.correction
             .as_ref()
@@ -115,8 +125,9 @@ pub struct PublicationPreview {
     pub chapters: Vec<PublicationChapter>,
     pub removed_corrections: Vec<RemovedOverride>,
     pub removed_chapters: Vec<RemovedOverride>,
-    pub public_markers: BTreeSet<String>,
-    pub missing_markers: Vec<String>,
+    /// Rules of video platforms that the chapters break. They do not stop an export.
+    pub chapter_problems: Vec<String>,
+    pub captions_from_graphics: bool,
     pub missing_transcripts: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub caption_passes: Vec<CaptionPassStatus>,
@@ -155,14 +166,54 @@ fn short(text: &str, limit: usize) -> String {
         .collect()
 }
 
+/// A time as video platforms read it in a description: `0:00`, `12:05`, `1:02:05`.
 fn stamp(start: u64) -> String {
     let seconds = start / 1_000_000;
-    format!(
-        "{:02}:{:02}:{:02}",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
+    let [hours, minutes, seconds] = [seconds / 3600, seconds / 60 % 60, seconds % 60];
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+const MIN_CHAPTERS: usize = 3;
+const MIN_CHAPTER_US: u64 = 10_000_000;
+
+fn chapter_problems(chapters: &[PublicationChapter], duration_us: u64) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(first) = chapters.first() else {
+        return problems;
+    };
+    if first.start_us != 0 {
+        problems.push(format!(
+            "The first chapter must start at 0:00. {} starts at {}.",
+            first.id,
+            stamp(first.start_us)
+        ));
+    }
+    if chapters.len() < MIN_CHAPTERS {
+        problems.push(format!(
+            "A list needs at least {MIN_CHAPTERS} chapters. This one has {}.",
+            chapters.len()
+        ));
+    }
+    let ends = chapters[1..]
+        .iter()
+        .map(|chapter| chapter.start_us)
+        .chain([duration_us]);
+    for (chapter, end) in chapters.iter().zip(ends) {
+        let length = end.saturating_sub(chapter.start_us);
+        if length < MIN_CHAPTER_US {
+            problems.push(format!(
+                "Each chapter needs at least 10 seconds. {} at {} has {:.1}.",
+                chapter.id,
+                stamp(chapter.start_us),
+                length as f64 / 1e6
+            ));
+        }
+    }
+    problems
 }
 
 fn metadata_limit(field: MetadataField) -> usize {
@@ -191,7 +242,7 @@ fn valid_basis(value: &str) -> bool {
 impl Publication {
     pub(super) fn validate(&self) -> Result<(), String> {
         self.validate_caption_passes()?;
-        if self.captions.len() > 4_000 || self.chapters.len() > 384 || self.markers.len() > 128 {
+        if self.captions.len() > 4_000 || self.chapters.len() > 384 {
             return Err("Episode delivery adjustments exceed their limits".into());
         }
         for (id, correction) in &self.captions {
@@ -215,12 +266,8 @@ impl Publication {
             !valid_copy(id, 192, false)
                 || !valid_basis(&value.basis)
                 || !valid_copy(&value.text, 160, false)
-        }) || self
-            .markers
-            .iter()
-            .any(|id| id.len() > 64 || !crate::valid_layer_id(id))
-        {
-            return Err("Invalid publication chapter or marker override".into());
+        }) {
+            return Err("Invalid publication chapter title".into());
         }
         Ok(())
     }
@@ -277,24 +324,42 @@ impl PublicationPreview {
     }
 
     pub fn metadata(&self) -> Result<serde_json::Value, String> {
-        if !self.removed_chapters.is_empty()
-            || !self.missing_markers.is_empty()
-            || self.chapters.iter().any(|chapter| chapter.title.stale)
-            || self.fields.values().any(|field| field.stale)
-        {
+        if !self.removed_chapters.is_empty() || self.fields.values().any(|field| field.stale) {
             return Err(
-                "Review stale publication copy and chapter corrections before exporting".into(),
+                "Review stale publication copy, and clear the chapters of removed clips, before exporting".into(),
             );
         }
-        let fields = self
+        let mut fields = self
             .fields
             .iter()
-            .map(|(field, value)| (field, &value.text))
+            .map(|(field, value)| (field, value.text.clone()))
             .collect::<BTreeMap<_, _>>();
+        if !self.chapters.is_empty()
+            && self.chapter_problems.is_empty()
+            && let Some(description) = fields.get_mut(&MetadataField::Description)
+        {
+            let lines = self.chapter_lines();
+            if !description.contains(lines.trim_end()) {
+                let copy = description.trim_end();
+                let gap = if copy.is_empty() { "" } else { "\n\n" };
+                *description = format!("{copy}{gap}{}", lines.trim_end());
+            }
+        }
         let chapters: Vec<_> = self.chapters.iter().map(|chapter| serde_json::json!({
             "start_us":chapter.start_us,"timestamp":stamp(chapter.start_us),"title":chapter.title.text,
         })).collect();
-        Ok(serde_json::json!({"copy":fields,"chapters":chapters,"duration_us":self.duration_us}))
+        Ok(serde_json::json!({
+            "copy":fields,"chapters":chapters,"chapter_problems":self.chapter_problems,
+            "duration_us":self.duration_us
+        }))
+    }
+
+    /// The chapters as lines of a video description.
+    pub fn chapter_lines(&self) -> String {
+        self.chapters
+            .iter()
+            .map(|chapter| format!("{} {}\n", stamp(chapter.start_us), chapter.title.text))
+            .collect()
     }
 }
 
@@ -321,7 +386,7 @@ impl Document {
         let fit = (1280.0 / width).min(720.0 / height).min(1.0);
         let size = [width, height].map(|side| ((side * fit / 2.0).round() as u32).max(1) * 2);
         let picture = self.episode_preview_picture(root, &output, frame, size, cancelled)?;
-        let png = match cue.as_ref().filter(|_| burn) {
+        let png = match cue.as_ref().filter(|cue| burn && !cue.repeats_a_graphic()) {
             Some(cue) => crate::timeline::captions::burn_caption_on_picture(
                 &picture,
                 size[0],
@@ -356,47 +421,38 @@ impl Document {
             .and_then(|episode| episode.publication.as_ref())
             .unwrap_or(&empty);
         let generated = captions::generate(self, &approved)?;
-        let mut chapter_specs = BTreeMap::new();
-        for (index, clip) in approved.clips.iter().enumerate() {
-            let title = generated
-                .iter()
-                .find(|cue| cue.clip == clip.clip.id)
-                .map_or_else(|| format!("Part {}", index + 1), |cue| short(&cue.text, 72));
-            chapter_specs.insert(
-                captions::frame_us(clip.start_frame, approved.clock),
-                (format!("clip:{}", clip.clip.id), title),
-            );
+        // A chapter of a clip follows the clip when the cut changes. It wins over a
+        // marker at the same time.
+        let mut chapters = BTreeMap::new();
+        for marker in self.timeline_markers.iter().filter(|marker| {
+            marker.kind == TimelineMarkerKind::Chapter && marker.start < approved.frame_count
+        }) {
+            let start_us = captions::frame_us(marker.start, approved.clock);
+            let id = format!("marker:{}", marker.id);
+            let name = short(&marker.name, 72);
+            let title = text_view(&name, "", state.chapters.get(&id));
+            chapters.insert(start_us, (id, title));
         }
-        let mut missing_markers = Vec::new();
-        for id in &state.markers {
-            if let Some(marker) = self.timeline_markers.iter().find(|marker| {
-                &marker.id == id
-                    && marker.kind == TimelineMarkerKind::Chapter
-                    && marker.start < approved.frame_count
-            }) {
-                chapter_specs.insert(
-                    captions::frame_us(marker.start, approved.clock),
-                    (format!("marker:{id}"), short(&marker.name, 72)),
-                );
-            } else {
-                missing_markers.push(id.clone());
+        for clip in &approved.clips {
+            let id = format!("clip:{}", clip.clip.id);
+            if let Some(title) = state.chapters.get(&id) {
+                let start_us = captions::frame_us(clip.start_frame, approved.clock);
+                chapters.insert(start_us, (id, text_view(&title.text, "", Some(title))));
             }
         }
-        let chapters: Vec<_> = chapter_specs
+        let chapters: Vec<_> = chapters
             .into_iter()
-            .map(|(start_us, (id, title))| {
-                let view = text_view(
-                    &title,
-                    &digest(&(start_us, &title)),
-                    state.chapters.get(&id),
-                );
+            .map(|(start_us, (id, mut title))| {
+                title.stale = false;
                 PublicationChapter {
                     id,
                     start_us,
-                    title: view,
+                    title,
                 }
             })
             .collect();
+        let duration_us = captions::frame_us(approved.frame_count, approved.clock);
+        let chapter_problems = chapter_problems(&chapters, duration_us);
         let title = generated
             .first()
             .map_or_else(|| "Episode".into(), |cue| short(&cue.text, 76));
@@ -408,7 +464,7 @@ impl Document {
             .join(" ");
         let notes = chapters
             .iter()
-            .map(|chapter| format!("{} {}", stamp(chapter.start_us), chapter.title.generated))
+            .map(|chapter| format!("{} {}", stamp(chapter.start_us), chapter.title.text))
             .collect::<Vec<_>>()
             .join("\n");
         let fields = [
@@ -472,18 +528,24 @@ impl Document {
         let removed_corrections = removed(&state.captions, &|id| {
             dormant.contains(id) || cues.iter().any(|cue| cue.cue.id == id)
         });
-        let removed_chapters = removed(&state.chapters, &|id| {
-            chapters.iter().any(|chapter| chapter.id == id)
+        let removed_chapters = removed(&state.chapters, &|id| match id.split_once(':') {
+            Some(("clip", clip)) => approved.clips.iter().any(|item| item.clip.id == clip),
+            Some(("marker", marker)) => self.timeline_markers.iter().any(|item| {
+                item.id == marker
+                    && item.kind == TimelineMarkerKind::Chapter
+                    && item.start < approved.frame_count
+            }),
+            _ => false,
         });
         Ok(PublicationPreview {
-            duration_us: captions::frame_us(approved.frame_count, approved.clock),
+            duration_us,
             cues,
             fields,
             chapters,
             removed_corrections,
             removed_chapters,
-            public_markers: state.markers.clone(),
-            missing_markers,
+            chapter_problems,
+            captions_from_graphics: state.captions_from_graphics,
             missing_transcripts,
             caption_passes,
         })
@@ -540,36 +602,25 @@ impl Document {
                 id,
                 text: Some(text),
             } => {
-                let chapter = view
-                    .chapters
-                    .iter()
-                    .find(|chapter| chapter.id == id)
-                    .ok_or("Unknown delivered chapter")?;
-                state.chapters.insert(
-                    id,
-                    Override {
-                        text,
-                        basis: digest(&(chapter.start_us, &chapter.title.generated)),
-                    },
-                );
+                let known = match id.split_once(':') {
+                    Some(("clip", clip)) => self
+                        .episode_program()
+                        .is_some_and(|program| program.clips.iter().any(|item| item.id == clip)),
+                    _ => view.chapters.iter().any(|chapter| chapter.id == id),
+                };
+                if !known {
+                    return Err(format!(
+                        "Unknown chapter {id:?}. Use clip:ID to start a chapter at an approved clip, or marker:ID to rename a chapter marker"
+                    ));
+                }
+                let basis = digest(&text);
+                state.chapters.insert(id, Override { text, basis });
             }
             PublicationEdit::Chapter { id, text: None } => {
                 state.chapters.remove(&id);
             }
-            PublicationEdit::PublicMarkers { ids } => {
-                let timeline = self.require_timeline()?;
-                if ids.iter().any(|id| {
-                    !self.timeline_markers.iter().any(|marker| {
-                        &marker.id == id
-                            && marker.kind == TimelineMarkerKind::Chapter
-                            && marker.start < timeline.frames
-                    })
-                }) {
-                    return Err(
-                        "Choose existing timeline chapter markers for public metadata".into(),
-                    );
-                }
-                state.markers = ids;
+            PublicationEdit::CaptionsFromGraphics { enabled } => {
+                state.captions_from_graphics = enabled;
             }
         }
         state.validate()?;
@@ -603,5 +654,41 @@ impl Document {
             .min(u128::from(clip.clip.source.end_us - 1)) as u64;
         let source = clip.clip.source.recording.clone();
         Ok((output, source, time))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chapter_times_and_rules_match_video_platforms() {
+        assert_eq!(
+            [0, 59_999_999, 725_000_000, 3_725_000_000].map(stamp),
+            ["0:00", "0:59", "12:05", "1:02:05"]
+        );
+        let chapters = |starts: &[u64]| -> Vec<_> {
+            starts
+                .iter()
+                .map(|start| PublicationChapter {
+                    id: format!("clip:c{start}"),
+                    start_us: start * 1_000_000,
+                    title: text_view("Part", "", None),
+                })
+                .collect()
+        };
+        let check = |starts: &[u64]| chapter_problems(&chapters(starts), 60_000_000);
+        assert!(check(&[]).is_empty());
+        assert!(check(&[0, 10, 50]).is_empty());
+        let late = check(&[1, 20, 52]);
+        assert!(late[0].contains("clip:c1 starts at 0:01"), "{late:?}");
+        assert!(late[1].contains("clip:c52 at 0:52 has 8.0"), "{late:?}");
+        assert!(check(&[0, 30])[0].contains("at least 3"));
+    }
+
+    #[test]
+    fn older_projects_with_public_markers_still_open() {
+        let state: Publication = serde_json::from_str(r#"{"markers":["intro"]}"#).unwrap();
+        assert_eq!(serde_json::to_string(&state).unwrap(), "{}");
     }
 }

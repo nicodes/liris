@@ -193,6 +193,46 @@ fn mixer_ducks_music_but_keeps_effects_and_recovers_in_music_only_sections() {
 }
 
 #[test]
+fn sound_on_the_timeline_is_in_the_film_without_settings() {
+    let mut document = Document::new(32, 32).unwrap();
+    for (id, level) in [("music", 3_000i16), ("bell", 1_000)] {
+        let pcm = level.to_le_bytes().repeat(9_600);
+        let wave = crate::audio::recording_pcm16_wav(48_000, 2, 4_800, &pcm).unwrap();
+        document
+            .apply_wav(WavPlacement::new(&wave, id, 0).unwrap())
+            .unwrap();
+    }
+    let program = program(4_800);
+    let film = |document: &Document| {
+        let mut samples = vec![[100, 100]; 4_800];
+        prepare_episode_pcm_mix(document, &program)
+            .unwrap()
+            .expect("a project with sound has a mix")
+            .mix(0, &mut samples)
+            .unwrap();
+        samples[2_000]
+    };
+    assert_eq!(film(&document), [4_100; 2]);
+
+    // A role changes the level of its own track only.
+    let track = document
+        .audio_mix_routes()
+        .unwrap()
+        .iter()
+        .find(|route| route.members.contains(&"music"))
+        .unwrap()
+        .id
+        .clone();
+    let mut settings = EpisodeAudioSettings::default();
+    settings.mix.music = Some(BedSettings {
+        track,
+        gain_db: -60.0,
+    });
+    document.edit_episode_audio(Some(settings)).unwrap();
+    assert_eq!(film(&document), [1_103; 2]);
+}
+
+#[test]
 fn broadcast_loudness_reflects_a_reference_tone_and_true_peak_detects_intersample_gain() {
     let mut meter = meter::Meter::default();
     for frame in 0..48_000 {

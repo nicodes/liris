@@ -246,6 +246,7 @@ fn graphic_brand_updates_preserve_local_overrides_fonts_and_pinned_renders() {
     let styled = edit(ProjectEdit::EpisodeGraphics(GraphicEdit::Set {
         spec,
         replace: false,
+        scene: None,
     }));
     let first = styled
         .document

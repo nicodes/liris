@@ -1097,6 +1097,7 @@ apply-point-track: Make a layer follow a tracked point. | motion tracking attach
 apply-scene-detection: Split or mark the timeline at detected scene cuts.
 attach-recording: Link a long MOV or MP4 recording to the project. | footage import video clip source add
 bake-audio-keys: Turn sound levels into animation keys. | music react visualizer beat
+build-episode: Make an episode from one JSON file, or change it from the file. | youtube video film cut clips recordings plan edit
 browse-recordings: List the MOV and MP4 files in a folder. | footage
 cancel-episode-render: Stop an episode render.
 cancel-recording-proxy: Stop the creation of a proxy.
@@ -1117,7 +1118,7 @@ edit-composition: Edit the layers inside a composition. | precomp nested
 edit-composition-guides: Change the composition guides of a frame. | safe area thirds
 edit-episode-caption-pass: Rewrite the captions of an episode clip.
 edit-episode-choice: Accept, reject, trim, reorder or hold an episode cut. | dissolve transition
-edit-episode-graphics: Add or change a graphic over an episode. | overlay logo lower third
+edit-episode-graphics: Put a title, a name tag or your own animated drawing over an episode. | overlay logo lower third scene
 edit-episode-publication: Change the title, description or chapters of an episode. | youtube metadata
 edit-label-preset: Change the names and colors of timeline labels.
 edit-level-controls: Capture sound levels and link them to layers. | music react visualizer audio
