@@ -2464,6 +2464,8 @@ pub enum ProjectError {
     RevisionOverflow,
     InputTooLarge,
     OutputTooLarge,
+    /// The result of the command would not open again.
+    Unreadable(String),
 }
 
 impl fmt::Display for ProjectError {
@@ -2492,6 +2494,10 @@ impl fmt::Display for ProjectError {
             Self::RevisionOverflow => f.write_str("Revision overflow"),
             Self::InputTooLarge => f.write_str("Input exceeds 32 MiB"),
             Self::OutputTooLarge => f.write_str("Output exceeds 32 MiB"),
+            Self::Unreadable(cause) => write!(
+                f,
+                "Nothing was saved, because Liris could not open the result of this command again. This is a defect in Liris, so please report it with the command. Cause: {cause}"
+            ),
         }
     }
 }
@@ -5313,6 +5319,7 @@ impl ProjectFile {
                 .save_files(&folder)
                 .map_err(ProjectError::InvalidDocument)?;
         }
+        check_opens(&encoded.bytes, &folder)?;
         store_tracked_limit_cancellable(
             &self.path,
             &encoded.bytes,
@@ -5414,6 +5421,19 @@ impl Drop for ProjectLock {
             let _ = fs::remove_file(&self.path);
         }
     }
+}
+
+/// Opens the bytes as the next command will. A project that does not open must
+/// never reach the disk: it would take the older project and its history with it.
+fn check_opens(bytes: &[u8], sounds: &Path) -> Result<(), ProjectError> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(ProjectError::OutputTooLarge);
+    }
+    serde_json::from_slice::<StoredProjectData>(bytes)
+        .map_err(ProjectError::InvalidProject)
+        .and_then(|project| project.load_with_sounds(Some(sounds)))
+        .map(drop)
+        .map_err(|error| ProjectError::Unreadable(error.to_string()))
 }
 
 fn decode_project(bytes: &[u8]) -> Result<StoredProject, ProjectError> {
