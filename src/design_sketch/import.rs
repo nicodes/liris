@@ -414,6 +414,7 @@ impl Build {
             }
             self.doc.groups.push(Group {
                 keyframes: Vec::new(),
+                effects: Vec::new(),
                 object_blend: None,
                 id: id.clone(),
                 members,

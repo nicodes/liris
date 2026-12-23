@@ -182,7 +182,7 @@ fn has_paint(document: &Document, hierarchy: &Hierarchy<'_>, node: Node) -> bool
     }
 }
 
-fn fit_extent(
+pub(crate) fn fit_extent(
     document: &Document,
     hierarchy: &Hierarchy<'_>,
     node: Node,

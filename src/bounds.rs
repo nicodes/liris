@@ -5,7 +5,7 @@ use super::{
     groups::{Hierarchy, Matrix, Node},
 };
 
-mod fit;
+pub(crate) mod fit;
 pub use fit::ViewBounds;
 
 /// Axis-aligned geometry bounds in document coordinates.

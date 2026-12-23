@@ -484,6 +484,8 @@ impl Document {
             },
             opacity: layer.opacity,
             visible: true,
+            keyframes: Vec::new(),
+            effects: Vec::new(),
         };
         layer.stroke = default_stroke();
         layer.stroke_token = None;

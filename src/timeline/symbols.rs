@@ -327,8 +327,8 @@ impl Definition {
 }
 
 fn require_local_layer(layer: &Layer) -> Result<(), String> {
-    if layer.pattern.is_some() || !layer.effects.is_empty() {
-        return Err("Draw symbols cannot retain vector pattern bindings or live filters".into());
+    if layer.pattern.is_some() {
+        return Err("Draw symbols cannot retain vector pattern bindings".into());
     }
     if !valid_id(&layer.id)
         || layer.raster.is_some()

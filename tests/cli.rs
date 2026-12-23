@@ -3883,7 +3883,7 @@ fn discovers_png_render_for_draw_and_canvas() {
         assert_eq!(info["limits"]["maximum_pixels"], 9_000_000);
         assert_eq!(
             info["limits"]["maximum_raster_surface_bytes"],
-            128 * 1024 * 1024
+            1024 * 1024 * 1024
         );
     }
 }

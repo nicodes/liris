@@ -706,6 +706,7 @@ fn available_id(tree: &Hierarchy<'_>, id: &str) -> Result<(), String> {
 fn group(id: String, members: Vec<String>, name: Option<String>, visible: bool) -> Group {
     Group {
         keyframes: Vec::new(),
+        effects: Vec::new(),
         object_blend: None,
         id,
         members,

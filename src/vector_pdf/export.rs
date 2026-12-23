@@ -184,6 +184,11 @@ impl Writer {
                         "group {id:?} uses a blend outside editable PDF export"
                     ));
                 }
+                if group.effects.iter().any(|effect| effect.enabled) {
+                    return Err(format!(
+                        "group {id:?} has live effects outside editable PDF export"
+                    ));
+                }
                 if group.frame.is_some() {
                     return Err("Canvas frames are outside editable Draw PDF export".into());
                 }

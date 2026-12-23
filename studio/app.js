@@ -1135,6 +1135,9 @@ function mount() {
     picks:()=>groupPicks.size?[...groupPicks]:[focusedGroup||displayedLayer()?.id].filter(Boolean),
     layers:()=>[...layers.values()].filter(layer=>layer.kind!=='raster'&&!layer.instance
       && !drawCompoundSource(layer.id) && !drawCompoundEntry(layer.id) && groups.get(parents.get(layer.id))?.clip!==layer.id),
+    effectNodes:()=>[...groups.values(),...layers.values()].filter(node=>!node.adjustment
+      && !drawCompoundSource(node.id) && !drawCompoundEntry(node.id) && groups.get(parents.get(node.id))?.clip!==node.id),
+    effectSelection:()=>focusedGroup||displayedLayer()?.id,
     label:id=>nodeTitle(groups.get(id)||layers.get(id)||{id}),
     locked:item=>lockedNodes.has(item.id),
     patterns:()=>doc?.patterns??{},
@@ -36657,7 +36660,7 @@ function scene(art, draft) {
         'pointer-events':'stroke','data-motion-guide':''}) : filled(layer)
       targets.set(id, shape)
       const element=place(shape, transformFor(layer))
-      return composite(drawLiveFilter(defs,layer.effects,doc.draw_appearance?.filters?.[id],element), layer)
+      return composite(drawLiveFilter(defs,doc.effect_filters?.[id],element), layer)
     }
     const mask = group.clip && layerAtFrame(group.clip)
     if (mask?.videoInactive || mask?.videoCollapsed || mask?.typography?.empty) return null
@@ -36702,7 +36705,8 @@ function scene(art, draft) {
         container.append(composite(place(outline, maskTransform), mask))
       }
     } else container.append(body)
-    return container
+    const filter = doc.effect_filters?.[id]
+    return filter ? composite(drawLiveFilter(defs, filter, container), group) : container
   }
   const boardArtwork = mode === 'canvas' && (publicationPage()?.artwork ?? publicationParent()?.artwork)
   const nodes = []

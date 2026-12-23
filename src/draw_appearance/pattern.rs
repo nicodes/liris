@@ -387,6 +387,7 @@ impl Document {
         }
         self.groups.push(Group {
             keyframes: Vec::new(),
+            effects: Vec::new(),
             object_blend: None,
             id: edit.id,
             members,

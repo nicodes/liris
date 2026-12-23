@@ -136,6 +136,9 @@ pub(super) struct Group {
     /// Keys move the whole group on top of its saved transform.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) keyframes: Vec<crate::timeline::Keyframe>,
+    /// Live effects of the drawn group, in the coordinates of its parent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) effects: Vec<crate::draw_appearance::effects::LiveEffect>,
 }
 
 fn full_opacity(opacity: &f64) -> bool {
@@ -439,6 +442,7 @@ impl Document {
         }
         self.groups.push(Group {
             keyframes: Vec::new(),
+            effects: Vec::new(),
             object_blend: None,
             id,
             members,
@@ -866,7 +870,11 @@ impl Document {
         parent: Matrix,
     ) -> Result<(), String> {
         let paints = render.paints;
-        match hierarchy.nodes[id] {
+        let node = hierarchy.nodes[id];
+        if let Node::Group(index) = node {
+            paints.open_effects(output, id, &self.groups[index].blend);
+        }
+        match node {
             Node::Layer(index) => {
                 self.layers[index].write_svg_rendered(
                     output,
@@ -939,6 +947,7 @@ impl Document {
                     }
                 }
                 output.push_str("  </g>\n");
+                paints.close_effects(output, id);
             }
         }
         Ok(())
@@ -953,11 +962,7 @@ impl Layer {
         raster_grid: Option<RasterGrid>,
         parent: Matrix,
     ) -> Result<(), String> {
-        let filter = paints.effects.get(&self.id);
-        if let Some(id) = filter {
-            writeln!(output, "  <g filter=\"url(#{id})\">")
-                .expect("writing to a String is infallible");
-        }
+        paints.open_effects(output, &self.id, &self.blend);
         let fixed_stroke = raster_grid.is_some() && self.uses_document_stroke();
         if let Some(fill) = raster_grid.and_then(|grid| grid.thin_rectangle(self, parent)) {
             let _ = write!(
@@ -986,9 +991,7 @@ impl Layer {
             self.write_fixed_stroke(output, parent, false)?;
             output.push_str("  </g>\n");
         }
-        if filter.is_some() {
-            output.push_str("  </g>\n");
-        }
+        paints.close_effects(output, &self.id);
         Ok(())
     }
 

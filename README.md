@@ -1640,7 +1640,27 @@ liris draw render returned-garden.json cloth.png --scale 2
 
 The swatch copies its artwork. Later edits to the original shapes leave it unchanged. To revise every bound fill, use **Place editable copy**, edit that copy, then use **Replace tile artwork**. Use `set-pattern` for tile spacing and `bind-pattern` with a six-number matrix for the placement on one shape. Use `clear-pattern` to restore its solid fill before removing a bound swatch.
 
-Under **Live effects**, add, reorder, bypass or remove drop shadows and Gaussian blur. Read `draw describe add-live-effect` for settings. Effects run in order. SVG export omits bypassed effects, so keep the project to restore them.
+## Add a shadow, a blur or an outline
+
+An effect works on everything that an object draws. The object can be a shape, live text, a picture, a symbol instance or a group. An effect on a group sees one silhouette, so an outline goes around the whole group and one shadow falls from it.
+
+```sh
+liris draw new badge.json --width 420 --height 220
+liris draw apply badge.json - <<'JSON'
+[
+  {"op":"create","kind":"rectangle","id":"sky","x":0,"y":0,"width":420,"height":220,"fill":"#3f7f8c"},
+  {"op":"create","kind":"ellipse","id":"left","x":70,"y":70,"width":120,"height":90,"fill":"#f4b860"},
+  {"op":"create","kind":"ellipse","id":"right","x":230,"y":60,"width":120,"height":100,"fill":"#e2725b"},
+  {"op":"create","kind":"path","id":"wire","points":"150,110@0 210,60@9 270,110@0","fill":"none","stroke":"#26343a"},
+  {"op":"group","id":"badge","members":["left","right","wire"]}
+]
+JSON
+liris draw add-live-effect badge.json badge --kind outline --width 8 --color '#fff6e0'
+liris draw add-live-effect badge.json badge --kind drop-shadow --x 0 --y 6 --blur 10 --opacity 0.45
+liris draw render badge.json badge.png
+```
+
+Effects run in order: here the shadow falls from the outlined group. The numbers use the pixels of the parent, so a scaled object keeps the width of its outline. Read `draw describe add-live-effect` for the settings. In Studio, open **Projects → Patterns and live effects** and choose **Live effects** to add, reorder, bypass or remove them. SVG export omits bypassed effects, so keep the project to restore them.
 
 ## Group, transform and clip
 
@@ -2694,7 +2714,7 @@ In Draw and Canvas, open the arrow next to **Export SVG**. In Photo, choose **Ex
 
 A solid rectangle that stays aligned to the pixel axes can be thinner than one output pixel. Its fill opacity accounts for how much of each pixel it covers. The original vector dimensions are preserved.
 
-The scaled raster can have up to 9,000,000 pixels, with neither dimension exceeding 16,384 pixels. The estimated raster surface budget is 128 MiB including isolated groups and masks. For hue, saturation, color and luminosity blends, extra compositing passes can cover up to 36 million pixels per frame, counting clipping separately. Encoded output is limited to 32 MiB. Use `liris draw describe render` to inspect the limits.
+The scaled raster can have up to 9,000,000 pixels, with neither dimension exceeding 16,384 pixels. The estimated raster surface budget is 1 GiB including isolated groups and masks. For hue, saturation, color and luminosity blends, extra compositing passes can cover up to 36 million pixels per frame, counting clipping separately. Encoded output is limited to 32 MiB. Use `liris draw describe render` to inspect the limits.
 
 ## Render a JPEG
 
