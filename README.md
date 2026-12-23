@@ -44,6 +44,8 @@ liris draw inspect lake.json
 liris draw export lake.json lake.svg --if-revision 5
 ```
 
+A command that writes a file refuses to replace an existing one. Add `--overwrite true` to change, render and look again with the same name. The new file is complete before it replaces the old one. Liris never replaces a project or a file that the same command reads, and a sequence of frames needs a new directory. While a command changes a project, a `.liris-lock` file is beside it. The command removes that file at the end.
+
 To work alongside another editor, use the `revision` returned by `inspect` or the last successful edit. Append `--if-revision N` to a project read, export or edit to require that snapshot. Without the option, a command works on the revision that the project has now. The example creates five revisions before exporting. If the saved revision has changed, the CLI reports a conflict before writing output. Inspect the latest state before retrying. A long export uses the snapshot it read at the start.
 
 Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris draw help` for the list of commands.
@@ -5149,7 +5151,7 @@ liris video render scene.json cut.mov --from 0 --to 2 --quality 90
 liris video render scene.json - --format mov --audio none --background '#183452' > silent.mov
 ```
 
-The first command saves three frames with the same audio range as `opening.wav`, encoded as 16-bit stereo PCM. The second streams the whole timeline without audio. Use a new filename for shell redirection, which can overwrite a file. The CLI protects existing files when you pass a destination directly.
+The first command saves three frames with the same audio range as `opening.wav`, encoded as 16-bit stereo PCM. The second streams the whole timeline without audio. Use a new filename for shell redirection, which can overwrite a file. The CLI protects existing files when you pass a destination directly. Add `--overwrite true` to replace the file.
 
 MOV stores each frame as a JPEG. Quality ranges from 1 to 100 and defaults to 90. Transparent areas use black unless you set a background color. Use `--scale` and `--board` to choose the output size and artboard. The animation work limits and WAV range limits apply. The entire movie must fit in 32 MiB.
 
@@ -6860,7 +6862,7 @@ liris sculpt export stripe.json painted.usdz --if-revision 3
 liris sculpt export stripe.json painted.usd --if-revision 3
 ```
 
-A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file.
+A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file, unless you add `--overwrite true`.
 
 For editable USD text choose **Download standalone USD** in Studio. Extract the ZIP and keep `model.usd` alongside its texture folder. In the CLI, use a new `.usd` or `.usda` path. Both select USDA text with Y-up geometry in metres. Companion textures go into a separate folder named for the destination. Move the scene and folder together. A standalone scene can include tangent-space normal and ambient occlusion maps. Streaming to `-` requires a scene with no texture files.
 

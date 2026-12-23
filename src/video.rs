@@ -72,7 +72,7 @@ pub(crate) fn deliver_png(mut value: Value, output: Option<&str>) -> Result<Opti
     if output == "-" {
         return write_binary_stdout(&png);
     }
-    liris::write_new_png(Path::new(output), &png).map_err(|error| error.to_string())?;
+    liris::write_export(Path::new(output), &png).map_err(|error| error.to_string())?;
     value.as_object_mut().expect("preview report").remove("png");
     value["output"] = json!(output);
     value["bytes"] = json!(png.len());

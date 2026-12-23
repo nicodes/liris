@@ -172,8 +172,8 @@ def render() -> str:
             port. Open the URL printed by the running process and use the same <code>--library</code> as the project list.</li>
             <li><strong>Optional export or recognition unavailable.</strong> Run its status command and
             check the executable, encoder, or language data before retrying. Restart Studio after changing its environment.</li>
-            <li><strong>Export destination already exists.</strong> Choose a new filename. Check the format-specific
-            options with <code>liris WORKSPACE describe VERB</code>.</li>
+            <li><strong>Export destination already exists.</strong> Add <code>--overwrite true</code> to replace the
+            file, or choose a new filename. A project is never replaced. Read the options of a command with <code>liris WORKSPACE describe VERB</code>.</li>
             </ul>""",
         ),
     ]

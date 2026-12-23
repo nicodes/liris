@@ -117,6 +117,9 @@ pub struct EpisodeRenderJob {
     pub pcm_mastering: Option<EpisodeMasteringReport>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mastering_active: bool,
+    /// Replaces the file that has the name of the master.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overwrite: bool,
 }
 
 impl EpisodeRenderJob {
@@ -286,6 +289,13 @@ impl EpisodeRenderQueue {
         require_empty(&destination)?;
         if existing
             .iter()
+            .filter(|job| {
+                !crate::export_file::is_allowed()
+                    || matches!(
+                        job.status,
+                        JobState::Queued | JobState::Running | JobState::Cancelling
+                    )
+            })
             .any(|job| job.filename.eq_ignore_ascii_case(filename))
         {
             return Err("An episode render job already uses that filename".into());
@@ -317,6 +327,7 @@ impl EpisodeRenderQueue {
             mastering,
             pcm_mastering: None,
             mastering_active: false,
+            overwrite: crate::export_file::is_allowed(),
         };
         if let Err(error) =
             write(&path.join("snapshot.json"), &data, false).and_then(|()| save(&path, &job))
@@ -488,7 +499,8 @@ impl EpisodeRenderQueue {
         } else {
             let completed = rendered.and_then(|(master, destination)| {
                 let stage = path.join("master.mp4");
-                match fs::hard_link(&stage, &destination) {
+                let replace = job.overwrite || crate::export_file::is_allowed();
+                match crate::export_file::publish_unless(&stage, &destination, replace) {
                     Ok(()) => {}
                     Err(error)
                         if error.kind() == io::ErrorKind::AlreadyExists
@@ -497,9 +509,11 @@ impl EpisodeRenderQueue {
                                 .as_ref()
                                 == Some(&master.artifact) => {}
                     Err(error) => {
-                        return Err(format!(
-                            "Cannot publish episode without replacing the destination: {error}"
-                        ));
+                        return Err(if error.kind() == io::ErrorKind::AlreadyExists {
+                            crate::export_file::exists_message(&destination)
+                        } else {
+                            format!("Cannot publish the episode: {error}")
+                        });
                     }
                 }
                 Ok((master.inspection, master.pcm_mastering))
@@ -1192,11 +1206,10 @@ fn remove_file(path: &Path) -> Result<(), String> {
 }
 
 fn require_empty(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Err("Episode destination already exists".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_error(error)),
+    if crate::export_file::is_taken(path).map_err(io_error)? {
+        return Err(crate::export_file::exists_message(path));
     }
+    Ok(())
 }
 
 fn json_error(error: serde_json::Error) -> String {
