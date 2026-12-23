@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Artboard, Document, Hotspot, find_board};
 use crate::{
-    animation_export::{ANIMATION_MAX_PIXELS, MAX_SVG_WORK_BYTES},
+    animation_export::MAX_SVG_WORK_BYTES,
     bounded_output::LimitedOutput,
     png_render::{PngPlan, encode_png},
 };

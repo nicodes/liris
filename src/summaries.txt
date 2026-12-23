@@ -12,9 +12,9 @@
 draw: new import create set add-text set-text move transform align duplicate reorder group clip combine add-live-effect set-timeline set-key set-motion-path inspect render export apply undo delete
 canvas: new import boards add-board set-board add-text set-text align distribute add-frame add-color apply-brand-kit create-component start-publication inspect render export apply undo
 photo: new import place crop resize adjust paint add-mask repair set move transform reorder create-thumbnail add-photo develop inspect render export apply undo delete
-video: new import set-timeline place-mov place-sequence add-title set-key set-span split-layer retime-clip set-camera-key set-clip-grade add-caption lanes sample inspect render bounce apply undo delete
-audio: new import place split-clip trim-clip move-clip fade-clip set-clip set-mix-track add-pattern add-note place-pattern set-tempo inspect bounce apply undo remove-clip
-sculpt: new import import-scene-glb read-scene edit-scene set-mesh apply-component-edit set-texture edit-lighting add-camera set-camera set-timeline edit-animation render path-render export export-scene-glb undo
+video: new import set-timeline place-recording place-mov place-sequence add-title set-key set-span split-layer retime-clip set-camera-key set-clip-grade add-caption lanes sample inspect render bounce build-episode render-episode apply undo delete
+audio: new import place split-clip trim-clip move-clip fade-clip set-clip set-mix-track add-pattern add-note place-pattern set-tempo inspect analyze bounce apply undo remove-clip
+sculpt: new import place read-scene edit-scene set-mesh apply-component-edit set-texture edit-lighting add-camera set-camera set-timeline edit-animation render path-render export export-scene-glb undo
 docs: new import add-paragraph set-paragraph format-text add-sheet set-cell set-range read-range format-range add-chart add-slide set-slide place-slide-picture slides import-pdf inspect render-slide export export-slides undo
 
 [shared]
@@ -158,6 +158,7 @@ view-bounds: Read the area that fits a layer, an artboard or all artwork. | zoom
 add-mix-bus: Add a mix bus. | return aux submix group
 add-note: Add a note or a drum hit to a pattern. | melody beat step sequencer music
 add-pattern: Add an empty beat or note pattern. | drum loop music compose sequencer song
+analyze: Measure loudness, levels, pitches and problems of a mix, a track or a sound file. | lufs true peak spectrum listen check hear clipping onsets quality report song music
 apply-mix-strip: Apply a saved channel strip to a track. | preset effects
 apply-waveform-sync: Move a recording into sync with a reference recording. | align waveforms camera sound
 audition-mix-range: Hear or measure a range of the mix. | listen preview loudness peak level
@@ -245,6 +246,7 @@ set-beat-sample: Use a sound sample as a beat voice. | drum instrument
 set-beat-sample-controls: Change the root key and playback of a sample voice. | drum instrument
 set-beat-synth: Set the synth sound of a beat voice. | instrument waveform oscillator envelope
 set-clip: Set the gain, mute or lock of a clip. | volume louder quieter silence loudness song music
+set-instrument: Design a layered instrument for the patterns. | synth sound bell drum pad pluck bass wind lead
 set-mix-track: Set the volume, pan, mute, solo, sends or effects of a track. | mixer gain echo delay low pass filter ducking sidechain level loudness song
 set-note: Change the pitch, time, length or velocity of a note. | shift transpose
 set-pattern: Change the name or length of a pattern. | bars
@@ -257,6 +259,7 @@ split-track-mono: Split a stereo track into left and right tracks. | channels
 stream-approved-effect: Process live PCM with a CLAP or VST3 effect. | plug-in real time
 strip-silence: Remove the silent parts of a track. | pauses quiet gate dead air
 strip-silence-tracks: List the tracks from which silence can be removed.
+test-instrument: Play one note of an instrument and measure it. | preview synth sound partials
 thin-mix-automation: Remove automation keys that are not needed. | simplify reduce
 transfer-mix-automation: Copy or move gain or pan automation. | volume track
 transfer-plugin-automation: Copy or move plug-in automation to another range.
@@ -942,13 +945,12 @@ fill-texture-channel: Fill a texture channel with one value. | roughness metalli
 fit-camera: Find a camera position that shows the whole mesh. | frame view zoom
 flatten-texture: Merge all layers of a texture.
 geometry-template: Print a ready example of procedural geometry. | vase
-import: Create a project from an OBJ or GLB mesh. | open model 3d
+import: Create a project from an OBJ mesh or a GLB scene. | open model 3d gltf blender
 import-animated-scene-glb: Create a project from an animated GLB scene. | gltf 3d
 import-dense-mesh: Import a very large OBJ mesh. | high poly scan
 import-dwg: Import a DWG drawing as a sketch. | autocad
 import-dxf: Import a DXF drawing as a sketch. | autocad
 import-sbs: Import an SBS material graph. | substance
-import-scene-glb: Create a project from a GLB scene. | gltf 3d model open
 import-stencil: Import an SVG as a stencil.
 import-texture-mask: Import a PNG as a texture mask.
 init-material: Add a material graph to the project. | procedural
@@ -974,7 +976,7 @@ path-render: Render a realistic picture with path tracing. | ray tracing global 
 path-sequence: Render animation frames with path tracing. | ray tracing
 pick-texture-layer: Find the texture layer under a pixel.
 pick-texture-ray: Find the texture layer under a point in the view.
-place: Add an OBJ or GLB mesh to a project without one. | model 3d
+place: Add an OBJ or GLB model to a scene. | insert mesh 3d gltf
 plot-sketch: Export the sketch sheet as SVG, PDF or PNG. | cad print
 preflight-dense-mesh: Check the size of a large OBJ before import. | high poly
 preview-component-edit: Preview an edit of vertices, edges or faces. | extrude bevel
@@ -1112,6 +1114,7 @@ correct-transcript-segment: Correct the text or time of a transcript segment.
 correct-transcript-word: Correct one word of a transcript.
 create-multicam: Create a multicam program from several cameras. | angles
 create-recording-proxy: Create a small proxy of a recording. | fast preview
+crop-recording: Crop a footage layer. | trim edges cut borders
 delete-marker: Delete a marker.
 duplicate-caption: Duplicate a caption. | subtitle
 edit-composition: Edit the layers inside a composition. | precomp nested
@@ -1168,9 +1171,9 @@ next-marker: Find the next marker.
 paste-attributes: Copy framing, opacity, blend and grade to other clips. | style effects
 paste-keys: Copy keyframes to another layer or time. | animation duplicate
 place-composition: Place a composition on the timeline. | precomp nested
-place-mov: Place a MOV or MP4 clip on the timeline. | footage video movie insert add under graphics
+place-mov: Place a MOV or MP4 clip on the timeline. | footage video movie insert add
 place-product-insert: Place a rendered 3D view over an episode. | sculpt overlay
-place-recording: Place a movie file of any length as a picture layer. | footage video clip import background mp4 mov
+place-recording: Place a movie file of any length as a picture layer. | footage video clip import background mp4 mov put under graphics
 place-sequence: Place a folder of numbered PNG frames as a clip. | image sequence import animation frames
 point-track-frame: Render the source frame for a point track.
 precompose: Move layers into a new composition. | nest group

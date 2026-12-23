@@ -28,7 +28,7 @@ use std::{
 };
 
 use base64::{Engine, display::Base64Display, engine::general_purpose::STANDARD};
-use png::{BitDepth, ColorType, Info, Reader, Transformations};
+use png::{BitDepth, ColorType, Reader, Transformations};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use sha2::{Digest, Sha256};
 
