@@ -150,7 +150,7 @@ class LiveCatalogTests(unittest.TestCase):
         entry = self.by_command[("canvas", "export-indd-rendition")]
         self.assertEqual(entry["usage"], "liris canvas export-indd-rendition INPUT|- GRAPHIC_UID OUTPUT|-")
         self.assertEqual([argument["name"] for argument in entry["arguments"]], ["source", "graphic", "output"])
-        self.assertEqual(entry["options"], [])
+        self.assertEqual([option["name"] for option in entry["options"]], ["--overwrite"])
         self.assertIsNone(entry["revision_guard"])
 
     def test_synopses_include_the_documented_revision_guard(self):

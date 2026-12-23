@@ -130,6 +130,7 @@ pub(super) const VERBS: &[&str] = &[
     "set-tempo-map",
     "read-beat-clock",
     "read-beat-instruments",
+    "set-instrument",
     "set-beat-sample",
     "set-beat-synth",
     "set-beat-sample-controls",

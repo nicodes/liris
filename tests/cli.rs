@@ -33380,15 +33380,16 @@ fn canvas_penpot_refresh_keeps_link_ids_and_local_overrides() {
     assert_eq!(preview["refresh"]["instances"], 1);
     assert_eq!(preview["refresh"]["retained"].as_array().unwrap().len(), 1);
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
-    for args in [vec![
-        "refresh-penpot-library",
-        PROJECT,
-        "next.penpot",
-        "--if-revision",
-        "0",
-    ]] {
-        workspace.workspace_fails("canvas", &args);
-    }
+    workspace.workspace_fails(
+        "canvas",
+        &[
+            "refresh-penpot-library",
+            PROJECT,
+            "next.penpot",
+            "--if-revision",
+            "0",
+        ],
+    );
     canvas(&[
         "refresh-penpot-library",
         PROJECT,
@@ -42816,7 +42817,6 @@ fn video_caption_merge_duplicate_and_undo_require_current_revision() {
         "1",
     ]);
     let before = fs::read(ws.0.join(PROJECT)).unwrap();
-    let help = run(&["describe", "merge-caption-with-next"]);
     ws.workspace_fails(
         "video",
         &[

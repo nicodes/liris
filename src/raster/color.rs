@@ -90,8 +90,14 @@ fn video_profile(primaries: u8, transfer: u8) -> Result<Option<ColorProfile>, St
         // Value 2 means that nobody specified them.
         1 | 2 if transfer != 8 => return Ok(None),
         1 | 2 => CicpColorPrimaries::Bt709,
-        other => CicpColorPrimaries::try_from(other)
-            .map_err(|_| format!("the color primaries {other} of the picture are unknown"))?,
+        other => match CicpColorPrimaries::try_from(other) {
+            Ok(CicpColorPrimaries::Reserved) | Err(_) => {
+                return Err(format!(
+                    "the color primaries {other} of the picture are unknown"
+                ));
+            }
+            Ok(primaries) => primaries,
+        },
     };
     Ok(Some(ColorProfile::new_from_cicp(CicpProfile {
         color_primaries,

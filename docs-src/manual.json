@@ -579,6 +579,7 @@
     "title": "Review and edit an episode",
     "workspace": "video",
     "sections": [
+      "Build an episode from one file",
       "Review an episode cut",
       "Review a proposed cut in Studio",
       "Choose a take by its words",
@@ -598,6 +599,7 @@
       "Use one channel style across projects",
       "Reuse a channel kit through episode revisions",
       "Edit graphics over an approved episode",
+      "Put your own animated drawing over a film",
       "Time a title to an approved cut",
       "Review a Sculpt insert before placing it",
       "Make an editable thumbnail from a cut",
