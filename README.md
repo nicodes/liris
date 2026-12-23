@@ -4309,6 +4309,21 @@ Liris detects the file format from its contents. It reads PCM from AIFF and acce
 
 Use native FLAC for lossless 16-bit or 24-bit integer audio. Liris checks frame integrity and the audio checksum when present. The decoded WAV asset must fit within 1 GiB. Ogg FLAC, cover art and tags are outside this import workflow. A mono 24-bit WAV may omit the final padding byte if its declared size and all samples are intact.
 
+### Place a clip on a track
+
+`place` puts a sound at a sample, and one command can give the clip its track, part, level and fades. The answer names the track.
+
+```sh
+liris audio new beat.json
+liris audio place beat.json low kick.wav --start 0 --track drums
+liris audio place beat.json low-2 kick.wav --start 24000 --track drums --to 9600 --gain-db -3 --fade-out 480
+liris audio set-mix-track beat.json audio:drums --gain-db -6
+```
+
+The first `place` answers `{"action":"place","clip":"low","length":12000,"revision":1,"start":0,"track":"drums"}`. If the track does not exist, `place` creates it. Two clips cannot overlap on one track. `--from` and `--to` choose the part of the file, in its sample frames.
+
+Without `--track`, each clip gets a new track: `audio-1`, `audio-2` and so on. An earlier edit of the mixer does not change this. In a project with a video timeline, the clip goes to the first track that is free at its time. In a batch, `place_clip` takes the same settings as `track`, `from`, `to`, `gain_db`, `fade_in`, `fade_out` and `muted`, and the answer lists the new clips in `clips`.
+
 ### Record a take
 
 In **Audio**, use **Record** to capture a microphone or MIDI input at the playhead. **Start recording** asks for device access. Stop to preview the take, save a separate WAV or MIDI event log, keep it as a single edit or discard it. The first press of **Review latest** after a concurrent save lets you check the new revision. **Keep take** saves to that revision.

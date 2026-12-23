@@ -194,7 +194,7 @@ monitor-pcm: Listen to a live PCM input with gain. | microphone
 move-clip: Move a clip to another start time. | shift position timeline
 new: Create a blank project for sound or music. | start song file
 note-tool: Quantize, arpeggiate or change many notes at once. | humanize transpose chord timing
-place: Add an audio file to the timeline. | background music sound clip import voice insert wav song
+place: Add an audio file to a track of the timeline. | background music sound clip import voice insert wav song named level fade
 place-midi: Add the notes of a MIDI file to the timeline. | music import
 place-pattern: Place a pattern in the song. | playlist arrange beat repeat
 place-sample: Add a sound sample as a clip or an instrument voice. | drum hit effect

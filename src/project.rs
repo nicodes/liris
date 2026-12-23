@@ -2112,6 +2112,15 @@ impl EditBatch {
         self.0
     }
 
+    /// The sound clips that this batch places.
+    pub fn placed_clips(&self) -> Vec<String> {
+        let placed = self.0.iter().filter_map(|change| match change {
+            Change::PlaceClip { id, .. } => Some(id.clone()),
+            _ => None,
+        });
+        placed.collect()
+    }
+
     /// The text layers that this batch writes.
     pub fn written_texts(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.0.iter().filter_map(Change::written_text).collect();
@@ -2427,6 +2436,19 @@ impl ProjectEdit {
         WavPlacement::detect(bytes, id, start)
             .map(Self::PlaceWav)
             .map_err(ProjectError::InvalidEdit)
+    }
+
+    /// Gives the new clip of a sound placement its track, part of the file, level and fades.
+    pub fn with_clip_settings(self, settings: crate::ClipSettings) -> Result<Self, ProjectError> {
+        match self {
+            Self::PlaceWav(placement) => placement
+                .with_settings(settings)
+                .map(Self::PlaceWav)
+                .map_err(ProjectError::InvalidEdit),
+            _ => Err(ProjectError::InvalidEdit(
+                "Clip settings need a placement of a sound".into(),
+            )),
+        }
     }
 
     /// Prepares an AIFF or AIFC source at a zero-based sample frame.
@@ -5071,7 +5093,7 @@ impl ProjectFile {
             ProjectEdit::PlaceWav(placement) => {
                 let mut edited = project.document.clone();
                 edited
-                    .apply_wav(placement)
+                    .place_audio_clip(placement)
                     .map_err(ProjectError::InvalidEdit)?;
                 edited
                     .reconcile_saved_tracks()

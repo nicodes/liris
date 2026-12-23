@@ -247,23 +247,78 @@ pub(super) fn import(project: &ProjectFile, args: &[String]) -> Result<Document>
 }
 
 pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
-    let [id, source, flag, start] = args else {
-        return Err(
-            "Expected liris audio place PROJECT ID SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|SOURCE.m4a|- --start N"
-                .into(),
-        );
+    let [id, source, flags @ ..] = args else {
+        return Err(format!("Expected liris audio place PROJECT {PLACE_USAGE}"));
     };
-    if flag != "--start" {
-        return Err("Audio placement requires --start N".into());
-    }
-    let start = sample_frame(start)?;
-    if is_m4a(source) {
+    let (start, settings) = place_options(flags)?;
+    let edit = if is_m4a(source) {
         let bytes = read_input(source, liris::CODEC_INPUT_MAX_BYTES, true)?;
         let recording = liris::CodecTools::discover()?.read_aac(&bytes)?;
-        return ProjectEdit::place_wav(&recording.wav, id, start)
-            .map_err(|error| error.to_string());
+        ProjectEdit::place_wav(&recording.wav, id, start)
+    } else {
+        ProjectEdit::place_audio(&read_audio(source)?, id, start)
+    };
+    edit.and_then(|edit| edit.with_clip_settings(settings))
+        .map_err(|error| error.to_string())
+}
+
+pub(super) const PLACE_USAGE: &str = "ID SOURCE.wav|SOURCE.bwf|SOURCE.aiff|SOURCE.flac|SOURCE.m4a|- --start N [--track TRACK] [--from N] [--to N] [--gain-db DB] [--fade-in N] [--fade-out N] [--muted true|false]";
+
+pub(super) fn place_descriptions() -> Vec<Value> {
+    let samples = |name: &str, scope: &str| json!({"name":name,"type":"sample-frame","required":false,"scope":scope});
+    vec![
+        json!({"name":"--start","type":"sample-frame","required":true}),
+        json!({"name":"--track","type":"audio-track-id","required":false,
+            "scope":"A track that does not exist is created. Without this option, the clip gets a new track. In a project with a timeline, it gets the first track that is free at its time."}),
+        samples("--from", "first sample of the file that the clip plays"),
+        samples("--to", "end of the part of the file that the clip plays"),
+        json!({"name":"--gain-db","type":"number","required":false,"default":0,
+            "minimum":liris::AUDIO_MIN_GAIN_DB,"maximum":liris::AUDIO_MAX_GAIN_DB}),
+        samples("--fade-in", "length of a linear fade"),
+        samples("--fade-out", "length of a linear fade"),
+        json!({"name":"--muted","type":"boolean","required":false,"default":false}),
+    ]
+}
+
+fn place_options(flags: &[String]) -> Result<(u32, liris::ClipSettings)> {
+    let mut settings = liris::ClipSettings::default();
+    let mut start = None;
+    let mut seen = Vec::new();
+    for pair in flags.chunks(2) {
+        let name = pair[0].as_str();
+        let Some(value) = pair.get(1).map(String::as_str) else {
+            return Err(format!("{name} needs a value"));
+        };
+        if seen.contains(&name) {
+            return Err(format!("Repeated option {name}"));
+        }
+        seen.push(name);
+        let frame = || {
+            sample_frame(value)
+                .map_err(|_| format!("{name}: {value} is not a whole number of sample frames"))
+        };
+        match name {
+            "--start" => start = Some(frame()?),
+            "--track" => settings.track = Some(value.to_owned()),
+            "--from" => settings.from = Some(frame()?),
+            "--to" => settings.to = Some(frame()?),
+            "--fade-in" => settings.fade_in = Some(frame()?),
+            "--fade-out" => settings.fade_out = Some(frame()?),
+            "--gain-db" => {
+                let gain = value
+                    .parse()
+                    .map_err(|_| format!("{name}: {value} is not a number"))?;
+                settings.gain_db = Some(gain);
+            }
+            "--muted" => {
+                let muted = value.parse();
+                settings.muted =
+                    Some(muted.map_err(|_| format!("{name}: {value} is not true or false"))?);
+            }
+            _ => return Err(format!("Unknown option {name}. Use {PLACE_USAGE}")),
+        }
     }
-    ProjectEdit::place_audio(&read_audio(source)?, id, start).map_err(|error| error.to_string())
+    Ok((start.ok_or("Audio placement requires --start N")?, settings))
 }
 
 pub(super) fn fade(id: &str, flags: &[String]) -> Result<Value> {
