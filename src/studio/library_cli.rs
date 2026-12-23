@@ -7,8 +7,8 @@ use unicode_normalization::UnicodeNormalization;
 use super::{ApiError, Library, NewProject, ProjectInfo, library_targets};
 use crate::{Result, argument, option};
 
-const LIST: &str = "list-projects";
-const CREATE: &str = "create-project";
+pub(super) const LIST: &str = "list-projects";
+pub(super) const CREATE: &str = "create-project";
 
 #[derive(Serialize)]
 struct LocalProject {

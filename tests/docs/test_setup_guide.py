@@ -61,12 +61,13 @@ class LiveSetupGuideTests(unittest.TestCase):
                     text=True, capture_output=True, timeout=15,
                 ).stdout
 
-            version, usage, found, verb = [
+            version, usage, found, listed, verb = [
                 run(line) for line in setup_guide.DISCOVERY.splitlines()
             ]
             self.assertTrue(version.startswith("liris "))
             self.assertIn("draw", json.loads(usage)["workspaces"])
-            self.assertGreater(json.loads(found)["count"], 0)
+            self.assertEqual(json.loads(found)["matches"][0]["command"], "draw render")
+            self.assertGreater(json.loads(listed)["count"], 0)
             self.assertEqual(json.loads(verb)["verb"], "render")
 
             for line in setup_guide.OPTIONAL_TOOLS.splitlines():
