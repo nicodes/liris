@@ -468,13 +468,13 @@ fn a_scene_shows_a_transparent_recording_over_the_film() {
     );
 
     // The recording of a scene is a source of the project, so no export replaces it.
-    let copy = folder.0.join("films here/copy.mov");
+    let copy = folder.0.join("films here/copy.mp4");
     fs::copy(&figure, &copy).unwrap();
     let error = folder.fails(&[
         "video",
         "render-episode",
         FILM,
-        "copy.mov",
+        "copy.mp4",
         "--overwrite",
         "true",
     ]);
