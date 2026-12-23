@@ -21,7 +21,7 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 image-webp = "=0.2.5"
 kurbo = "=0.13.2"
 linesweeper = "=0.5.0"
-md-5 = "=0.10.6"
+md-5 = "=0.11.0"
 memmap2 = "=0.9.12"
 moxcms = { version = "=0.8.1", default-features = false, features = ["lut"] }
 percent-encoding = "2"
