@@ -106,8 +106,13 @@ fn canvas_embedded_font_and_resolved_color_travel_through_draw_photo_and_video()
         ("docs", "export-pdf"),
     ] {
         let description = files.json(&[workspace, "describe", verb]);
-        let help = files.json(&[workspace, "help"]);
-        assert_eq!(description["syntax"], help["commands"][verb]);
+        let help = String::from_utf8(files.bytes(&[workspace, "help"], None)).unwrap();
+        assert!(help.contains(verb), "{help}");
+        let syntax = description["syntax"].as_str().unwrap();
+        assert!(
+            syntax.starts_with(&format!("liris {workspace} {verb} ")),
+            "{syntax}"
+        );
     }
 
     files.json(&["canvas", "new", design, "--width", "48", "--height", "32"]);
@@ -737,7 +742,7 @@ fn video_exact_ntsc_range_round_trips_to_audio_with_opt_in_bwf_clock() {
 
     files.reject(
         &["audio", "bounce", cut, "timed.wav", "--if-revision", "2"],
-        "Cannot write timed.wav",
+        "timed.wav already exists. Add --overwrite true",
     );
     files.reject(
         &["video", "bounce", cut, "stale.wav", "--if-revision", "1"],

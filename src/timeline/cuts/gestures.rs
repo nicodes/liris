@@ -4,7 +4,7 @@ use super::Track;
 use crate::{
     Document,
     audio::LinkedAudioEdit,
-    timeline::{LayerSpan, effective_span, layer_sequence},
+    timeline::{LayerSpan, effective_span, layer_clock, layer_clock_start},
 };
 
 #[derive(Clone, Copy)]
@@ -72,17 +72,17 @@ impl Document {
         let timeline = self.require_timeline()?;
         let layer = &self.layers[index];
         let before = effective_span(layer, timeline);
-        let sequence = layer_sequence(layer);
+        let clock = layer_clock(layer);
         let composition = layer
             .instance
             .as_ref()
             .and_then(|instance| instance.source_origin);
-        let previous_origin = sequence.map(|sequence| sequence.start).or(composition);
+        let previous_origin = clock.map(|clock| clock.start).or(composition);
         let (after, key_shift, write_span) = match target {
             SpanTarget::Set(span) => {
                 span.validate(timeline)?;
-                if let Some(sequence) = sequence {
-                    sequence.contains(span)?;
+                if let Some(clock) = clock {
+                    clock.contains(span)?;
                 }
                 (span, 0, true)
             }
@@ -138,12 +138,8 @@ impl Document {
         let layer = &mut self.layers[plan.index];
         if plan.key_shift != 0 {
             if let Some(origin) = plan.origin {
-                if let Some(sequence) = layer
-                    .raster
-                    .as_mut()
-                    .and_then(|raster| raster.sequence.as_mut())
-                {
-                    sequence.start = origin;
+                if let Some(start) = layer_clock_start(layer) {
+                    *start = origin;
                 } else if let Some(instance) = &mut layer.instance {
                     instance.source_origin = Some(origin);
                 }

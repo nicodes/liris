@@ -51,10 +51,8 @@ pub(crate) struct SetCompositionInstance {
 }
 
 pub(super) fn require_composition_layer(layer: &Layer) -> Result<(), String> {
-    if layer.pattern.is_some() || !layer.effects.is_empty() {
-        return Err(
-            "Video compositions cannot retain Draw vector pattern bindings or live filters".into(),
-        );
+    if layer.pattern.is_some() {
+        return Err("Video compositions cannot retain Draw vector pattern bindings".into());
     }
     if !valid_id(&layer.id)
         || layer.typography.is_some()
@@ -279,12 +277,8 @@ impl Document {
                 for key in &mut layer.keyframes {
                     key.frame -= start;
                 }
-                if let Some(sequence) = layer
-                    .raster
-                    .as_mut()
-                    .and_then(|raster| raster.sequence.as_mut())
-                {
-                    sequence.start -= i64::from(start);
+                if let Some(clock) = crate::timeline::layer_clock_start(&mut layer) {
+                    *clock -= i64::from(start);
                 }
                 if let Some(origin) = layer
                     .instance

@@ -12,11 +12,12 @@ use super::{
     presentation, valid_layer_id,
 };
 
-struct SvgRender<'a> {
-    blur_prefix: &'a str,
+pub(crate) struct SvgRender<'a> {
+    blur_prefix: String,
+    viewport: &'a crate::Artboard,
     motion: Option<&'a crate::timeline::motion_scene::svg::MotionSvg<'a>>,
     paints: &'a SvgPaintIds,
-    visible: &'a HashSet<&'a str>,
+    pub(crate) visible: &'a HashSet<&'a str>,
     raster_grid: Option<RasterGrid>,
 }
 
@@ -65,6 +66,22 @@ impl Matrix {
         ]);
         matrix.validate()?;
         Ok(matrix)
+    }
+
+    pub(super) fn inverse(self) -> Result<Self, String> {
+        self.validate()?;
+        let [a, b, c, d, e, f] = self.0;
+        let determinant = a * d - b * c;
+        let inverse = Self([
+            d / determinant,
+            -b / determinant,
+            -c / determinant,
+            a / determinant,
+            (c * f - d * e) / determinant,
+            (b * e - a * f) / determinant,
+        ]);
+        inverse.validate()?;
+        Ok(inverse)
     }
 
     pub(super) fn write_svg(self, output: &mut String) {
@@ -116,6 +133,19 @@ pub(super) struct Group {
         skip_serializing_if = "is_visible"
     )]
     pub(super) visible: bool,
+    /// Keys move the whole group on top of its saved transform.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) keyframes: Vec<crate::timeline::Keyframe>,
+    /// Live effects of the drawn group, in the coordinates of its parent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) effects: Vec<crate::draw_appearance::effects::LiveEffect>,
+    /// One mesh that bends all members.
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) envelope: Option<crate::envelope::GroupEnvelope>,
 }
 
 fn full_opacity(opacity: &f64) -> bool {
@@ -418,6 +448,9 @@ impl Document {
             }
         }
         self.groups.push(Group {
+            keyframes: Vec::new(),
+            effects: Vec::new(),
+            envelope: None,
             object_blend: None,
             id,
             members,
@@ -480,6 +513,12 @@ impl Document {
         }
         if group.blend != Blend::PassThrough || group.opacity != 1.0 || !group.visible {
             return Err("reset the group's blend, opacity and visibility before ungrouping".into());
+        }
+        if !group.keyframes.is_empty() {
+            return Err("remove the group's keys before ungrouping it".into());
+        }
+        if group.envelope.is_some() {
+            return Err("release or expand the group's envelope before ungrouping it".into());
         }
         hierarchy.unlocked(self, id)?;
         let parent = hierarchy.parents.get(id).copied();
@@ -696,32 +735,7 @@ impl Document {
         viewport: &crate::Artboard,
     ) -> Result<(), String> {
         let motion = self.motion_svg(viewport);
-        let mut blur_prefix = "_liris_expression_blur_".to_owned();
-        while self
-            .layers
-            .iter()
-            .any(|layer| layer.id.starts_with(&blur_prefix))
-            || self
-                .groups
-                .iter()
-                .any(|group| group.id.starts_with(&blur_prefix))
-        {
-            blur_prefix.push('_');
-        }
-        for (layer, radius) in &self.expression_blur {
-            let (x, y, width, height) = (
-                viewport.x - 128.0,
-                viewport.y - 128.0,
-                viewport.width + 256.0,
-                viewport.height + 256.0,
-            );
-            writeln!(output, "<defs><filter id=\"{blur_prefix}{layer}\" filterUnits=\"userSpaceOnUse\" x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\"><feGaussianBlur stdDeviation=\"{radius}\"/></filter></defs>")
-                .expect("write blur filter to String");
-        }
-        if let Some(motion) = &motion {
-            motion.write_defs(self, output, paints, visible, raster_grid)?;
-        }
-        if self.groups.is_empty() {
+        if self.groups.is_empty() && motion.is_none() && self.expression_blur.is_empty() {
             for layer in self
                 .layers
                 .iter()
@@ -730,15 +744,7 @@ impl Document {
                 if self.write_adjustment_marker(layer, output, raster_grid.is_some()) {
                     continue;
                 }
-                let blurred = self.start_expression_blur(layer, output, &blur_prefix);
-                if let Some(motion) = &motion {
-                    motion.write_layer(layer, output, paints, raster_grid, Matrix::IDENTITY)?;
-                } else {
-                    layer.write_svg_rendered(output, paints, raster_grid, Matrix::IDENTITY)?;
-                }
-                if blurred {
-                    output.push_str("</g>\n");
-                }
+                layer.write_svg_rendered(output, paints, raster_grid, Matrix::IDENTITY)?;
             }
             return Ok(());
         }
@@ -746,11 +752,15 @@ impl Document {
         let mut clip_index = 1;
         let render = SvgRender {
             motion: motion.as_ref(),
-            blur_prefix: &blur_prefix,
+            blur_prefix: self.unused_svg_prefix("_liris_expression_blur_"),
+            viewport,
             paints,
             visible,
             raster_grid,
         };
+        if let Some(motion) = &motion {
+            motion.write_shared(self, &hierarchy, output, &mut clip_index, &render)?;
+        }
         for root in hierarchy.roots(self)? {
             self.write_svg_node(
                 output,
@@ -759,6 +769,7 @@ impl Document {
                 &mut clip_index,
                 &render,
                 Matrix::IDENTITY,
+                false,
             )?;
         }
         Ok(())
@@ -785,16 +796,82 @@ impl Document {
         true
     }
 
-    fn start_expression_blur(&self, layer: &Layer, output: &mut String, prefix: &str) -> bool {
-        if !self.expression_blur.contains_key(&layer.id) {
-            return false;
+    /// Adds underscores until no layer or group ID starts with the prefix.
+    pub(crate) fn unused_svg_prefix(&self, prefix: &str) -> String {
+        let mut prefix = prefix.to_owned();
+        while self
+            .layers
+            .iter()
+            .map(|layer| &layer.id)
+            .chain(self.groups.iter().map(|group| &group.id))
+            .any(|id| id.starts_with(&prefix))
+        {
+            prefix.push('_');
         }
-        writeln!(output, "<g filter=\"url(#{prefix}{})\">", layer.id)
-            .expect("write blur group to String");
-        true
+        prefix
     }
 
-    fn write_svg_node(
+    /// Opens the blur of one picture. The filter covers the artboard and what blurs into it.
+    fn open_expression_blur(
+        &self,
+        id: &str,
+        output: &mut String,
+        render: &SvgRender<'_>,
+        parent: Matrix,
+    ) -> Result<bool, String> {
+        let Some(radius) = self.expression_blur.get(id) else {
+            return Ok(false);
+        };
+        let [left, top, right, bottom] =
+            crate::timeline::motion_scene::svg::region(render.viewport, parent)?;
+        let (x, y) = (left - 128.0, top - 128.0);
+        let (width, height) = (right - left + 256.0, bottom - top + 256.0);
+        let prefix = &render.blur_prefix;
+        writeln!(output, "<defs><filter id=\"{prefix}{id}\" filterUnits=\"userSpaceOnUse\" x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\"><feGaussianBlur stdDeviation=\"{radius}\"/></filter></defs>\n<g filter=\"url(#{prefix}{id})\">")
+            .expect("write blur to String");
+        Ok(true)
+    }
+
+    /// Paints a layer or a group with all its effects. Each effect works on the whole picture.
+    /// A matte source paints only when `as_source` is set.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_svg_node(
+        &self,
+        output: &mut String,
+        hierarchy: &Hierarchy<'_>,
+        id: &str,
+        clip_index: &mut usize,
+        render: &SvgRender<'_>,
+        parent: Matrix,
+        as_source: bool,
+    ) -> Result<(), String> {
+        if !render.visible.contains(id)
+            || (!as_source && render.motion.is_some_and(|motion| motion.is_source(id)))
+        {
+            return Ok(());
+        }
+        let node = hierarchy.nodes[id];
+        if let Node::Layer(index) = node {
+            let layer = &self.layers[index];
+            if !layer.visible
+                || self.write_adjustment_marker(layer, output, render.raster_grid.is_some())
+            {
+                return Ok(());
+            }
+        }
+        let blurred = self.open_expression_blur(id, output, render, parent)?;
+        let (opened, parent) = match render.motion {
+            Some(motion) => motion.open(self, node, output, render.visible, parent, as_source)?,
+            None => (0, parent),
+        };
+        self.write_svg_picture(output, hierarchy, id, clip_index, render, parent)?;
+        for _ in 0..opened + usize::from(blurred) {
+            output.push_str("</g>\n");
+        }
+        Ok(())
+    }
+
+    fn write_svg_picture(
         &self,
         output: &mut String,
         hierarchy: &Hierarchy<'_>,
@@ -803,26 +880,19 @@ impl Document {
         render: &SvgRender<'_>,
         parent: Matrix,
     ) -> Result<(), String> {
-        if !render.visible.contains(id) {
-            return Ok(());
-        }
         let paints = render.paints;
-        match hierarchy.nodes[id] {
+        let node = hierarchy.nodes[id];
+        if let Node::Group(index) = node {
+            paints.open_effects(output, id, &self.groups[index].blend);
+        }
+        match node {
             Node::Layer(index) => {
-                let layer = &self.layers[index];
-                if layer.visible
-                    && !self.write_adjustment_marker(layer, output, render.raster_grid.is_some())
-                {
-                    let blurred = self.start_expression_blur(layer, output, render.blur_prefix);
-                    if let Some(motion) = render.motion {
-                        motion.write_layer(layer, output, paints, render.raster_grid, parent)?;
-                    } else {
-                        layer.write_svg_rendered(output, paints, render.raster_grid, parent)?;
-                    }
-                    if blurred {
-                        output.push_str("</g>\n");
-                    }
-                }
+                self.layers[index].write_svg_rendered(
+                    output,
+                    paints,
+                    render.raster_grid,
+                    parent,
+                )?;
             }
             Node::Group(index) => {
                 let group = &self.groups[index];
@@ -874,7 +944,9 @@ impl Document {
                 }
                 for member in &group.members {
                     if Some(member) != group.clip.as_ref() {
-                        self.write_svg_node(output, hierarchy, member, clip_index, render, world)?;
+                        self.write_svg_node(
+                            output, hierarchy, member, clip_index, render, world, false,
+                        )?;
                     }
                 }
                 if let Some(mask) = painted_mask {
@@ -886,6 +958,7 @@ impl Document {
                     }
                 }
                 output.push_str("  </g>\n");
+                paints.close_effects(output, id);
             }
         }
         Ok(())
@@ -900,11 +973,7 @@ impl Layer {
         raster_grid: Option<RasterGrid>,
         parent: Matrix,
     ) -> Result<(), String> {
-        let filter = paints.effects.get(&self.id);
-        if let Some(id) = filter {
-            writeln!(output, "  <g filter=\"url(#{id})\">")
-                .expect("writing to a String is infallible");
-        }
+        paints.open_effects(output, &self.id, &self.blend);
         let fixed_stroke = raster_grid.is_some() && self.uses_document_stroke();
         if let Some(fill) = raster_grid.and_then(|grid| grid.thin_rectangle(self, parent)) {
             let _ = write!(
@@ -933,9 +1002,7 @@ impl Layer {
             self.write_fixed_stroke(output, parent, false)?;
             output.push_str("  </g>\n");
         }
-        if filter.is_some() {
-            output.push_str("  </g>\n");
-        }
+        paints.close_effects(output, &self.id);
         Ok(())
     }
 
@@ -1157,7 +1224,7 @@ mod tests {
             json!({"op":"ungroup","id":"g"}),
             json!({"op":"clip","id":"g","mask":"two"}),
             json!({"op":"delete","id":"two"}),
-            json!({"op":"reorder","id":"three","index":1}),
+            json!({"op":"reorder","id":"three","inside":"g"}),
             json!({"op":"duplicate","id":"two","new_id":"another"}),
             json!({"op":"group","id":"g","members":["three","four"]}),
             json!({"op":"group","id":"outer","members":["one","three"]}),

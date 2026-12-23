@@ -14,8 +14,8 @@ const VERSION: u32 = 0xA280_5140;
 impl WavDepth {
     /// Largest stereo AIFF/AIFC bounce duration in sample frames at this depth.
     pub const fn max_aiff_frames(self) -> u32 {
-        ((crate::MAX_FILE_BYTES as usize - self.aiff_header_bytes()) / (2 * self.sample_bytes()))
-            as u32
+        ((super::AUDIO_EXPORT_MAX_BYTES as usize - self.aiff_header_bytes())
+            / (2 * self.sample_bytes())) as u32
     }
 
     const fn aiff_header_bytes(self) -> usize {
@@ -94,7 +94,7 @@ fn common(bytes: &[u8], compressed: bool) -> Result<(Format, bool), String> {
 
 fn parse(bytes: &[u8]) -> Result<(Format, &[u8], bool), String> {
     if bytes.len() > AIFF_IMPORT_MAX_BYTES {
-        return Err("AIFF input exceeds the 16 MiB limit".into());
+        return Err("AIFF input exceeds the 1 GiB limit".into());
     }
     if bytes.len() < 12
         || !bytes.starts_with(b"FORM")
@@ -364,12 +364,14 @@ mod tests {
             }
             let maximum = depth.max_aiff_frames() as u64 * 2 * depth.sample_bytes() as u64
                 + depth.aiff_header_bytes() as u64;
-            assert!(maximum <= crate::MAX_FILE_BYTES);
-            assert!(maximum + (2 * depth.sample_bytes()) as u64 > crate::MAX_FILE_BYTES);
+            assert!(maximum <= super::super::AUDIO_EXPORT_MAX_BYTES);
             assert!(
-                doc.bounce_aiff_with_depth(None, Some(depth.max_aiff_frames() + 1), depth)
+                maximum + (2 * depth.sample_bytes()) as u64 > super::super::AUDIO_EXPORT_MAX_BYTES
+            );
+            assert!(
+                doc.bounce_aiff_with_depth(None, Some(super::super::AUDIO_MAX_END + 1), depth)
                     .unwrap_err()
-                    .contains("frame output limit")
+                    .contains("sample frames")
             );
         }
     }

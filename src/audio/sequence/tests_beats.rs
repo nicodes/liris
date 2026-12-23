@@ -29,9 +29,8 @@ fn fixture(rate: u32, playback: SamplePlayback) -> Document {
             &sample,
             "keys",
             BeatSampleOptions {
-                name: "Stereo markers".into(),
-                root_key: 60,
-                playback,
+                release_ms: 0.0,
+                ..BeatSampleOptions::new("Stereo markers", 60, playback)
             },
         )
         .unwrap(),

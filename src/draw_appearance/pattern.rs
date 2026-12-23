@@ -386,6 +386,9 @@ impl Document {
             self.append(layer)?;
         }
         self.groups.push(Group {
+            keyframes: Vec::new(),
+            effects: Vec::new(),
+            envelope: None,
             object_blend: None,
             id: edit.id,
             members,

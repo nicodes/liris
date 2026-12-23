@@ -33,7 +33,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         } else {
             "Review the saved clip gain or preview and render its active gain into a new native float32 source. Render preserves the full source's sample positions, the clip trim, both fades, and track processing. The original asset stays embedded."
         },
-        "limits":"Gain from -144 to 36 dB. Render requires nonzero, enabled gain on an unlocked, unlinked clip without a retimed or approved effect source. Native float32 WAV limit 16 MiB.",
+        "limits":"Gain from -144 to 36 dB. Render requires nonzero, enabled gain on an unlocked, unlinked clip without a retimed or approved effect source. Native float32 WAV limit 1 GiB.",
         "examples":[format!("liris audio {verb} session.json voice{} --if-revision 6",if edit{" --delta-db -1"}else{""})],
     }))
 }

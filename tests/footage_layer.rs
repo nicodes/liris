@@ -1,0 +1,409 @@
+//! Linked footage as a picture layer. Each source picture spells its own frame number.
+use std::{
+    fs,
+    io::{Cursor, Write},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use serde_json::{Value, json};
+
+const WIDTH: usize = 80;
+const HEIGHT: usize = 40;
+const BITS: usize = 10;
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    /// Without a local FFmpeg there is nothing to test.
+    fn new() -> Option<(Self, PathBuf)> {
+        let ffmpeg = std::env::var_os("LIRIS_FFMPEG")
+            .map(PathBuf::from)
+            .filter(|_| liris::CodecTools::discover().is_ok());
+        let Some(ffmpeg) = ffmpeg else {
+            eprintln!("Footage layers require the optional local FFmpeg environment");
+            return None;
+        };
+        let directory =
+            std::env::temp_dir().join(format!("footage-layer-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        Some((Self(fs::canonicalize(directory).unwrap()), ffmpeg))
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_liris"))
+            .current_dir(&self.0)
+            .env_remove("LIRIS_MEDIA_ROOT")
+            .env("LIRIS_PREFERENCES_FILE", self.0.join("preferences.json"))
+            .arg("video")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn video(&self, args: &[&str]) -> Value {
+        let output = self.run(args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn refused(&self, args: &[&str], reason: &str) {
+        let output = self.run(args);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(reason),
+            "{args:?}: {error}"
+        );
+    }
+
+    fn project(&self, fps: &str, frames: &str) {
+        self.video(&["new", "edit.json", "--width", "80", "--height", "40"]);
+        self.video(&[
+            "set-timeline",
+            "edit.json",
+            "--fps",
+            fps,
+            "--frames",
+            frames,
+        ]);
+    }
+
+    fn frame(&self, frame: u32) -> Picture {
+        let name = format!("still-{}.png", uuid::Uuid::new_v4());
+        self.video(&["render", "edit.json", &name, "--frame", &frame.to_string()]);
+        Picture::read(&self.0.join(name))
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Picture(Vec<u8>);
+
+impl Picture {
+    fn read(path: &Path) -> Self {
+        let mut reader = png::Decoder::new(Cursor::new(fs::read(path).unwrap()))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((info.width as usize, info.height as usize), (WIDTH, HEIGHT));
+        Self(pixels)
+    }
+
+    fn at(&self, x: usize, y: usize) -> [u8; 4] {
+        self.0[(y * WIDTH + x) * 4..][..4].try_into().unwrap()
+    }
+
+    /// Reads the frame number from the row of light and dark columns.
+    fn number(&self) -> u32 {
+        (0..BITS)
+            .map(|bit| u32::from(self.at(bit * 8 + 4, 20)[0] > 128) << bit)
+            .sum()
+    }
+}
+
+/// Encodes numbered pictures with reordered frames and short groups.
+fn recording(directory: &Path, ffmpeg: &Path, name: &str, fps: &str, frames: u32) {
+    let raw = directory.join("numbers.rgb");
+    let mut file = std::io::BufWriter::new(fs::File::create(&raw).unwrap());
+    for frame in 0..frames {
+        let row: Vec<u8> = (0..WIDTH)
+            .flat_map(|x| [if frame >> (x / 8) & 1 == 1 { 235 } else { 20 }; 3])
+            .collect();
+        file.write_all(&row.repeat(HEIGHT)).unwrap();
+    }
+    drop(file);
+    let output = Command::new(ffmpeg)
+        .args(["-v", "error", "-f", "rawvideo", "-pixel_format", "rgb24"])
+        .args(["-video_size", "80x40", "-framerate", fps, "-i"])
+        .arg(&raw)
+        .args(["-c:v", "libx264", "-crf", "4", "-g", "25", "-bf", "3"])
+        .args(["-pix_fmt", "yuv420p"])
+        .arg(directory.join(name))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    fs::remove_file(raw).unwrap();
+}
+
+#[test]
+fn footage_shows_the_exact_source_picture_on_every_frame() {
+    let Some((space, ffmpeg)) = Workspace::new() else {
+        return;
+    };
+    recording(&space.0, &ffmpeg, "numbers.mp4", "60", 240);
+    space.project("60", "120");
+    let placed = space.video(&[
+        "place-recording",
+        "edit.json",
+        "shot",
+        "numbers.mp4",
+        "--start",
+        "4",
+        "--from",
+        "70",
+        "--to",
+        "169",
+    ]);
+    assert_eq!(placed["recording"], "numbers");
+    assert_eq!(
+        [
+            &placed["start"],
+            &placed["end"],
+            &placed["from"],
+            &placed["to"]
+        ],
+        [&json!(4), &json!(104), &json!(70), &json!(169)]
+    );
+    assert_eq!(placed["recording_frames"], 240);
+    space.video(&["render", "edit.json", "frames", "--format", "sequence"]);
+    for frame in 0..120_u32 {
+        let picture = Picture::read(&space.0.join(format!("frames/frame_{:05}.png", frame + 1)));
+        if (4..104).contains(&frame) {
+            assert_eq!(picture.number(), frame + 66, "frame {frame}");
+        } else {
+            assert_eq!(picture.at(4, 20)[3], 0, "frame {frame}");
+        }
+    }
+    // A still starts its own decoder in the middle of a group.
+    for frame in [4, 37, 103] {
+        assert_eq!(space.frame(frame).number(), frame + 66);
+    }
+    let bytes = fs::metadata(space.0.join("edit.json")).unwrap().len();
+    assert!(bytes < 40_000, "the project holds {bytes} bytes");
+}
+
+#[test]
+fn footage_follows_cuts_masks_and_compositions() {
+    let Some((space, ffmpeg)) = Workspace::new() else {
+        return;
+    };
+    recording(&space.0, &ffmpeg, "numbers.mp4", "60", 120);
+    space.project("60", "150");
+    space.video(&[
+        "place-recording",
+        "edit.json",
+        "shot",
+        "numbers.mp4",
+        "--from",
+        "20",
+        "--frames",
+        "60",
+    ]);
+    space.video(&[
+        "split-layer",
+        "edit.json",
+        "shot",
+        "second",
+        "--frame",
+        "30",
+    ]);
+    space.video(&["move-span", "edit.json", "second", "--start", "50"]);
+    assert_eq!(space.frame(29).number(), 49);
+    assert_eq!(space.frame(50).number(), 50);
+    space.video(&["slip", "edit.json", "second", "--frames", "10"]);
+    assert_eq!(space.frame(50).number(), 60);
+    space.video(&[
+        "set-span",
+        "edit.json",
+        "second",
+        "--start",
+        "45",
+        "--end",
+        "80",
+    ]);
+    assert_eq!(space.frame(45).number(), 55);
+    space.refused(
+        &[
+            "set-span",
+            "edit.json",
+            "second",
+            "--start",
+            "45",
+            "--end",
+            "150",
+        ],
+        "exceeds its source",
+    );
+    space.refused(
+        &[
+            "remove-recording",
+            "edit.json",
+            "numbers",
+            "--if-revision",
+            "6",
+        ],
+        "used by footage layer",
+    );
+
+    // Half speed, placed in a batch and changed later. Every picture shows twice.
+    space.video(&["apply", "edit.json", r#"[
+        {"op":"place_recording","id":"slow","recording":"numbers","start":90,"from":100,"to":109,"rate":50}
+    ]"#]);
+    assert_eq!(
+        [93, 109].map(|frame| space.frame(frame).number()),
+        [101, 109]
+    );
+    space.video(&["retime-clip", "edit.json", "slow", "--rate", "200"]);
+    assert_eq!(
+        [90, 94].map(|frame| space.frame(frame).number()),
+        [100, 108]
+    );
+    assert_eq!(space.frame(95).at(4, 20)[3], 0);
+    space.refused(
+        &[
+            "retime-clip",
+            "edit.json",
+            "slow",
+            "--rate",
+            "50",
+            "--duration",
+            "whole-frames",
+        ],
+        "no duration",
+    );
+
+    // Half opacity, inside a clip group, inside a composition that starts later.
+    space.video(&[
+        "apply",
+        "edit.json",
+        r#"[
+        {"op":"delete","id":"second"},{"op":"delete","id":"slow"},
+        {"op":"set","id":"shot","opacity":0.5},
+        {"op":"create","id":"window","kind":"rectangle","x":16,"y":0,"width":64,"height":40},
+        {"op":"group","id":"masked","members":["shot","window"]},
+        {"op":"clip","id":"masked","mask":"window"}
+    ]"#,
+    ]);
+    let picture = space.frame(9);
+    assert_eq!(picture.at(4, 20)[3], 0);
+    assert_eq!(picture.at(36, 20)[3], 128);
+    assert_eq!(picture.number() >> 2, 29 >> 2);
+
+    // The same clip and mask inside a composition that starts at frame 40.
+    space.video(&["undo", "edit.json"]);
+    space.video(&["delete", "edit.json", "second"]);
+    space.video(&["delete", "edit.json", "slow"]);
+    space.video(&[
+        "precompose",
+        "edit.json",
+        "scene",
+        "scene-1",
+        "--layer",
+        "shot",
+        "--name",
+        "Scene",
+    ]);
+    space.video(&["move-span", "edit.json", "scene-1", "--start", "40"]);
+    assert_eq!(space.frame(49).number(), 29);
+    space.video(&[
+        "edit-composition",
+        "edit.json",
+        "scene",
+        r#"[
+        {"op":"create","id":"window","kind":"rectangle","x":16,"y":0,"width":64,"height":40},
+        {"op":"group","id":"masked","members":["shot","window"]},
+        {"op":"clip","id":"masked","mask":"window"}
+    ]"#,
+    ]);
+    let picture = space.frame(49);
+    assert_eq!(picture.at(4, 20)[3], 0);
+    assert_eq!(picture.number(), 29 >> 2 << 2);
+}
+
+#[test]
+fn footage_keeps_time_when_frame_rates_differ_and_explains_missing_files() {
+    let Some((space, ffmpeg)) = Workspace::new() else {
+        return;
+    };
+    recording(&space.0, &ffmpeg, "slow.mp4", "24000/1001", 100);
+    space.project("60", "200");
+    space.video(&[
+        "place-recording",
+        "edit.json",
+        "shot",
+        "slow.mp4",
+        "--from",
+        "50",
+    ]);
+    for frame in [0_u32, 1, 2, 3, 77, 141] {
+        let expected = f64::from(frame + 50) / 60.0 * 24_000.0 / 1001.0;
+        assert_eq!(space.frame(frame).number(), expected as u32, "{frame}");
+    }
+    let film = space.0.join("slow.mp4");
+    let away = space.0.join("elsewhere");
+    fs::create_dir(&away).unwrap();
+    fs::rename(&film, away.join("slow.mp4")).unwrap();
+    space.refused(
+        &["render", "edit.json", "gone.png", "--frame", "3"],
+        "--media-root",
+    );
+    space.video(&[
+        "render",
+        "edit.json",
+        "found.png",
+        "--frame",
+        "3",
+        "--media-root",
+        "elsewhere",
+    ]);
+    let mut bytes = fs::read(away.join("slow.mp4")).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&film, bytes).unwrap();
+    space.refused(
+        &["render", "edit.json", "changed.png", "--frame", "3"],
+        "has changed",
+    );
+    space.refused(&["place-recording", "edit.json", "two", "other"], "slow");
+}
+
+#[test]
+fn footage_plays_backward_and_shows_a_part_of_the_picture() {
+    let Some((space, ffmpeg)) = Workspace::new() else {
+        return;
+    };
+    recording(&space.0, &ffmpeg, "numbers.mp4", "60", 200);
+    space.project("60", "120");
+    let placed = space.video(&[
+        "place-recording",
+        "edit.json",
+        "shot",
+        "numbers.mp4",
+        "--from",
+        "50",
+        "--to",
+        "149",
+        "--reverse",
+        "true",
+    ]);
+    assert_eq!([&placed["from"], &placed["to"]], [&json!(149), &json!(50)]);
+    space.video(&["render", "edit.json", "frames", "--format", "sequence"]);
+    for frame in 0..100_u32 {
+        let picture = Picture::read(&space.0.join(format!("frames/frame_{:05}.png", frame + 1)));
+        assert_eq!(picture.number(), 149 - frame, "frame {frame}");
+    }
+    // The other direction shows the same range.
+    space.video(&["retime-clip", "edit.json", "shot", "--rate", "50"]);
+    assert_eq!(space.frame(0).number(), 50);
+    assert_eq!(space.frame(100).number(), 100);
+
+    // The right half keeps its place. Then it fills the board.
+    space.video(&["crop-recording", "edit.json", "shot", "40,0,40,40"]);
+    let half = space.frame(100);
+    assert_eq!(half.at(36, 20)[3], 0);
+    assert_eq!(half.number() >> 5, 100 >> 5);
+    space.refused(
+        &["crop-recording", "edit.json", "shot", "40,0,41,40"],
+        "80x40",
+    );
+    space.video(&["crop-recording", "edit.json", "shot", "none"]);
+    assert_eq!(space.frame(100).number(), 100);
+}

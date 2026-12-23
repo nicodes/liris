@@ -529,6 +529,9 @@ impl Build {
                 return Ok(None);
             }
             self.doc.groups.push(Group {
+                keyframes: Vec::new(),
+                effects: Vec::new(),
+                envelope: None,
                 object_blend: None,
                 id: native.clone(),
                 members,
@@ -1077,6 +1080,9 @@ impl Build {
             ..original.clone()
         };
         doc.groups.push(Group {
+            keyframes: Vec::new(),
+            effects: Vec::new(),
+            envelope: None,
             object_blend: None,
             id: root_node,
             visible: true,

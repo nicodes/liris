@@ -6,7 +6,8 @@ use std::{
 use md5::{Digest, Md5};
 use rusty_flac::{EncodedFrame, Encoder, FrameDecoder};
 
-use crate::{MAX_FILE_BYTES, bounded_output::LimitedOutput};
+use super::AUDIO_EXPORT_MAX_BYTES;
+use crate::bounded_output::LimitedOutput;
 
 use super::{
     WAV_IMPORT_MAX_BYTES,
@@ -18,7 +19,7 @@ mod framing;
 pub const FLAC_IMPORT_MAX_BYTES: usize = WAV_IMPORT_MAX_BYTES;
 pub(super) const BLOCK: u32 = 4096;
 const SAMPLE_RATE_ERROR: &str = "FLAC sample rate must be exactly 44.1 or 48 kHz";
-const NORMALIZED_LIMIT: &str = "normalized FLAC audio exceeds the 16 MiB WAV asset limit";
+const NORMALIZED_LIMIT: &str = "normalized FLAC audio exceeds the 1 GiB WAV asset limit";
 
 impl WavDepth {
     /// Largest allowed stereo FLAC bounce in sample frames, or zero for float.
@@ -32,7 +33,7 @@ impl WavDepth {
 
 pub(super) fn normalize(bytes: &[u8]) -> Result<Wave, String> {
     if bytes.len() > FLAC_IMPORT_MAX_BYTES {
-        return Err("FLAC exceeds the 16 MiB input byte limit".into());
+        return Err("FLAC exceeds the 1 GiB input byte limit".into());
     }
     let (info, mut data) = framing::stream(bytes)?;
     let channels = info.channels as usize;
@@ -147,7 +148,7 @@ impl Bounce {
             Encoder::new(format.sample_rate, u32::from(format.channels), bits).map_err(codec)?;
         encoder.set_compression_level(2);
         encoder.set_block_size(BLOCK).map_err(codec)?;
-        let mut output = LimitedOutput::new(MAX_FILE_BYTES, "FLAC bounce");
+        let mut output = LimitedOutput::new(AUDIO_EXPORT_MAX_BYTES, "FLAC bounce");
         output
             .write_all(&encoder.stream_info_placeholder().stream_header())
             .map_err(|error| error.to_string())?;

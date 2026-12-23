@@ -44,7 +44,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "set-expression" => (
             "LAYER PROPERTY FORMULA [--if-revision N]",
             "lamp opacity 'value + 0.15*sin(time*pi)'",
-            "Set Gaussian blur before binding its radius.",
+            "Bind a formula to a property of a layer or a group. On a group, x and y are offsets from its saved place. Set Gaussian blur before binding its radius.",
             vec![layer(), property(), argument("formula", "expression", true)],
             vec![revision(false)],
         ),
@@ -58,7 +58,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "set-blur" => (
             "LAYER RADIUS|none [--if-revision N]",
             "lamp 4",
-            "Set Gaussian standard deviation in pixels. Use none to remove the effect and its expression.",
+            "Set Gaussian standard deviation in pixels, on a layer, a group, a symbol or a composition. The whole picture blurs as one. Use none to remove the effect and its expression.",
             vec![
                 layer(),
                 json!({

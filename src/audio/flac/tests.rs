@@ -100,7 +100,7 @@ fn detects_bad_metadata_crc_declared_length_truncation_and_md5() {
         "before the final frame",
     );
     check(&|bytes| bytes[25] += 1, "frame count");
-    check(&|bytes| bytes[21] |= 0x0f, "16 MiB WAV asset");
+    check(&|bytes| bytes[21] |= 0x0f, "1 GiB WAV asset");
     let (info, frames) = framing::stream(&source).unwrap();
     let (_, second) = FrameDecoder::new(info)
         .unwrap()
@@ -159,18 +159,13 @@ fn streamed_mix_matches_wav_and_honors_bounds_at_both_depths() {
             output
         );
         assert_eq!(
-            normalize(&output).unwrap().bytes.as_slice(),
+            normalize(&output).unwrap().bytes[..],
             doc.bounce_wav_with_depth(start, end, depth).unwrap()
         );
         let limit = doc
-            .bounce_flac_with_depth(None, Some(depth.max_flac_frames() + 1), depth)
+            .bounce_flac_with_depth(None, Some(crate::AUDIO_MAX_END + 1), depth)
             .unwrap_err();
-        let expected = if depth == WavDepth::Pcm16 {
-            "sample frames"
-        } else {
-            "frame output limit"
-        };
-        assert!(limit.contains(expected), "{limit}");
+        assert!(limit.contains("sample frames"), "{limit}");
     }
     assert!(
         doc.bounce_flac_with_depth(None, None, WavDepth::Float32)

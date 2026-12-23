@@ -974,8 +974,6 @@ pub(super) fn prototype_export_help() -> Value {
 }
 
 pub(super) fn export_prototype(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
-    use std::io::Write as _;
-
     let (target, start) = match args {
         [target] => (target, None),
         [target, flag, start] if flag == "--start" => (target, Some(start.as_str())),
@@ -983,11 +981,7 @@ pub(super) fn export_prototype(snapshot: &Snapshot, args: &[String]) -> Result<O
     };
     if target == "-" {
         let html = snapshot.document.export_prototype_html(start)?;
-        std::io::stdout()
-            .lock()
-            .write_all(&html)
-            .map_err(|error| error.to_string())?;
-        return Ok(None);
+        return crate::write_binary_stdout(&html);
     }
     let path = Path::new(target);
     if !path
@@ -1150,8 +1144,6 @@ pub(super) fn palette_help() -> Value {
 }
 
 pub(super) fn export_colors(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
-    use std::io::Write as _;
-
     let [target, flags @ ..] = args else {
         return Err("Provide OUTPUT.json, OUTPUT.css or - for stdout".into());
     };
@@ -1188,11 +1180,7 @@ pub(super) fn export_colors(snapshot: &Snapshot, args: &[String]) -> Result<Opti
     };
     if target == "-" {
         let bytes = snapshot.document.export_colors(format, collection)?;
-        std::io::stdout()
-            .lock()
-            .write_all(&bytes)
-            .map_err(|error| error.to_string())?;
-        return Ok(None);
+        return crate::write_binary_stdout(&bytes);
     }
     let name = match format {
         liris::ColorFormat::Dtcg => "dtcg",

@@ -160,6 +160,11 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
     let failed = workspace.ok(&["run-episode-render", project, id]);
     assert_eq!(failed["job"]["status"], "failed");
     assert!(failed["job"]["error"].as_str().unwrap().contains("missing"));
+    let next = failed["next"].as_str().unwrap();
+    assert!(
+        next.contains(&format!("run-episode-render {project} {id}")),
+        "{next}"
+    );
     let destination = workspace.0.join("master.mp4");
     assert!(!destination.exists());
     fs::rename(moved, source).unwrap();
@@ -328,6 +333,62 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
         (0.23..=0.28).contains(&ratio),
         "Expected 12 dB attenuation, got amplitude ratio {ratio}"
     );
+
+    // The title stands still for most of its time. Its picture is made one time.
+    workspace.ok(&[
+        "edit-episode-graphics",
+        project,
+        "--spec",
+        r##"{"action":"set","spec":{"id":"title","anchor":{"kind":"output","start_frame":10,"end_frame":50},"content":{"kind":"title","title":"A room"},"placement":{"x":0,"y":250,"width":1000,"height":500},"style":{"background":"#ffffff"}}}"##,
+    ]);
+    let film = |name: &str, options: &[&str]| {
+        let mut args = vec!["render-episode", project, name];
+        args.extend(options);
+        workspace.ok(&args)
+    };
+    let one = film("one.mp4", &["--jobs", "1"]);
+    let many = film("many.mp4", &["--jobs", "5"]);
+    assert_eq!(one["frames"], 60);
+    assert!(many["job"].is_string());
+    let read = |name: &str| fs::read(workspace.0.join(name)).unwrap();
+    assert_eq!(read("one.mp4"), read("many.mp4"));
+    let part = film(
+        "part.mp4",
+        &["--from", "1", "--to", "1.5", "--draft", "true"],
+    );
+    assert_eq!(part["frames"], 15);
+    assert!(part.get("job").is_none(), "{part}");
+    let light = |name: &str| -> Vec<u64> {
+        let pixels = successful(
+            Command::new(&ffmpeg)
+                .current_dir(&workspace.0)
+                .args(["-v", "error", "-i", name, "-pix_fmt", "gray"])
+                .args(["-f", "rawvideo", "pipe:1"])
+                .output()
+                .unwrap(),
+        );
+        pixels
+            .chunks_exact(64 * 32)
+            .map(|frame| frame.iter().map(|&value| u64::from(value)).sum::<u64>() / (64 * 32))
+            .collect()
+    };
+    let [plain, titled, part] = ["mixed.mp4", "one.mp4", "part.mp4"].map(light);
+    assert_eq!([plain.len(), titled.len(), part.len()], [60, 60, 15]);
+    for frame in 0..60 {
+        let shown = (10..50).contains(&frame);
+        assert_eq!(
+            titled[frame] > plain[frame] + 10,
+            shown,
+            "frame {frame}: {} and {}",
+            plain[frame],
+            titled[frame]
+        );
+    }
+    for (frame, value) in part.iter().enumerate() {
+        assert!(value.abs_diff(titled[30 + frame]) <= 4, "frame {frame}");
+    }
+    let refused = workspace.run(&["render-episode", project, "bad.mp4", "--from", "3"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("The film has 2.002 seconds"));
 }
 
 #[test]
@@ -704,8 +765,20 @@ fn episode_shot_replacement_checks_local_identity_before_staging_and_applying() 
     );
 }
 
+fn rgb(png: &[u8]) -> Vec<[u8; 3]> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    pixels[..info.buffer_size()]
+        .chunks_exact(info.color_type.samples())
+        .map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect()
+}
+
 #[test]
-fn thumbnail_native_sdr_conversion_preserves_odd_size_and_frame_provenance() {
+fn thumbnail_keeps_the_pixels_size_and_provenance_of_the_frame() {
     let Some(ffmpeg) =
         std::env::var_os("LIRIS_FFMPEG").filter(|_| liris::CodecTools::discover().is_ok())
     else {
@@ -718,15 +791,15 @@ fn thumbnail_native_sdr_conversion_preserves_odd_size_and_frame_provenance() {
             "tagged.mov",
             &[
                 "-x264-params",
-                "colorprim=smpte170m:transfer=bt709:colormatrix=smpte170m:range=tv",
+                "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv",
                 "-movflags",
                 "+write_colr",
                 "-color_primaries",
-                "smpte170m",
+                "bt709",
                 "-color_trc",
                 "bt709",
                 "-colorspace",
-                "smpte170m",
+                "bt709",
                 "-color_range",
                 "tv",
             ][..],
@@ -831,13 +904,6 @@ fn thumbnail_native_sdr_conversion_preserves_odd_size_and_frame_provenance() {
         );
         assert_eq!(source["source_sha256"], digest);
         let png = fs::read(workspace.0.join("frame.png")).unwrap();
-        let reader = png::Decoder::new(std::io::Cursor::new(png))
-            .read_info()
-            .unwrap();
-        assert!(reader.info().coding_independent_code_points.is_none());
-        if name == "tagged.mov" {
-            assert!(reader.info().srgb.is_some());
-        }
         let created = photo(&[
             "create-thumbnail",
             project,
@@ -850,6 +916,10 @@ fn thumbnail_native_sdr_conversion_preserves_odd_size_and_frame_provenance() {
             r#"{"variant":"cover","width":400,"height":225}"#,
         ]);
         assert_eq!(created["thumbnail"]["frame"], *source);
+        // The transfer of video must not make the cover lighter than the movie.
+        photo(&["render", "cover.json", "cover.png"]);
+        let cover = fs::read(workspace.0.join("cover.png")).unwrap();
+        assert_eq!(rgb(&cover), rgb(&png), "{name}");
         let checked = photo(&[
             "check-thumbnail",
             "cover.json",

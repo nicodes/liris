@@ -1,7 +1,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{LayerSpan, Timeline, layer_sequence};
+use super::{LayerSpan, Timeline, layer_clock, layer_clock_start, layer_sequence};
 use crate::{Change, Document, audio::LinkedAudioEdit, groups::Hierarchy};
 
 pub(crate) mod gaps;
@@ -355,12 +355,8 @@ impl Document {
                 end: edit.after.end,
             });
             if let Some(origin) = edit.origin {
-                if let Some(sequence) = layer
-                    .raster
-                    .as_mut()
-                    .and_then(|raster| raster.sequence.as_mut())
-                {
-                    sequence.start = origin;
+                if let Some(start) = layer_clock_start(layer) {
+                    *start = origin;
                 } else if let Some(instance) = &mut layer.instance {
                     instance.source_origin = Some(origin);
                 }
@@ -390,14 +386,15 @@ impl Document {
         let id = self.resolve_selection(id)?;
         let index = self.unlocked_index(id)?;
         let layer = &self.layers[index];
-        let sequence =
-            layer_sequence(layer).ok_or_else(|| format!("layer {id:?} is not a PNG sequence"))?;
+        let clock = layer_clock(layer).ok_or_else(|| {
+            format!("layer {id:?} is not a timed picture: a PNG sequence, a movie or footage")
+        })?;
         let span = layer
             .span
-            .ok_or_else(|| format!("PNG sequence layer {id:?} has no span"))?;
+            .ok_or_else(|| format!("timed picture layer {id:?} has no span"))?;
         span.validate(timeline)?;
-        sequence.contains(span)?;
-        let (origin, source_end) = sequence.bounds()?;
+        clock.contains(span)?;
+        let (origin, source_end) = clock.bounds()?;
         Ok(Track {
             id,
             index,

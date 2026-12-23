@@ -77,7 +77,7 @@ function audioMixerDialog() {
           </select></label>
           <label>Value<input id="audio-mixer-write-value" type="number" step="any" required></label>
           <label>First sample<input id="audio-mixer-write-start" type="number" min="0" max="8388596" step="1" required></label>
-          <label>End sample (exclusive)<input id="audio-mixer-write-end" type="number" min="1" max="8388597" step="1" required></label>
+          <label>End sample (exclusive)<input id="audio-mixer-write-end" type="number" min="1" max="86400000" step="1" required></label>
         </div>
         <div class="mix-actions">
           <button type="button" id="audio-mixer-write-head">Start at playhead</button>
@@ -120,7 +120,7 @@ function audioMixerDialog() {
           </select></label>
           <label><span id="audio-mixer-thin-units">Tolerance (dB)</span><input id="audio-mixer-thin-tolerance" type="number" value="0" min="0" max="180" step="any" required></label>
           <label>First sample to thin<input id="audio-mixer-thin-start" type="number" min="0" max="8388596" step="1" required></label>
-          <label>End sample to thin (exclusive)<input id="audio-mixer-thin-end" type="number" min="1" max="8388597" step="1" required></label>
+          <label>End sample to thin (exclusive)<input id="audio-mixer-thin-end" type="number" min="1" max="86400000" step="1" required></label>
         </div>
         <div class="mix-actions">
           <button type="button" id="audio-mixer-thin-bounds">Use key bounds</button>
@@ -143,7 +143,7 @@ function audioMixerDialog() {
             <option value="gain">Gain (dB)</option><option value="pan">Pan balance</option>
           </select></label>
           <label>Source first sample<input id="audio-mixer-transfer-start" type="number" min="0" max="8388596" step="1" required></label>
-          <label>Source end sample (exclusive)<input id="audio-mixer-transfer-end" type="number" min="1" max="8388597" step="1" required></label>
+          <label>Source end sample (exclusive)<input id="audio-mixer-transfer-end" type="number" min="1" max="86400000" step="1" required></label>
           <label>Destination track<select id="audio-mixer-transfer-destination"></select></label>
           <label>Destination first sample<input id="audio-mixer-transfer-at" type="number" min="0" max="8388596" step="1" required></label>
           <label class="mix-check"><input id="audio-mixer-transfer-replace" type="checkbox">Replace destination automation</label>
@@ -396,7 +396,7 @@ function createAudioMixer(hooks) {
     if (!node('transfer-end').value) {
       const first = Math.min(hooks.frame(),8388596)
       node('transfer-start').value = first
-      node('transfer-end').value = Math.max(first+1,Math.min(hooks.extent(),8388597))
+      node('transfer-end').value = Math.max(first+1,Math.min(hooks.extent(),86400000))
       node('transfer-at').value = hooks.frame()
     }
   }
@@ -432,7 +432,7 @@ function createAudioMixer(hooks) {
     const start = node('write-start'), end = node('write-end')
     if (force || !start.value || !end.value) {
       start.value = Math.min(hooks.frame(), 8388596)
-      end.value = Math.min(8388597, Math.max(Number(start.value)+1,
+      end.value = Math.min(86400000, Math.max(Number(start.value)+1,
         Math.min(Number(start.value)+state.sample_rate,hooks.extent())))
     }
     paintWrite()
@@ -1082,7 +1082,7 @@ function createAudioMixer(hooks) {
   node('key-add').addEventListener('click',()=>{
     const frame=node('key-frame').valueAsNumber,value=node('key-value').valueAsNumber
     const gain=lane.value==='gain_keys', min=gain?-144:-1,max=gain?36:1
-    if (!Number.isInteger(frame)||frame<0||frame>=8388597||!(value>=min&&value<=max)) {
+    if (!Number.isInteger(frame)||frame<0||frame>=86400000||!(value>=min&&value<=max)) {
       report(`Enter a sample frame and a value from ${min} to ${max}.`)
       return
     }

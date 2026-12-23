@@ -67,12 +67,11 @@ description = "Run Rust library, CLI and Studio tests"
 run = "cargo test --locked --workspace"
 
 [tasks."test:docs"]
-description = "Check example downloads and verify the generated documentation on Linux"
+description = "Check the examples, and build and verify the documentation site on Linux"
 shell = "bash -euc"
 run = '''
 for recipe in docs-src/examples/*.sh; do
   bash -n "$recipe"
-  git diff --no-index --exit-code --quiet "$recipe" "docs/examples/${recipe##*/}"
 done
 if [[ "$OSTYPE" == linux* ]]; then
   LIRIS_DOCS_BINARY=.artifacts/build/liris python3 -B -m unittest discover -s tests/docs

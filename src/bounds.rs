@@ -5,7 +5,7 @@ use super::{
     groups::{Hierarchy, Matrix, Node},
 };
 
-mod fit;
+pub(crate) mod fit;
 pub use fit::ViewBounds;
 
 /// Axis-aligned geometry bounds in document coordinates.
@@ -25,6 +25,9 @@ impl Document {
     /// child's own geometry before clipping. The ID may be `@selection`.
     pub fn bounds(&self, id: &str) -> Result<Bounds, String> {
         let id = self.resolve_selection(id)?;
+        if let Some(bent) = self.with_bent_groups()? {
+            return bent.bounds(id);
+        }
         let hierarchy = Hierarchy::new(self)?;
         let node = hierarchy
             .nodes
@@ -51,6 +54,19 @@ impl Document {
             width,
             height,
         })
+    }
+}
+
+impl Document {
+    /// Measures the members of a group in the group's own coordinates, before its transform.
+    pub(crate) fn group_content_extent(&self, index: usize) -> Result<Extent, String> {
+        let bent = self.with_bent_groups()?;
+        let document = bent.as_ref().unwrap_or(self);
+        let hierarchy = Hierarchy::new(document)?;
+        let group = &self.groups[index];
+        let undo = group.transform.inverse()?;
+        node_extent(document, &hierarchy, Node::Group(index), undo)
+            .map_err(|error| format!("bounds for {:?}: {error}", group.id))
     }
 }
 

@@ -26,9 +26,9 @@ pub const SCULPT_TEXTURE_MAX_DIMENSION: u32 = 4096;
 /// Largest UDIM tile supported by Sculpt UV coordinates.
 pub const SCULPT_TEXTURE_MAX_TILE: u32 = 10_001_000;
 /// Maximum number of assigned material textures in one document.
-pub const SCULPT_TEXTURE_MAX_COUNT: usize = 16;
+pub const SCULPT_TEXTURE_MAX_COUNT: usize = 64;
 /// Maximum combined decoded pixels in assigned material textures.
-pub const SCULPT_TEXTURE_MAX_PIXELS: u64 = 16_777_216;
+pub const SCULPT_TEXTURE_MAX_PIXELS: u64 = 33_554_432;
 
 /// Checks whether a name can be represented as an exact Sculpt material label.
 pub fn is_valid_sculpt_material_name(material: &str) -> bool {
@@ -91,10 +91,17 @@ impl TexturePlacement {
         placement.planes = vec![roughness, metallic];
         placement
     }
+}
 
-    pub(super) fn material(&self) -> &str {
-        &self.texture.material
-    }
+/// Decoded pixels of a set of textures. Materials that use the same picture
+/// without layers share its pixels.
+pub(super) fn texture_pixels<'a>(textures: impl IntoIterator<Item = &'a Texture>) -> u64 {
+    let mut shared = HashSet::new();
+    textures
+        .into_iter()
+        .filter(|texture| texture.layers.is_some() || shared.insert(&texture.asset))
+        .map(Texture::pixel_cost)
+        .sum()
 }
 
 pub(super) fn validate_slot_name(material: &str, tile: u32) -> Result<(), String> {
@@ -146,6 +153,9 @@ impl Sculpt {
             .iter()
             .position(|name| name == material)
             .ok_or_else(|| format!("unknown Sculpt material {material:?}"))?;
+        if tile == 1001 && self.surface(material).wrap.is_some() {
+            return Ok(());
+        }
         let tiles = self
             .material_tiles
             .as_ref()
@@ -166,7 +176,7 @@ impl Sculpt {
         }
         let mut slots = HashSet::new();
         self.validate_mesh_maps()?;
-        let mut pixels = self.mesh_map_pixels();
+        let pixels = self.mesh_map_pixels() + texture_pixels(&self.textures);
         for texture in &self.textures {
             self.require_slot(&texture.material, texture.tile)?;
             validate_texture_dimensions(texture.width, texture.height)?;
@@ -178,7 +188,6 @@ impl Sculpt {
             }
             texture.validate_layers()?;
             self.validate_decal_dependency(texture)?;
-            pixels += texture.pixel_cost();
         }
         if pixels > SCULPT_TEXTURE_MAX_PIXELS {
             return Err(format!(
@@ -318,9 +327,7 @@ impl Document {
                 "Sculpt supports at most {SCULPT_TEXTURE_MAX_COUNT} textures"
             ));
         }
-        if pixels
-            + sculpt.mesh_map_pixels()
-            + sculpt.textures.iter().map(Texture::pixel_cost).sum::<u64>()
+        if pixels + sculpt.mesh_map_pixels() + texture_pixels(&sculpt.textures)
             > SCULPT_TEXTURE_MAX_PIXELS
         {
             return Err(format!(
@@ -439,12 +446,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn texture_selection_requires_positive_area_for_the_exact_material() {
+    fn texture_selection_requires_a_tile_of_the_exact_material() {
         let input = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 2 0\nvt 2 1\nusemtl A\nf 1/1 2/2 3/3\nusemtl B\nf 1/2 2/4 3/5\nusemtl Degenerate\nf 1/2 2/2 3/2\n";
         let mut doc = Document::from_obj(input).unwrap();
         assert_eq!(
             doc.inspect()["sculpt"]["material_tiles"],
-            json!([[1001], [1002], []])
+            json!([[1001], [1002], [1001]])
         );
         let png = texel([0, 0, 0, 0]);
         for (material, tile) in [
@@ -470,26 +477,27 @@ pub(crate) mod tests {
         let texture = |tile, size| Texture {
             material: "A".into(),
             tile,
-            asset: "0".repeat(64),
+            asset: format!("{tile:064}"),
             width: size,
             height: size,
             layers: None,
         };
-        sculpt.textures = vec![texture(1001, 4096), texture(1002, 4096)];
-        assert!(
-            sculpt
-                .validate_textures()
-                .unwrap_err()
-                .contains("pixel budget")
-        );
-        sculpt.textures = vec![texture(1001, 4096)];
+        let three: Vec<_> = (1001..1004).map(|tile| texture(tile, 4096)).collect();
+        assert!(texture_pixels(&three) > SCULPT_TEXTURE_MAX_PIXELS);
+        sculpt.textures = (1001..1003).map(|tile| texture(tile, 4096)).collect();
+        assert_eq!(texture_pixels(&sculpt.textures), SCULPT_TEXTURE_MAX_PIXELS);
         assert!(sculpt.validate_textures().is_ok());
-        sculpt.textures = (0..=16).map(|tile| texture(1001 + tile, 1)).collect();
+        // Materials that use one picture share its pixels.
+        for texture in &mut sculpt.textures {
+            texture.asset = "0".repeat(64);
+        }
+        assert_eq!(texture_pixels(&sculpt.textures), 4096 * 4096);
+        sculpt.textures = (0..=64).map(|tile| texture(1001 + tile, 1)).collect();
         assert!(
             sculpt
                 .validate_textures()
                 .unwrap_err()
-                .contains("at most 16")
+                .contains("at most 64")
         );
         assert!(validate_texture_dimensions(4097, 1).is_err());
     }
@@ -592,9 +600,19 @@ pub(crate) mod tests {
         let painted =
             crate::raster::decode_texture_png(doc.texture_png("A", 1001).unwrap()).unwrap();
         assert_eq!(&painted[painted.len() - 4..], &[255, 0, 0, 255]);
+        // Layers that hold 21 million pixels leave no room for 16 million more.
+        doc.edit(&[
+            json!({"op":"remove_texture","material":"A","tile":1001}),
+            json!({"op":"create_texture","material":"A","tile":1002,"width":2048,"height":2048}),
+        ])
+        .unwrap();
+        for layer in ["b", "c", "d"] {
+            doc.edit(&[json!({"op":"add_texture_layer","material":"A","tile":1002,"layer":layer})])
+                .unwrap();
+        }
         let before = doc.inspect();
         assert!(doc.edit(&[
-            json!({"op":"create_texture","material":"A","tile":1002,"width":4096,"height":2200}),
+            json!({"op":"create_texture","material":"A","tile":1001,"width":4096,"height":4000}),
         ]).unwrap_err().contains("decoded pixel budget"));
         assert_eq!(doc.inspect(), before);
     }

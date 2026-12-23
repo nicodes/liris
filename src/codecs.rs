@@ -3,12 +3,17 @@ mod decode;
 mod encode;
 pub(crate) mod episode;
 pub(crate) mod episode_delivery;
+pub(crate) mod footage;
+mod guard;
 pub(crate) mod process;
 mod prores;
 mod proxy;
 mod recording;
 mod recording_preview;
+pub use encode::Mp4Options;
 pub use prores::{ProResOptions, ProResProfile};
+
+pub use guard::guard_media_tools;
 
 use std::{path::PathBuf, process::Command};
 
@@ -18,6 +23,20 @@ use crate::{Document, MOV_IMPORT_MAX_BYTES};
 
 /// Maximum encoded MP4 or QuickTime input size, in bytes.
 pub const CODEC_INPUT_MAX_BYTES: usize = MOV_IMPORT_MAX_BYTES;
+
+/// Options of the FFmpeg `scale` filter that fit a picture into a box and keep its shape,
+/// also if its pixels are not square. `setsar=1` must follow the filter. FFmpeg 7.1 has the
+/// option `reset_sar` for this, but many systems have an older version.
+fn fit_scale(width: &str, height: &str, multiple: u32) -> String {
+    let side = |own: &str, from_other: String| {
+        format!("min(trunc({own}/{multiple})\\,round({from_other}/{multiple}))*{multiple}")
+    };
+    format!(
+        "w={}:h={}",
+        side(width, format!("({height})*dar")),
+        side(height, format!("({width})/dar")),
+    )
+}
 
 /// Paths to media tools selected from the host environment.
 pub struct CodecTools {

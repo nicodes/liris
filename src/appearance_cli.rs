@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::Result;
 
 const COMMANDS: &[(&str, &str, &str, &str)] = &[
-    ("read-appearance", "read", "[LAYER]", "panel"),
+    ("read-appearance", "read", "[NODE]", "panel"),
     ("reverse-gradient", "reverse_gradient", "LAYER", "panel"),
     (
         "create-pattern",
@@ -43,31 +43,31 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
     (
         "add-live-effect",
         "add_effect",
-        "LAYER --kind drop-shadow|gaussian-blur [--x PX] [--y PX] [--blur PX] [--color HEX] [--opacity FRACTION] [--radius PX] [--linear BOOL]",
+        "NODE --kind drop-shadow|gaussian-blur|outline [--x PX] [--y PX] [--blur PX] [--width PX] [--color HEX] [--opacity FRACTION] [--radius PX] [--linear BOOL]",
         "panel --kind drop-shadow --x 6 --y 8 --blur 12 --color '#30204a' --opacity 0.4",
     ),
     (
         "set-live-effect",
         "set_effect",
-        "LAYER INDEX --kind drop-shadow|gaussian-blur [--x PX] [--y PX] [--blur PX] [--color HEX] [--opacity FRACTION] [--radius PX] [--linear BOOL]",
+        "NODE INDEX --kind drop-shadow|gaussian-blur|outline [--x PX] [--y PX] [--blur PX] [--width PX] [--color HEX] [--opacity FRACTION] [--radius PX] [--linear BOOL]",
         "panel 0 --kind gaussian-blur --radius 4",
     ),
     (
         "enable-live-effect",
         "set_effect_enabled",
-        "LAYER INDEX BOOL",
+        "NODE INDEX BOOL",
         "panel 0 false",
     ),
     (
         "move-live-effect",
         "move_effect",
-        "LAYER INDEX TO",
+        "NODE INDEX TO",
         "panel 1 0",
     ),
     (
         "remove-live-effect",
         "remove_effect",
-        "LAYER INDEX",
+        "NODE INDEX",
         "panel 0",
     ),
 ];
@@ -81,9 +81,14 @@ pub(crate) fn help() -> Value {
         "commands":verbs().collect::<Vec<_>>(),
         "pattern":"Copy current solid vector artwork into a swatch. Original artwork and placed tile copies are independent. Replace the swatch artwork to update its existing bindings.",
         "layout":["grid","brick-row","brick-column"],
-        "effects":["drop-shadow","gaussian-blur"],
+        "effects":{
+            "scope":"One effect works on everything that a layer, a picture, a symbol instance or a group draws. An effect on a group sees one silhouette.",
+            "drop-shadow":{"x":4,"y":4,"blur":8,"color":"#000000","opacity":0.35},
+            "gaussian-blur":{"radius":4,"linear":false},
+            "outline":{"width":4,"color":"#ffffff","opacity":1}
+        },
         "gradient":"Set authored repeats and a midpoint on a left stop through draw set --gradient. Reverse positions and interval midpoints with reverse-gradient.",
-        "limits":{"swatches":liris::MAX_DRAW_PATTERNS,"effects_per_layer":liris::MAX_DRAW_EFFECTS},
+        "limits":{"swatches":liris::MAX_DRAW_PATTERNS,"effects_per_node":liris::MAX_DRAW_EFFECTS},
         "effect_index":"zero-based, in rendering order",
         "batch":{"op":"appearance","edit":{"action":"bind_pattern","id":"panel","pattern":"petals"}}
     })
@@ -96,8 +101,10 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     let mut options = vec![option("if-revision", "nonnegative-integer", false)];
     if syntax.starts_with("PATTERN") {
         arguments.push(argument("pattern", "pattern-id", true));
+    } else if syntax.contains("NODE") {
+        arguments.push(argument("node", "layer-or-group-id", *action != "read"));
     } else {
-        arguments.push(argument("layer", "layer-id", *action != "read"));
+        arguments.push(argument("layer", "layer-id", true));
     }
     if syntax.contains("MEMBER...") {
         arguments.push(json!({"name":"members","type":"layer-or-group-id","required":true,"variadic":true,"repeatable":true,"maximum":24}));
@@ -126,7 +133,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         ("x", "pixels"),
         ("y", "pixels"),
         ("matrix", "comma-separated-svg-matrix"),
-        ("kind", "drop-shadow|gaussian-blur"),
+        ("kind", "drop-shadow|gaussian-blur|outline"),
         ("blur", "pixels"),
         ("color", "hex-color"),
         ("opacity", "fraction"),
@@ -277,7 +284,11 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, input: &[String]) -> Result
                 Some("gaussian-blur") => json!({"kind":"gaussian-blur",
                     "radius":numeric(flags.remove("--radius"))?.unwrap_or(4.0),
                     "linear":flags.remove("--linear").map(boolean).transpose()?.unwrap_or(false)}),
-                _ => return Err("--kind must be drop-shadow or gaussian-blur".into()),
+                Some("outline") => json!({"kind":"outline",
+                    "width":numeric(flags.remove("--width"))?.unwrap_or(4.0),
+                    "color":flags.remove("--color").unwrap_or("#ffffff"),
+                    "opacity":numeric(flags.remove("--opacity"))?.unwrap_or(1.0)}),
+                _ => return Err("--kind must be drop-shadow, gaussian-blur or outline".into()),
             };
         }
         ("set_effect_enabled", [at, enable]) => {

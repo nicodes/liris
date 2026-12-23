@@ -71,6 +71,7 @@
       "Import an SVG",
       "Open an editable PDF or AI drawing",
       "Copy an editable selection between drawings",
+      "Place an object by name",
       "Group, transform and clip",
       "Align and distribute artwork",
       "Find similar Draw layers",
@@ -88,7 +89,7 @@
       "Average and join open path endpoints",
       "Split a rectangle into a grid",
       "Combine two shapes",
-      "Bend a shape with an envelope",
+      "Bend a shape, a word or a group",
       "Pin part of a Draw envelope",
       "Keep a compound editable in Draw",
       "Project a path in perspective",
@@ -107,6 +108,7 @@
       "Edit gradient fills",
       "Share a gradient between drawings",
       "Make a repeating tile",
+      "Add a shadow, a blur or an outline",
       "Adjust colors on selected Draw objects",
       "Blend fill colors across selected Draw objects",
       "Include grouped objects in a Draw fill blend"
@@ -471,6 +473,7 @@
       "Ripple trim a shot",
       "Place a movie in the current project",
       "Link a recording in place",
+      "Put a recording on the timeline as a layer",
       "Check a picture and its sound at the same source time",
       "Preview lower-resolution copies",
       "Exchange H.264 video and AAC audio"
@@ -576,6 +579,7 @@
     "title": "Review and edit an episode",
     "workspace": "video",
     "sections": [
+      "Build an episode from one file",
       "Review an episode cut",
       "Review a proposed cut in Studio",
       "Choose a take by its words",
@@ -595,6 +599,7 @@
       "Use one channel style across projects",
       "Reuse a channel kit through episode revisions",
       "Edit graphics over an approved episode",
+      "Put your own animated drawing over a film",
       "Time a title to an approved cut",
       "Review a Sculpt insert before placing it",
       "Make an editable thumbnail from a cut",
@@ -690,6 +695,8 @@
     "title": "Tracks, mixer and automation",
     "workspace": "audio",
     "sections": [
+      "Measure a mix without hearing it",
+      "Master a mix to a loudness",
       "Reuse a mixer strip preset",
       "Lower a track when another plays",
       "Split a stereo track into mono tracks",
@@ -699,6 +706,7 @@
       "Listen to a saved mixer range",
       "Automate a mix",
       "Route a send through an effects bus",
+      "Put tracks in a room with a reverb",
       "Write an exact mixer automation range",
       "Transfer a mixer automation range",
       "Thin mixer automation",
@@ -759,7 +767,10 @@
       "Set an exact note duration",
       "Audition and place a sample",
       "Export MIDI or separate WAV stems",
+      "Design an instrument and test one note",
       "Change tempo and instrument sounds",
+      "Play a melody with samples",
+      "Build a song in one batch",
       "Open and add MIDI files"
     ],
     "references": {

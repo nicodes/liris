@@ -1,11 +1,18 @@
 mod blend;
+mod footage;
 mod frame_sample;
 pub(crate) mod monitor;
+mod pictures;
 pub(crate) mod scopes;
 pub(crate) mod snapshot;
 mod thin_rect;
+pub(crate) use footage::Frame as FootageFrame;
 
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use resvg::{
     tiny_skia::{Color, IntSize, Pixmap, Transform},
@@ -15,6 +22,7 @@ use resvg::{
 use crate::{
     Document, MAX_FILE_BYTES,
     raster::{NativeRasterAssets, RENDER_ASSET_PREFIX},
+    timeline::busiest_frame,
 };
 
 pub(super) use thin_rect::RasterGrid;
@@ -26,14 +34,20 @@ pub(super) struct NativeSvg<'a> {
     pub(super) height: u32,
 }
 
-/// Highest integer supersampling scale supported by PNG export.
+/// Highest supersampling scale of a raster export.
 pub const PNG_MAX_SCALE: u32 = 8;
+/// Lowest scale of a raster export, for drafts.
+pub const PNG_MIN_SCALE: f64 = 0.1;
 /// Maximum width or height of the scaled output.
 pub const PNG_MAX_DIMENSION: u32 = 16_384;
 /// Maximum scaled output area, including 4096 by 2160 at scale 1.
 pub const PNG_MAX_PIXELS: u64 = 9_000_000;
 /// Maximum estimated simultaneous bytes for raster and composition surfaces.
-pub const PNG_MAX_SURFACE_BYTES: u64 = 128 * 1024 * 1024;
+pub const PNG_MAX_SURFACE_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Source image pixels that one frame can show. Each picture is decoded alone, so this
+/// limits the time for the first frame and not the memory.
+const MAX_SOURCE_PIXELS: u64 = 360_000_000;
 
 pub(super) struct PngPlan<'a> {
     board: Option<&'a str>,
@@ -52,15 +66,16 @@ impl<'a> PngPlan<'a> {
     pub(super) fn new(
         document: &Document,
         board: Option<&'a str>,
-        scale: u32,
+        scale: impl Into<f64>,
         background: Option<&str>,
     ) -> Result<Self, String> {
-        if !(1..=PNG_MAX_SCALE).contains(&scale) {
+        let scale = scale.into();
+        if !(PNG_MIN_SCALE..=f64::from(PNG_MAX_SCALE)).contains(&scale) {
             return Err(format!(
-                "PNG scale must be an integer from 1 to {PNG_MAX_SCALE}"
+                "Render scale must be a number from {PNG_MIN_SCALE} to {PNG_MAX_SCALE}"
             ));
         }
-        Self::with_scale(document, board, f64::from(scale), background)
+        Self::with_scale(document, board, scale, background)
     }
 
     fn with_scale(
@@ -88,26 +103,38 @@ impl<'a> PngPlan<'a> {
 
         let (mut source_pixels, mut source_peak) = document.nested_raster_work()?;
         let hidden = document.nonrendering_group_members();
-        let appearance_peak = document.png_appearance_budget(scale.ceil() as u32, &hidden)?;
-        for raster in document
+        let appearance_peak =
+            document.png_appearance_budget(scale.ceil() as u32, pixels, &hidden)?;
+        let mut shown = Vec::new();
+        let mut largest = Vec::new();
+        for (id, raster, span) in document
             .layers
             .iter()
             .filter(|layer| layer.visible && !hidden.contains(layer.id.as_str()))
-            .filter_map(|layer| layer.raster.as_ref())
+            .filter_map(|layer| Some((&layer.id, layer.raster.as_ref()?, layer.span)))
         {
-            source_pixels += raster.pixels()
+            let pixels = raster.pixels()
                 * if raster.mask.as_ref().is_some_and(|mask| mask.active()) {
                     2
                 } else {
                     1
                 };
+            shown.push((span, pixels));
+            largest.push((pixels, id, raster.width, raster.height));
             source_peak = source_peak.max(raster.pixels());
-            if source_pixels > 36_000_000 {
-                return Err("PNG render exceeds the source image pixel budget".into());
-            }
         }
-        if source_pixels > 36_000_000 {
-            return Err("PNG render exceeds the source image pixel budget".into());
+        source_pixels += busiest_frame(shown);
+        if source_pixels > MAX_SOURCE_PIXELS {
+            largest.sort_by_key(|(pixels, ..)| std::cmp::Reverse(*pixels));
+            let largest: Vec<_> = largest
+                .iter()
+                .take(3)
+                .map(|(_, id, width, height)| format!("{id} ({width}x{height})"))
+                .collect();
+            return Err(format!(
+                "One frame shows {source_pixels} source image pixels. The limit is {MAX_SOURCE_PIXELS}. Give the layers a shorter range, hide a layer, or place smaller pictures. The largest are {}",
+                largest.join(", ")
+            ));
         }
         Ok(Self {
             board,
@@ -121,6 +148,29 @@ impl<'a> PngPlan<'a> {
             appearance_peak,
             native_assets: RefCell::default(),
         })
+    }
+
+    /// Leaves out the last column or row of an odd size.
+    pub(super) fn crop_to_even(&mut self) {
+        self.width = (self.width & !1).max(2);
+        self.height = (self.height & !1).max(2);
+        self.pixels = u64::from(self.width) * u64::from(self.height);
+    }
+
+    fn check_surfaces(&self, root: &usvg::Group, asset_bytes: u64) -> Result<(), String> {
+        // resvg clips unfiltered composition surfaces to their target. Estimate
+        // peak scratch as though all isolated groups on a branch fill the board.
+        let estimate = self.pixels * (4 + scratch_bytes_per_pixel(root))
+            + self.source_peak * 8
+            + self.appearance_peak
+            + asset_bytes;
+        if estimate > PNG_MAX_SURFACE_BYTES {
+            return Err(format!(
+                "PNG composition exceeds {} MiB of raster surfaces",
+                PNG_MAX_SURFACE_BYTES / (1024 * 1024)
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn render_pixels(
@@ -145,37 +195,70 @@ impl<'a> PngPlan<'a> {
                 .checked_sub(svg.len())
                 .ok_or("animated export exceeds the rendered SVG work limit")?;
         }
-        // Only the private, digest-addressed references emitted by this
-        // document resolve. General data, filesystem and network URLs do not.
-        let resolvers = usvg::Resolvers {
-            image_href: usvg::ImageHrefResolver {
-                resolve_data: Box::new(|_, _, _, _| None),
-                resolve_string: Box::new(|href, _, _| {
-                    let key = href.strip_prefix(RENDER_ASSET_PREFIX)?;
-                    native_assets
-                        .png(key)
-                        .or_else(|| document.raster_png(key))
-                        .map(usvg::ImageKind::PNG)
-                }),
-            },
+        let names = &Mutex::new(Vec::<(Arc<Vec<u8>>, String)>::new());
+        let parse = |encode_footage: bool, needs: &HashMap<String, pictures::Need>| {
+            // Only the private, digest-addressed references emitted by this
+            // document resolve. General data, filesystem and network URLs do not.
+            let resolvers = usvg::Resolvers {
+                image_href: usvg::ImageHrefResolver {
+                    resolve_data: Box::new(|_, _, _, _| None),
+                    resolve_string: Box::new(move |href, _, _| {
+                        let key = href.strip_prefix(RENDER_ASSET_PREFIX)?;
+                        let mut png = native_assets
+                            .png(key, encode_footage)
+                            .or_else(|| document.raster_png(key))?;
+                        if let Some(&need) = needs.get(key) {
+                            png = pictures::picture(key, png, need);
+                        }
+                        names.lock().ok()?.push((Arc::clone(&png), key.into()));
+                        Some(usvg::ImageKind::PNG(png))
+                    }),
+                },
+            };
+            usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers)
+                .map_err(|error| format!("Cannot render document as PNG: {error}"))
         };
-        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers)
-            .map_err(|error| format!("Cannot render document as PNG: {error}"))?;
+        let tints = document.active_video_tints();
+        let mut needs = HashMap::new();
+        let mut tree = parse(false, &needs)?;
+        let encode_footage = native_assets.has_footage()
+            && blend::Plan::with_adjustments(tree.root(), &tints, native_assets)?
+                .is_none_or(|plan| plan.hides_footage(native_assets));
+        if encode_footage {
+            // An SVG mask or filter needs pixels that the native renderer can read.
+            tree = parse(true, &needs)?;
+        }
+        let known = names
+            .lock()
+            .map(|mut names| std::mem::take(&mut *names))
+            .unwrap_or_default();
+        needs = pictures::needs(
+            tree.root(),
+            self.scale as f32,
+            (self.width, self.height),
+            |kind| {
+                let usvg::ImageKind::PNG(data) = kind else {
+                    return None;
+                };
+                if native_assets.footage_frame(kind).is_some() {
+                    return None;
+                }
+                known
+                    .iter()
+                    .find(|(png, _)| Arc::ptr_eq(png, data))
+                    .map(|(_, name)| name.as_str())
+            },
+        );
+        if !needs.is_empty() {
+            tree = parse(encode_footage, &needs)?;
+        }
+        drop(known);
         drop(svg);
 
-        // resvg clips unfiltered composition surfaces to their target. Estimate
-        // peak scratch as though all isolated groups on a branch fill the board.
-        let estimate = self.pixels * (4 + scratch_bytes_per_pixel(tree.root()))
-            + self.source_peak * 8
-            + self.appearance_peak
-            + native_assets.encoded_bytes
-            + native_assets.graded_bytes;
-        if estimate > PNG_MAX_SURFACE_BYTES {
-            return Err(format!(
-                "PNG composition exceeds {} MiB of raster surfaces",
-                PNG_MAX_SURFACE_BYTES / (1024 * 1024)
-            ));
-        }
+        self.check_surfaces(
+            tree.root(),
+            native_assets.encoded_bytes + native_assets.graded_bytes,
+        )?;
         let mut rgba = Vec::new();
         let rgba_len = (self.pixels * 4) as usize;
         rgba.try_reserve_exact(rgba_len)
@@ -183,14 +266,13 @@ impl<'a> PngPlan<'a> {
         rgba.resize(rgba_len, 0);
         let size = IntSize::from_wh(self.width, self.height).ok_or("Invalid PNG dimensions")?;
         let mut pixmap = Pixmap::from_vec(rgba, size).ok_or("Cannot initialize PNG raster")?;
-        let tints = document.active_video_tints();
         // Render the isolated artwork when timed reductions operate on its
         // premultiplied pixels. The optional export matte stays below it.
         if let Some(color) = self.background.filter(|_| tints.is_empty()) {
             pixmap.fill(color);
         }
         let transform = Transform::from_scale(self.scale as f32, self.scale as f32);
-        if let Some(plan) = blend::Plan::with_adjustments(tree.root(), &tints)? {
+        if let Some(plan) = blend::Plan::with_adjustments(tree.root(), &tints, native_assets)? {
             let work = plan.render(transform, &mut pixmap)?;
             if let Some(budget) = svg_budget {
                 // Charge the additional custom composition passes to the
@@ -229,13 +311,14 @@ impl Document {
     }
 
     /// Renders the named artboard, or the first artboard, as an RGBA8 PNG.
-    /// Scale must be from 1 through 8. An opaque `#RRGGBB` background is optional.
+    /// Scale must be from 0.1 through 8. An opaque `#RRGGBB` background is optional.
     pub fn render_png(
         &self,
         board: Option<&str>,
-        scale: u32,
+        scale: impl Into<f64>,
         background: Option<&str>,
     ) -> Result<Vec<u8>, String> {
+        let scale = scale.into();
         if let Some(document) = self.publication_projection(board)? {
             return document.render_png(board, scale, background);
         }
@@ -438,14 +521,15 @@ mod tests {
             .unwrap();
         let png = doc.render_png(None, 2, None).unwrap();
         let options = AnimationOptions {
-            scale: 2,
+            scale: 2.0,
             ..Default::default()
         };
         let apng = doc.render_apng(options, 0).unwrap();
-        let sequence = AnimationPlan::new(&doc, options)
+        let pixels = AnimationPlan::new(&doc, options)
             .unwrap()
-            .frame_png(&doc, 0)
+            .frame_pixels_with_captions(&doc, 0, None)
             .unwrap();
+        let sequence = encode_png(63, 41, pixels).unwrap();
         let expected = [0, 0, 0, 63, 0, 0, 0, 41];
         assert_eq!(png[16..24], expected);
         assert_eq!(apng[16..24], expected);
@@ -482,27 +566,40 @@ mod tests {
 
     #[test]
     fn limits_large_nested_clipping_surfaces_before_rasterization() {
-        let mut document = Document::new(4096, 2160).unwrap();
-        let rectangle = |id| {
+        let rectangle = |id: &str| {
             json!({
                 "op":"create", "id":id, "kind":"rectangle",
                 "x":0, "y":0, "width":4096, "height":2160
             })
         };
-        document
-            .edit(&[
-                rectangle("art"),
-                rectangle("inner-mask"),
-                rectangle("outer-mask"),
-                json!({"op":"group","id":"inner","members":["art","inner-mask"]}),
-                json!({"op":"clip","id":"inner","mask":"inner-mask"}),
-                json!({"op":"group","id":"outer","members":["inner","outer-mask"]}),
-                json!({"op":"clip","id":"outer","mask":"outer-mask"}),
-            ])
-            .unwrap();
+        let nested = |depth: usize| {
+            let mut changes = vec![rectangle("art")];
+            let mut inner = "art".to_owned();
+            for level in 0..depth {
+                let (mask, group) = (format!("mask-{level}"), format!("group-{level}"));
+                changes.push(rectangle(&mask));
+                changes.push(json!({"op":"group","id":group,"members":[inner, mask]}));
+                changes.push(json!({"op":"clip","id":group,"mask":mask}));
+                inner = group;
+            }
+            let mut document = Document::new(4096, 2160).unwrap();
+            document.edit(&changes).unwrap();
+            PngPlan::new(&document, None, 1, None).and_then(|plan| {
+                // The limit counts surfaces, so the test needs no pixels of this size.
+                let svg = document.svg()?;
+                let tree = usvg::Tree::from_str(
+                    &svg,
+                    &usvg::Options::default(),
+                    &usvg::Resolvers::default(),
+                )
+                .map_err(|error| error.to_string())?;
+                plan.check_surfaces(tree.root(), 0)
+            })
+        };
+        assert!(nested(4).is_ok());
         assert_eq!(
-            document.render_png(None, 1, None).unwrap_err(),
-            "PNG composition exceeds 128 MiB of raster surfaces"
+            nested(40).unwrap_err(),
+            "PNG composition exceeds 1024 MiB of raster surfaces"
         );
     }
 }

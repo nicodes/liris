@@ -44,14 +44,25 @@ struct Instrument {
 }
 
 impl Voice {
-    fn midi(self, drums: MidiDrums, custom: bool) -> Instrument {
+    /// `named` lists the voices that the project names, for a channel of their own.
+    fn midi(self, drums: MidiDrums, custom: bool, named: &[Self]) -> Instrument {
+        if matches!(self, Self::Named(_)) {
+            // Skip the channels of the built-in voices and the General MIDI drums.
+            const FREE: [u8; 10] = [5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
+            let index = named.iter().position(|voice| *voice == self).unwrap_or(0);
+            return Instrument {
+                channel: FREE[index % FREE.len()],
+                key: None,
+                program: Some(0),
+            };
+        }
         if custom && drums == MidiDrums::Gm {
             let channel = match self {
                 Self::Kick => 2,
                 Self::Snare => 3,
                 Self::Hat => 4,
                 Self::Bass => 1,
-                Self::Keys => 0,
+                Self::Keys | Self::Named(_) => 0,
             };
             return Instrument {
                 channel,
@@ -64,12 +75,12 @@ impl Voice {
             (Self::Snare, MidiDrums::Gm) => (9, Some(38), None),
             (Self::Hat, MidiDrums::Gm) => (9, Some(42), None),
             (Self::Bass, MidiDrums::Gm) => (1, None, Some(33)),
-            (Self::Keys, MidiDrums::Gm) => (0, None, Some(0)),
+            (Self::Keys | Self::Named(_), MidiDrums::Gm) => (0, None, Some(0)),
             (Self::Kick, MidiDrums::Authored) => (0, None, None),
             (Self::Snare, MidiDrums::Authored) => (1, None, None),
             (Self::Hat, MidiDrums::Authored) => (2, None, None),
             (Self::Bass, MidiDrums::Authored) => (3, None, Some(33)),
-            (Self::Keys, MidiDrums::Authored) => (4, None, Some(0)),
+            (Self::Keys | Self::Named(_), MidiDrums::Authored) => (4, None, Some(0)),
         };
         Instrument {
             channel,
@@ -149,6 +160,12 @@ impl Document {
         let tempos = &sequence.tempo_points[..sequence
             .tempo_points
             .partition_point(|point| point.tick < tempo_limit)];
+        let named: Vec<Voice> = sequence
+            .instruments
+            .keys()
+            .copied()
+            .filter(|voice| matches!(voice, Voice::Named(_)))
+            .collect();
         let mut voices = BTreeMap::<Voice, Vec<Message>>::new();
         let mut count = 0usize;
         sequence.selected_notes(pattern, options.timing == MidiTiming::Played, |event| {
@@ -163,7 +180,7 @@ impl Document {
             if event.start >= end {
                 return Ok(());
             }
-            let instrument = note.voice.midi(options.drums, custom);
+            let instrument = note.voice.midi(options.drums, custom, &named);
             let key = instrument.key.unwrap_or(note.key);
             let velocity = (note.velocity * 127.0).round().clamp(1.0, 127.0) as u8;
             let messages = voices.entry(note.voice).or_default();
@@ -219,7 +236,11 @@ impl Document {
                 track_name(&mut track, voice.name());
                 program_change(
                     &mut track,
-                    voice.midi(options.drums, sequence.instruments.contains_key(&voice)),
+                    voice.midi(
+                        options.drums,
+                        sequence.instruments.contains_key(&voice),
+                        &named,
+                    ),
                 );
                 write_messages(&mut track, messages, &[], last_tick, &mut is_cancelled)?;
                 append_track(&mut out, &track)?;
@@ -231,7 +252,11 @@ impl Document {
             for voice in voices.keys() {
                 program_change(
                     &mut track,
-                    voice.midi(options.drums, sequence.instruments.contains_key(voice)),
+                    voice.midi(
+                        options.drums,
+                        sequence.instruments.contains_key(voice),
+                        &named,
+                    ),
                 );
             }
             let messages = voices.into_values().flatten().collect();

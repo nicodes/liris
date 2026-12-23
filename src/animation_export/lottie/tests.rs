@@ -57,7 +57,7 @@ fn vector_lottie_uses_svg_dash_origins_and_preserves_document_time_after_rebase(
         from: Some(3),
         to: Some(7),
         board: Some("offset"),
-        scale: 2,
+        scale: 2.0,
         ..Default::default()
     };
     let rendered = decode(&doc, options, LottieMode::Vector);

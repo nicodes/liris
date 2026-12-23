@@ -256,7 +256,7 @@ impl Document {
                 || source
                     .raster
                     .as_ref()
-                    .is_some_and(|raster| raster.sequence.is_some() || raster.is_smart())
+                    .is_some_and(|raster| raster.is_timed() || raster.is_smart())
             {
                 return Err(format!(
                     "Artwork {id:?} depends on an unsupported live, timed or backdrop feature"
@@ -285,6 +285,7 @@ impl Document {
             let id = source.id.as_str();
             if self.compounds.contains_key(id)
                 || self.components.clipboard_member(id)
+                || !source.keyframes.is_empty()
                 || !(source.blend.is_normal() || source.blend.is_pass_through())
             {
                 return Err(format!(

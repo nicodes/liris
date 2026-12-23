@@ -1,4 +1,10 @@
-use std::sync::Arc;
+use std::{
+    fmt,
+    fs::File,
+    ops::Deref,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +46,8 @@ impl WavDepth {
 
     /// Largest stereo bounce duration in sample frames at this depth.
     pub const fn max_frames(self) -> u32 {
-        ((crate::MAX_FILE_BYTES as usize - self.header_bytes()) / (2 * self.sample_bytes())) as u32
+        ((super::AUDIO_EXPORT_MAX_BYTES as usize - self.header_bytes()) / (2 * self.sample_bytes()))
+            as u32
     }
 
     pub(super) fn is_pcm16(&self) -> bool {
@@ -128,9 +135,65 @@ impl Format {
     }
 }
 
+/// The bytes of a normalized WAV, in memory or in a file that belongs to a project.
+#[derive(Clone)]
+pub(super) enum WaveBytes {
+    Memory(Arc<Vec<u8>>),
+    File(Arc<WaveFile>),
+}
+
+/// A sound file with its digest as the name. Nobody changes such a file, so the
+/// system reads only the parts that are used.
+pub(super) struct WaveFile {
+    map: memmap2::Mmap,
+    pub(super) path: PathBuf,
+    asset: String,
+    intact: OnceLock<bool>,
+}
+
+impl Deref for WaveBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Memory(bytes) => bytes,
+            Self::File(file) => &file.map,
+        }
+    }
+}
+
+impl PartialEq for WaveBytes {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl fmt::Debug for WaveBytes {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} WAV bytes", self.len())
+    }
+}
+
+impl WaveBytes {
+    pub(super) fn into_vec(self) -> Vec<u8> {
+        match self {
+            Self::Memory(bytes) => Arc::unwrap_or_clone(bytes),
+            Self::File(file) => file.map.to_vec(),
+        }
+    }
+
+    /// The file that holds the bytes.
+    pub(super) fn file(&self) -> Option<&WaveFile> {
+        match self {
+            Self::Memory(_) => None,
+            Self::File(file) => Some(file),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Wave {
-    pub(super) bytes: Arc<Vec<u8>>,
+    pub(super) bytes: WaveBytes,
     pub(super) format: Format,
 }
 
@@ -153,7 +216,7 @@ impl Wave {
         let mut normalized = header(format);
         let pad = samples.len() % 2;
         if normalized.len() + samples.len() + pad > WAV_IMPORT_MAX_BYTES {
-            return Err("normalized WAV exceeds the 16 MiB limit".into());
+            return Err("normalized WAV exceeds the 1 GiB limit".into());
         }
         normalized
             .try_reserve_exact(samples.len() + pad)
@@ -169,7 +232,7 @@ impl Wave {
             normalized.push(0);
         }
         Ok(Self {
-            bytes: Arc::new(normalized),
+            bytes: WaveBytes::Memory(Arc::new(normalized)),
             format,
         })
     }
@@ -186,9 +249,62 @@ impl Wave {
             return Err("embedded WAV is not in normalized form".into());
         }
         Ok(Self {
-            bytes: Arc::new(bytes),
+            bytes: WaveBytes::Memory(Arc::new(bytes)),
             format,
         })
+    }
+
+    /// Opens a sound of a project. It reads only the header. `check` compares the
+    /// samples with the digest before they are heard.
+    pub(super) fn from_file(file: &File, path: PathBuf, asset: String) -> Result<Self, String> {
+        // SAFETY: Liris writes a sound file one time under the digest of its bytes
+        // and replaces or removes it only as a whole, which keeps this mapping.
+        let map = unsafe { memmap2::Mmap::map(file) }
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let format = map
+            .get(20..36)
+            .and_then(|chunk| parse_format(chunk, WavInput::Project).ok())
+            .map(|format| {
+                let samples = map.len().saturating_sub(format.depth.header_bytes());
+                Format {
+                    frames: (samples / format.stride()) as u32,
+                    ..format
+                }
+            })
+            .filter(|format| {
+                let samples = format.frames as usize * format.stride();
+                format.frames > 0
+                    && map.starts_with(&header(*format))
+                    && map.len() == format.depth.header_bytes() + samples + samples % 2
+            })
+            .ok_or_else(|| format!("{} is not a sound that Liris wrote", path.display()))?;
+        Ok(Self {
+            bytes: WaveBytes::File(Arc::new(WaveFile {
+                map,
+                path,
+                asset,
+                intact: OnceLock::new(),
+            })),
+            format,
+        })
+    }
+
+    /// Refuses a sound file that somebody changed. It reads the file one time.
+    pub(super) fn check(&self) -> Result<(), String> {
+        let Some(file) = self.bytes.file() else {
+            return Ok(());
+        };
+        if *file
+            .intact
+            .get_or_init(|| super::pool::digest(&file.map) == file.asset)
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} is damaged: its content does not match its name",
+                file.path.display()
+            ))
+        }
     }
 
     pub(super) fn samples(&self, start: u32, frames: u32) -> &[u8] {
@@ -209,6 +325,7 @@ fn four(bytes: &[u8]) -> u32 {
 #[derive(Clone, Copy)]
 enum WavInput {
     Project,
+    Sound,
     Speech,
 }
 
@@ -219,7 +336,7 @@ fn parse_format(chunk: &[u8], input: WavInput) -> Result<Format, String> {
     let channels = two(&chunk[2..4]);
     let sample_rate = four(&chunk[4..8]);
     match input {
-        WavInput::Project
+        WavInput::Project | WavInput::Sound
             if !matches!(channels, 1 | 2) || !matches!(sample_rate, 44_100 | 48_000) =>
         {
             return Err("WAV must use mono or stereo at 44.1 or 48 kHz".into());
@@ -276,14 +393,20 @@ pub(super) fn parse(bytes: &[u8]) -> Result<(Format, &[u8], Option<Bwf>), String
     parse_input(bytes, WavInput::Project)
 }
 
+/// Reads WAV samples in place, without the size limit of a project asset.
+pub(super) fn parse_sound(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
+    let (format, samples, _) = parse_input(bytes, WavInput::Sound)?;
+    Ok((format, samples))
+}
+
 pub(crate) fn speech_wav_frames(bytes: &[u8]) -> Result<u32, String> {
     let (format, _, _) = parse_input(bytes, WavInput::Speech)?;
     Ok(format.frames)
 }
 
 fn parse_input(bytes: &[u8], input: WavInput) -> Result<(Format, &[u8], Option<Bwf>), String> {
-    if bytes.len() > WAV_IMPORT_MAX_BYTES {
-        return Err("WAV input exceeds the 16 MiB limit".into());
+    if bytes.len() > WAV_IMPORT_MAX_BYTES && !matches!(input, WavInput::Sound) {
+        return Err("WAV input exceeds the 1 GiB limit".into());
     }
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err("expected a RIFF WAVE file".into());
@@ -486,7 +609,7 @@ mod tests {
         missing_earlier_pad.splice(36..36, *b"JUNK\x01\x00\x00\x00z");
         fix_size(&mut missing_earlier_pad);
         assert!(Wave::normalize(&missing_earlier_pad).is_err());
-        let mut missing_non_data_pad = padded.bytes.as_ref().clone();
+        let mut missing_non_data_pad = padded.bytes.to_vec();
         missing_non_data_pad.extend_from_slice(b"JUNK\x01\x00\x00\x00z");
         fix_size(&mut missing_non_data_pad);
         assert!(Wave::normalize(&missing_non_data_pad).is_err());

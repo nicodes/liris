@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
-    Document, HISTORY, MAX_FILE_BYTES, ProjectError, ProjectFile, SequenceDirectory, Snapshot,
-    StoredProject, StoredProjectData, same_sequence_entry, store,
+    Document, EncodedProject, HISTORY, MAX_FILE_BYTES, ProjectError, ProjectFile,
+    SequenceDirectory, Snapshot, StoredProject, StoredProjectData, same_sequence_entry, store,
 };
 use crate::raster::{digest, valid_digest};
 
@@ -319,8 +319,8 @@ impl SyncFolder {
         }
         local.revision = next;
         local.sync = Some(mark(channel, &remote.head, next));
-        let bytes = encode_without_history_loss(&mut local, expected_past)?;
-        store(&file.path, &bytes, true)?;
+        let encoded = encode_without_history_loss(&mut local, expected_past)?;
+        file.publish(&encoded, true)?;
         Ok(SyncResult {
             pulled,
             checkpoint_saved: true,
@@ -602,7 +602,7 @@ fn publish_content(
     let local_bytes = encode_without_history_loss(&mut local, past)?;
     location.write(&head, &head_bytes, &snapshot, remote.is_some())?;
 
-    if store(&file.path, &local_bytes, true).is_err() {
+    if file.publish(&local_bytes, true).is_err() {
         return Ok(SyncResult {
             published: true,
             warning: Some(
@@ -759,15 +759,15 @@ fn next_revision(local: &mut StoredProject) -> Result<u64, ProjectError> {
 fn encode_without_history_loss(
     local: &mut StoredProject,
     expected_past: usize,
-) -> Result<Vec<u8>, SyncError> {
+) -> Result<EncodedProject, SyncError> {
     let future = local.future.len();
-    let bytes = local.encode(MAX_FILE_BYTES as usize)?;
+    let encoded = local.encode_file(MAX_FILE_BYTES as usize)?;
     if local.past.len() < expected_past || local.future.len() != future {
         return Err(SyncError::Invalid(
             "Synchronization would exceed the project limit and remove saved history",
         ));
     }
-    Ok(bytes)
+    Ok(encoded)
 }
 
 fn mark(channel: &str, head: &SyncHead, revision: u64) -> SyncMark {

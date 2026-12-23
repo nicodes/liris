@@ -114,7 +114,7 @@ fn write_layer(
         .as_ref()
         .filter(|_| matches!(layer.kind, Shape::Raster))
         .ok_or("Photoshop export requires raster layers")?;
-    if raster.sequence.is_some()
+    if raster.is_timed()
         || raster.original.is_some()
         || !layer.keyframes.is_empty()
         || layer.span.is_some()

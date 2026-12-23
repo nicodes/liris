@@ -64,14 +64,40 @@ impl CodecTools {
             command.arg("-an");
         }
         command.args([
-            "-map_metadata", "-1", "-map_chapters", "-1",
-            "-vf", "scale=w=min(960\\,iw):h=min(540\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p",
-            "-threads:v", "1", "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux",
-            "-video_track_timescale", &source.time_base.denominator.to_string(),
-            "-avoid_negative_ts", "disabled",
-            "-fs", &byte_limit.to_string(),
-            "-f", "mp4", "-protocol_whitelist", "fd", "fd:",
+            "-map_metadata",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-vf",
+            &format!(
+                "scale={},setsar=1",
+                super::fit_scale("min(960\\,iw)", "min(540\\,ih)", 2)
+            ),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "24",
+            "-pix_fmt",
+            "yuv420p",
+            "-threads:v",
+            "1",
+            "-fps_mode:v",
+            "passthrough",
+            "-enc_time_base:v",
+            "demux",
+            "-video_track_timescale",
+            &source.time_base.denominator.to_string(),
+            "-avoid_negative_ts",
+            "disabled",
+            "-fs",
+            &byte_limit.to_string(),
+            "-f",
+            "mp4",
+            "-protocol_whitelist",
+            "fd",
+            "fd:",
         ]);
         let mut child = command
             .stdin(Stdio::from(input.try_clone().map_err(io_error)?))

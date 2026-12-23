@@ -13,7 +13,7 @@ use crate::{
     recordings::RecordingRational,
 };
 
-const MAX_PASSES: usize = 16;
+const MAX_PASSES: usize = 384;
 const MAX_PASS_CUES: usize = 512;
 const MAX_TOTAL_PASS_CUES: usize = 4000;
 
@@ -230,19 +230,14 @@ fn basis(
 ) -> Result<String, String> {
     let source = &clip.clip.source;
     let recording = doc.recording(&source.recording)?;
-    let transcript = recording
+    // A clip without speech has no evidence here. Its cues are written by hand.
+    let segments: Vec<_> = recording
         .transcript
-        .as_ref()
-        .ok_or("The approved clip needs a saved source transcript before reviewing captions")?;
-    let segments: Vec<_> = transcript
-        .segments()
         .iter()
+        .flat_map(|transcript| transcript.segments())
         .take_while(|part| part.start_us < source.end_us)
         .filter(|part| part.end_us > source.start_us)
         .collect();
-    if segments.is_empty() {
-        return Err("The saved transcript has no evidence intersecting this approved clip".into());
-    }
     Ok(digest(&(
         source,
         &recording.sha256,

@@ -172,8 +172,8 @@ impl Snapshot {
         progress: impl FnMut(u32, u32),
         cancelled: impl FnMut() -> bool,
     ) -> Result<SculptPathReport, String> {
-        if path.symlink_metadata().is_ok() {
-            return Err(format!("Sculpt path output already exists: {path:?}"));
+        if crate::export_file::is_taken(path).map_err(|error| error.to_string())? {
+            return Err(crate::export_file::exists_message(path));
         }
         let (png, report) = self
             .document

@@ -104,11 +104,9 @@ pub(super) fn run(
     if output_path.extension().is_none_or(|ext| ext != "wav") {
         return Err("Offline plug-in output requires a new .wav file".into());
     }
-    match output_path.symlink_metadata() {
-        Ok(_) => return Err("Offline plug-in output already exists".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
+    ProjectFile::new(output_path)
+        .check_new_destination()
+        .map_err(|error| error.to_string())?;
 
     let packet = read(request, PLUGIN_BOUNCE_MAX_PACKAGE)?;
     let reviewed = ReviewedPluginBounce::read(&packet, &snapshot.document, snapshot.revision)?;

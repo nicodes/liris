@@ -28,6 +28,12 @@ pub(super) fn options(verb: &str) -> Vec<Value> {
         options.push(json!({"name":"--fill","type":"paint","required":false,"default":"#000000"}));
     }
     if !path {
+        options.extend([
+            json!({"name":"--fit-width","required":false,"type":"positive-number","description":"The widest that the letters can be. Liris finds the size, now and after each change of the text."}),
+            json!({"name":"--fit-height","required":false,"type":"positive-number","description":"The highest that the letters can be. --x and --y are the top left of the box."}),
+            json!({"name":"--max-size","required":false,"type":"number","maximum":1296,"description":"Short words do not become larger than this in their box."}),
+            json!({"name":"--vertical","required":false,"type":"enum","values":["top","middle","bottom"],"default":"middle","description":"The place of the letters in a box that is higher. --align gives the horizontal place."}),
+        ]);
         options.push(json!({"name":"--leading","required":false,"type":"number","minimum":0.5,"maximum":10,"default_for_add":1.2,"unit":"multiple of font size"}));
     }
     match verb {
@@ -103,7 +109,9 @@ pub(super) fn edit(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
         let value = &pair[1];
         let field = flag
             .strip_prefix("--")
-            .ok_or_else(|| format!("Expected a named {verb} option"))?;
+            .ok_or_else(|| format!("Expected a named {verb} option"))?
+            .replace('-', "_");
+        let field = field.as_str();
         if fields.get(field).is_some() || (flag == "--font-file" && font_path.is_some()) {
             return Err(format!("Repeated {flag}"));
         }
@@ -116,6 +124,10 @@ pub(super) fn edit(verb: &str, id: &str, flags: &[String]) -> Result<Value> {
             "--fill" if create => json!(value),
             "--x" | "--y" if point => json!(finite_number(value, flag)?),
             "--start" | "--end" | "--offset" if path => json!(finite_number(value, flag)?),
+            "--fit-width" | "--fit-height" | "--max-size" if !path => {
+                json!(finite_number(value, flag)?)
+            }
+            "--vertical" if !path => json!(value),
             "--leading" if !path => json!(finite_number(value, flag)?),
             "--size" | "--tracking" => json!(finite_number(value, flag)?),
             "--axes" => json!(parse_axes(value)?),

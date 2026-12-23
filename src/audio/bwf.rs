@@ -107,7 +107,7 @@ impl Bwf {
 impl WavDepth {
     /// Largest stereo Broadcast Wave bounce duration in sample frames.
     pub const fn max_bwf_frames(self) -> u32 {
-        ((crate::MAX_FILE_BYTES as usize - CHUNK_BYTES - self.header_bytes())
+        ((super::AUDIO_EXPORT_MAX_BYTES as usize - CHUNK_BYTES - self.header_bytes())
             / (2 * self.sample_bytes())) as u32
     }
 }

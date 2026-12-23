@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use serde_json::{Value, json};
 
@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Document, Layer,
     png_render::{PngPlan, encode_png},
-    render_queue::episode::EpisodeRgbaOverlay,
+    recordings::RecordingRational,
 };
 
 #[derive(Clone, Copy)]
@@ -73,13 +73,108 @@ struct TimedGraphic {
 }
 struct PreparedGraphic {
     canvas: [u32; 2],
-    layers: Vec<Vec<(Layer, u16)>>,
+    art: Vec<Art>,
     assets: crate::raster::Assets,
+}
+
+enum Art {
+    Layers(Vec<(Layer, u16)>),
+    Scene(Box<SceneArt>),
+}
+
+struct SceneArt {
+    document: Document,
+    scale: f64,
+    x: f64,
+    y: f64,
+}
+
+impl SceneArt {
+    fn new(document: Document, board: Option<&str>, rect: Rect) -> Result<Self, String> {
+        let boards = document.artboards();
+        let board = boards
+            .iter()
+            .find(|item| board.is_none_or(|board| item.id == board))
+            .ok_or("The scene has no such artboard")?;
+        let scale = (rect.width / board.width).min(rect.height / board.height);
+        let x = rect.x + (rect.width - board.width * scale) / 2.0;
+        let y = rect.y + (rect.height - board.height * scale) / 2.0;
+        drop(boards);
+        Ok(Self {
+            document,
+            scale,
+            x,
+            y,
+        })
+    }
+}
+
+/// A graphic at one frame. Two frames with equal poses have equal pictures.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Pose {
+    item: usize,
+    opacity: f64,
+    x: f64,
+    y: f64,
+    /// The frame of a scene, or the progress of the boxes that are visible.
+    step: u32,
+}
+
+/// What one thread keeps between frames.
+#[derive(Default)]
+pub(crate) struct Painter<'a> {
+    plans: BTreeMap<usize, PngPlan<'a>>,
+    last: Option<(Vec<Pose>, Vec<u8>)>,
+}
+
+/// Draws straight RGBA over straight RGBA.
+struct Surface {
+    size: [u32; 2],
+    pixels: Option<Vec<u8>>,
+}
+
+impl Surface {
+    fn over(&mut self, source: Vec<u8>, size: [u32; 2], at: [i64; 2], opacity: f64) {
+        if self.pixels.is_none() && size == self.size && at == [0, 0] && opacity == 1.0 {
+            self.pixels = Some(source);
+            return;
+        }
+        let [width, height] = self.size.map(i64::from);
+        let pixels = self
+            .pixels
+            .get_or_insert_with(|| vec![0; (width * height * 4) as usize]);
+        let rows = source.chunks_exact(size[0] as usize * 4);
+        for (row, line) in (at[1]..).zip(rows) {
+            if !(0..height).contains(&row) {
+                continue;
+            }
+            for (column, color) in (at[0]..).zip(line.chunks_exact(4)) {
+                if color[3] == 0 || !(0..width).contains(&column) {
+                    continue;
+                }
+                let index = ((row * width + column) * 4) as usize;
+                let below = &mut pixels[index..index + 4];
+                let alpha = f64::from(color[3]) / 255.0 * opacity;
+                let rest = f64::from(below[3]) / 255.0 * (1.0 - alpha);
+                let total = alpha + rest;
+                if total == 0.0 {
+                    continue;
+                }
+                for channel in 0..3 {
+                    let mixed =
+                        f64::from(color[channel]) * alpha + f64::from(below[channel]) * rest;
+                    below[channel] = (mixed / total).round() as u8;
+                }
+                below[3] = (total * 255.0).round() as u8;
+            }
+        }
+    }
 }
 
 /// Renders saved editable graphics as packed, straight RGBA. Each output frame is independent.
 pub struct EpisodeGraphicsCompositor<'a> {
     document: &'a Document,
+    clock: RecordingRational,
     frame_count: u32,
     items: Vec<TimedGraphic>,
     prepared: Option<PreparedGraphic>,
@@ -118,6 +213,7 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
         }
         Ok(Self {
             document,
+            clock: program.clock,
             frame_count: program.frame_count,
             items,
             prepared: None,
@@ -137,7 +233,7 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
             .map(|item| item.spec.id.as_str())
     }
 
-    fn prepare(&mut self, width: u32, height: u32) -> Result<(), String> {
+    pub(crate) fn prepare(&mut self, width: u32, height: u32) -> Result<(), String> {
         if !(16..=4096).contains(&width)
             || !(16..=4096).contains(&height)
             || u64::from(width) * u64::from(height) > 8_400_000
@@ -152,36 +248,39 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
             .as_ref()
             .is_none_or(|item| item.canvas != [width, height])
         {
-            let mut layers = Vec::new();
+            let mut art = Vec::new();
             let mut assets = crate::raster::Assets::default();
             for (index, item) in self.items.iter().enumerate() {
+                if let GraphicContent::Scene(scene) = &item.spec.content {
+                    let library = &self
+                        .document
+                        .episode
+                        .as_deref()
+                        .ok_or("Missing episode")?
+                        .scenes;
+                    let document = scene.resolved(library)?;
+                    let rect = Rect::placed(item.placement, width, height);
+                    let scene = SceneArt::new(document, scene.artboard.as_deref(), rect)?;
+                    art.push(Art::Scene(Box::new(scene)));
+                    continue;
+                }
                 let (drawing, images) = drawing(self.document, item, index, width, height)?;
                 assets.merge(&images);
-                layers.push(drawing);
+                art.push(Art::Layers(drawing));
             }
             self.prepared = Some(PreparedGraphic {
                 canvas: [width, height],
-                layers,
+                art,
                 assets,
             });
         }
         Ok(())
     }
 
-    fn paint(
-        &mut self,
-        frame: u32,
-        width: u32,
-        height: u32,
-        canvas: &mut Document,
-    ) -> Result<(), String> {
-        if frame >= self.frame_count {
-            return Err("Graphic preview frame is outside the approved movie".into());
-        }
-        self.prepare(width, height)?;
-        let prepared = self.prepared.as_ref().expect("prepared graphics canvas");
-        canvas.assets.merge(&prepared.assets);
-        for (item, layers) in self.items.iter().zip(&prepared.layers) {
+    /// The graphics of a frame, from the back to the front.
+    pub(crate) fn poses(&self, frame: u32) -> Vec<Pose> {
+        let mut poses = Vec::new();
+        for (index, item) in self.items.iter().enumerate() {
             let span = item.range;
             if frame < span.start_frame || frame >= span.end_frame {
                 continue;
@@ -196,28 +295,128 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
             if opacity == 0.0 {
                 continue;
             }
-            canvas
-                .layers
-                .extend(layers.iter().filter(|(_, reveal)| *reveal <= progress).map(
-                    |(layer, _)| {
-                        let mut layer = layer.clone();
-                        layer.x += x * f64::from(width) / 1000.0;
-                        layer.y += y * f64::from(height) / 1000.0;
-                        layer.opacity *= opacity;
-                        layer
-                    },
-                ));
+            let art = &self.prepared.as_ref().expect("prepared graphics").art[index];
+            let step = match (art, &item.spec.content) {
+                (Art::Scene(art), GraphicContent::Scene(scene)) => {
+                    scene.frame(&art.document, span, self.clock, frame)
+                }
+                (Art::Layers(layers), _) => layers
+                    .iter()
+                    .map(|(_, reveal)| u32::from(*reveal))
+                    .filter(|reveal| *reveal <= u32::from(progress))
+                    .max()
+                    .unwrap_or(0),
+                (Art::Scene(_), _) => unreachable!("scene art belongs to a scene"),
+            };
+            poses.push(Pose {
+                item: index,
+                opacity,
+                x,
+                y,
+                step,
+            });
         }
-        Ok(())
+        poses
+    }
+
+    /// Draws the graphics of `poses` over `canvas`, which can hold a picture.
+    fn paint<'b>(
+        &'b self,
+        painter: &mut Painter<'b>,
+        poses: &[Pose],
+        mut canvas: Document,
+    ) -> Result<Vec<u8>, String> {
+        let prepared = self.prepared.as_ref().expect("prepared graphics canvas");
+        let size @ [width, height] = prepared.canvas;
+        let mut surface = Surface { size, pixels: None };
+        let flush = |canvas: &mut Document, surface: &mut Surface| -> Result<(), String> {
+            if canvas.layers.is_empty() {
+                return Ok(());
+            }
+            let layers = PngPlan::new(canvas, None, 1, None)?.render_pixels(canvas, None)?;
+            surface.over(layers, size, [0, 0], 1.0);
+            canvas.layers.clear();
+            Ok(())
+        };
+        canvas.assets.merge(&prepared.assets);
+        for pose in poses {
+            let x = pose.x * f64::from(width) / 1000.0;
+            let y = pose.y * f64::from(height) / 1000.0;
+            match &prepared.art[pose.item] {
+                Art::Layers(layers) => canvas.layers.extend(
+                    layers
+                        .iter()
+                        .filter(|(_, reveal)| u32::from(*reveal) <= pose.step)
+                        .map(|(layer, _)| {
+                            let mut layer = layer.clone();
+                            layer.x += x;
+                            layer.y += y;
+                            layer.opacity *= pose.opacity;
+                            layer
+                        }),
+                ),
+                Art::Scene(art) => {
+                    flush(&mut canvas, &mut surface)?;
+                    let item = &self.items[pose.item];
+                    let GraphicContent::Scene(scene) = &item.spec.content else {
+                        unreachable!("scene art belongs to a scene");
+                    };
+                    let named = |error| format!("Graphic {:?}: {error}", item.spec.id);
+                    let plan = match painter.plans.entry(pose.item) {
+                        Entry::Occupied(plan) => plan.into_mut(),
+                        Entry::Vacant(place) => {
+                            let board = scene.artboard.as_deref();
+                            let plan = PngPlan::new(&art.document, board, art.scale, None);
+                            place.insert(plan.map_err(named)?)
+                        }
+                    };
+                    let pixels = if art.document.timeline.is_some() {
+                        art.document
+                            .at_frame(pose.step)
+                            .and_then(|frame| plan.render_pixels(&frame, None))
+                    } else {
+                        plan.render_pixels(&art.document, None)
+                    };
+                    let at = [art.x + x, art.y + y].map(|side| side.round() as i64);
+                    let size = [plan.width, plan.height];
+                    surface.over(pixels.map_err(named)?, size, at, pose.opacity);
+                }
+            }
+        }
+        flush(&mut canvas, &mut surface)?;
+        Ok(surface
+            .pixels
+            .unwrap_or_else(|| vec![0; (u64::from(width) * u64::from(height) * 4) as usize]))
+    }
+
+    /// The straight RGBA picture of a frame. Call `prepare` first.
+    pub(crate) fn frame<'b>(
+        &'b self,
+        painter: &mut Painter<'b>,
+        frame: u32,
+    ) -> Result<Vec<u8>, String> {
+        let poses = self.poses(frame);
+        if let Some((last, pixels)) = &painter.last
+            && *last == poses
+        {
+            return Ok(pixels.clone());
+        }
+        let [width, height] = self.prepared.as_ref().expect("prepared graphics").canvas;
+        let pixels = self.paint(painter, &poses, Document::new(width, height)?)?;
+        painter.last = Some((poses, pixels.clone()));
+        Ok(pixels)
+    }
+
+    fn start(&mut self, frame: u32, width: u32, height: u32) -> Result<(), String> {
+        if frame >= self.frame_count {
+            return Err("Graphic preview frame is outside the approved movie".into());
+        }
+        self.prepare(width, height)
     }
 
     pub fn render_rgba(&mut self, frame: u32, width: u32, height: u32) -> Result<Vec<u8>, String> {
-        let mut canvas = Document::new(width, height)?;
-        self.paint(frame, width, height, &mut canvas)?;
-        if canvas.layers.is_empty() {
-            return Ok(vec![0; (u64::from(width) * u64::from(height) * 4) as usize]);
-        }
-        PngPlan::new(&canvas, None, 1, None)?.render_pixels(&canvas, None)
+        self.start(frame, width, height)?;
+        self.frame(&mut Painter::default(), frame)
     }
 
     pub fn render_png(&mut self, frame: u32, width: u32, height: u32) -> Result<Vec<u8>, String> {
@@ -231,37 +430,12 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
         height: u32,
         png: &[u8],
     ) -> Result<Vec<u8>, String> {
+        self.start(frame, width, height)?;
         let mut canvas = Document::new(width, height)?;
         let picture = crate::raster::Placement::new(png, "episode-source-picture", 0.0, 0.0)?;
         canvas.apply_raster(picture)?;
-        self.paint(frame, width, height, &mut canvas)?;
-        canvas.render_png(None, 1, None)
-    }
-}
-
-impl EpisodeRgbaOverlay for EpisodeGraphicsCompositor<'_> {
-    fn has_frames(&self, frames: std::ops::Range<u32>) -> bool {
-        EpisodeGraphicsCompositor::has_frames(self, frames)
-    }
-
-    fn write_frames(
-        &mut self,
-        first_frame: u32,
-        frame_count: u32,
-        width: u32,
-        height: u32,
-        output: &mut dyn Write,
-    ) -> Result<(), String> {
-        let end = first_frame
-            .checked_add(frame_count)
-            .filter(|end| *end <= self.frame_count)
-            .ok_or("Overlay frame range exceeds the approved movie")?;
-        for frame in first_frame..end {
-            output
-                .write_all(&self.render_rgba(frame, width, height)?)
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        let pixels = self.paint(&mut Painter::default(), &self.poses(frame), canvas)?;
+        encode_png(width, height, pixels)
     }
 }
 
@@ -416,6 +590,7 @@ fn drawing(
     };
     match &item.spec.content {
         GraphicContent::Product { insert } => draw.picture(rect, insert)?,
+        GraphicContent::Scene(_) => return Err("A scene is not a drawing of boxes".into()),
         GraphicContent::Title { title, subtitle }
         | GraphicContent::LowerThird {
             name: title,

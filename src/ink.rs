@@ -401,6 +401,9 @@ impl Document {
 
     /// Path data of each changing stroke, for an editor that draws the layers.
     pub fn ink_outlines(&self) -> Result<Value, String> {
+        if self.has_draw_envelopes() {
+            return self.project_envelopes()?.ink_outlines();
+        }
         let mut outlines = Map::new();
         for layer in self.layers.iter().filter(|layer| layer.has_ink()) {
             outlines.insert(
@@ -484,6 +487,9 @@ impl Document {
             },
             opacity: layer.opacity,
             visible: true,
+            keyframes: Vec::new(),
+            effects: Vec::new(),
+            envelope: None,
         };
         layer.stroke = default_stroke();
         layer.stroke_token = None;

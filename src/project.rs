@@ -19,12 +19,15 @@ use serde_json::Value;
 
 use crate::episode::brand::{BrandAsset, BrandAssetReader, brand_logo_limits};
 use crate::{
-    AnimationExport, AnimationOptions, AssetStores, Change, Delimiter, Document, DocumentData,
-    DocumentView, LottieMode, MIDI_MAX_BYTES, MergeFormat, MidiImport, MidiOptions, MidiSplitMode,
-    SPRITE_SHEET_MAX_ZIP_BYTES, STEMS_MAX_BYTES, SpriteSheetExport, SpriteSheetOptions,
-    StemsOptions,
-    animation_export::AnimationPlan,
-    audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
+    AnimationExport, AnimationOptions, AssetStores, Change, ContactSheet, ContactSheetOptions,
+    Delimiter, Document, DocumentData, DocumentView, LottieMode, MIDI_MAX_BYTES, MergeFormat,
+    MidiImport, MidiOptions, MidiSplitMode, SPRITE_SHEET_MAX_ZIP_BYTES, STEMS_MAX_BYTES,
+    SpriteSheetExport, SpriteSheetOptions, StemsOptions,
+    animation_export::{
+        AnimationPlan,
+        draw::{Scene, draw_frames, stepped},
+    },
+    audio::{WavDepth, WavPlacement, WavePool, WaveRecord, WaveRecords},
     docs::SheetImport,
     mov_import::MovPlacement,
     raster::{
@@ -73,9 +76,10 @@ pub struct Snapshot {
     pub document: Document,
 }
 
-/// Writes a Photo action preview atomically to a new PNG path.
-pub fn write_photo_action_preview(path: &Path, png: &[u8]) -> Result<(), ProjectError> {
-    store(path, png, false)
+/// Writes a complete export to a new path, or replaces the file there if
+/// `allow_replacing_exports` was called.
+pub fn write_export(path: &Path, bytes: &[u8]) -> Result<(), ProjectError> {
+    store(path, bytes, false)
 }
 
 impl Snapshot {
@@ -109,10 +113,8 @@ impl Snapshot {
                 "Publication package output requires a new .zip file".into(),
             ));
         }
-        if optional_metadata(path)?.is_some() {
-            return Err(ProjectError::InvalidEdit(
-                "Publication package output already exists".into(),
-            ));
+        if export_exists(path)? {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, report) = self
             .export_publication_package(options, plan, || false)
@@ -303,7 +305,7 @@ impl Snapshot {
         options: &crate::LayerCompExportOptions,
         project_stem: &str,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -372,7 +374,7 @@ impl Snapshot {
         path: &Path,
         allow_loss: bool,
     ) -> Result<(usize, crate::SketchDesignReport), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, report) = self
@@ -399,7 +401,7 @@ impl Snapshot {
         path: &Path,
         format: crate::PhotoshopFormat,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -617,7 +619,7 @@ impl Snapshot {
 
     /// Writes an OpenRaster export without replacing an existing file.
     pub fn write_ora(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -694,7 +696,7 @@ impl Snapshot {
         path: &Path,
         options: &SculptRenderOptions,
     ) -> Result<(usize, &'static str), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, projection) = self
@@ -721,7 +723,7 @@ impl Snapshot {
         path: &Path,
         options: &crate::SculptBakeOptions,
     ) -> Result<(usize, Option<crate::SculptBakeCoverage>), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (png, coverage) = self
@@ -740,7 +742,7 @@ impl Snapshot {
         tile: u32,
         map: crate::SculptMeshMap,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let png = self
@@ -760,7 +762,7 @@ impl Snapshot {
         channel: &str,
         layer: Option<&str>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let png = self
@@ -779,7 +781,7 @@ impl Snapshot {
         tile: u32,
         layer: &str,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let png = self
@@ -792,7 +794,7 @@ impl Snapshot {
 
     /// Writes an embedded binary glTF export without replacing an existing file.
     pub fn write_glb(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -809,7 +811,7 @@ impl Snapshot {
         path: &Path,
         frame: Option<u32>,
     ) -> Result<(usize, crate::SceneGlbSummary), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let export = self
@@ -826,7 +828,7 @@ impl Snapshot {
         path: &Path,
         range: crate::AnimatedGlbRange,
     ) -> Result<(usize, crate::AnimatedSceneGlbSummary), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let export = self
@@ -839,7 +841,7 @@ impl Snapshot {
 
     /// Writes an embedded USDZ export without replacing an existing file.
     pub fn write_usdz(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -852,7 +854,7 @@ impl Snapshot {
 
     /// Writes a standalone USD layer and its relative textures without replacing files.
     pub fn write_usd(&self, path: &Path) -> Result<(usize, Vec<String>), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let filename = path
@@ -908,7 +910,7 @@ impl Snapshot {
         path: &Path,
         options: crate::PublicationProofOptions,
     ) -> Result<(usize, crate::PublicationProof), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, proof) = self
@@ -925,7 +927,7 @@ impl Snapshot {
         path: &Path,
         options: crate::PublicationBookletOptions,
     ) -> Result<(usize, crate::PublicationBooklet), ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, report) = self
@@ -942,7 +944,7 @@ impl Snapshot {
         path: &Path,
         options: crate::SlidePdfOptions<'_>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -959,7 +961,7 @@ impl Snapshot {
         path: &Path,
         options: crate::SlideGifOptions<'_>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -976,7 +978,7 @@ impl Snapshot {
         path: &Path,
         options: crate::SlideImagesOptions<'_>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -995,7 +997,7 @@ impl Snapshot {
         scale: u32,
         format: crate::SlideImageFormat,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let image = self
@@ -1008,7 +1010,7 @@ impl Snapshot {
 
     /// Writes an editable PowerPoint presentation without replacing an existing file.
     pub fn write_pptx(&self, path: &Path, visible: bool) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         self.write_powerpoint(path, visible, crate::PowerPointFormat::Presentation)
@@ -1098,7 +1100,7 @@ impl Snapshot {
         format: Delimiter,
         sheet: Option<&str>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1116,7 +1118,7 @@ impl Snapshot {
         sheet: &str,
         id: &str,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1129,7 +1131,7 @@ impl Snapshot {
 
     /// Writes an editable workbook without replacing an existing file.
     pub fn write_xlsx(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1159,7 +1161,7 @@ impl Snapshot {
         to: Option<usize>,
         format: MergeFormat,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1209,7 +1211,7 @@ impl Snapshot {
         format: crate::ColorFormat,
         collection: &str,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1226,7 +1228,7 @@ impl Snapshot {
         path: &Path,
         start: Option<&str>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let html = self
@@ -1239,7 +1241,7 @@ impl Snapshot {
 
     /// Exports a saved view from this snapshot without overwriting an existing file.
     pub fn write_artwork_view(&self, path: &Path, name: &str) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1255,7 +1257,7 @@ impl Snapshot {
         &self,
         path: &Path,
         board: Option<&str>,
-        scale: u32,
+        scale: impl Into<f64>,
         background: Option<&str>,
     ) -> Result<usize, ProjectError> {
         let png = self
@@ -1271,11 +1273,11 @@ impl Snapshot {
         &self,
         path: &Path,
         board: Option<&str>,
-        scale: u32,
+        scale: impl Into<f64>,
         background: Option<&str>,
         quality: u8,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1294,7 +1296,7 @@ impl Snapshot {
         format: crate::PhotoExportFormat,
         quality: Option<u8>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1311,7 +1313,7 @@ impl Snapshot {
         path: &Path,
         options: &crate::PhotoSlidesOptions,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1329,7 +1331,7 @@ impl Snapshot {
         options: &crate::PhotoContactSheetOptions,
         page: Option<usize>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = match page {
@@ -1347,7 +1349,7 @@ impl Snapshot {
         path: &Path,
         page: Option<u16>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = match page {
@@ -1378,7 +1380,7 @@ impl Snapshot {
         id: &str,
         frame: u32,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let svg = self
@@ -1396,7 +1398,7 @@ impl Snapshot {
         id: &str,
         frame: u32,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let svg = self
@@ -1414,7 +1416,7 @@ impl Snapshot {
         track: &str,
         format: crate::CaptionFormat,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let text = self
@@ -1427,7 +1429,7 @@ impl Snapshot {
 
     /// Writes a photo XMP sidecar without replacing an existing file.
     pub fn write_xmp(&self, path: &Path, id: &str) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1444,7 +1446,7 @@ impl Snapshot {
         path: &Path,
         edit: crate::PhotoDevelopmentEdit,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1462,7 +1464,7 @@ impl Snapshot {
         options: AnimationOptions<'_>,
         loops: u32,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (png, summary) = self
@@ -1481,7 +1483,7 @@ impl Snapshot {
         loops: u32,
         direction: crate::WebpDirection,
     ) -> Result<crate::WebpExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, summary) = self
@@ -1499,7 +1501,7 @@ impl Snapshot {
         options: AnimationOptions<'_>,
         loops: u32,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, summary) = self
@@ -1530,7 +1532,7 @@ impl Snapshot {
         include_audio: bool,
         track: Option<&str>,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, summary) = self
@@ -1550,23 +1552,17 @@ impl Snapshot {
         include_audio: bool,
         track: Option<&str>,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
-        let (bytes, summary) = crate::CodecTools::discover()
-            .and_then(|tools| {
-                tools.render_mp4(
-                    &self.document,
-                    options,
-                    quality,
-                    include_audio,
-                    track,
-                    || false,
-                )
-            })
-            .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
-        Ok(summary)
+        let export = crate::Mp4Options {
+            quality,
+            include_audio,
+            captions: track,
+        };
+        crate::CodecTools::discover()
+            .and_then(|tools| tools.write_mp4(path, &self.document, options, export, || false))
+            .map_err(ProjectError::InvalidDocument)
     }
 
     /// Writes a ProRes QuickTime movie without replacing an existing file.
@@ -1577,14 +1573,23 @@ impl Snapshot {
         export: crate::ProResOptions,
         track: Option<&str>,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
-        let (bytes, summary) = crate::CodecTools::discover()
-            .and_then(|tools| tools.render_prores(&self.document, options, export, track, || false))
-            .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
-        Ok(summary)
+        crate::CodecTools::discover()
+            .and_then(|tools| {
+                tools.write_prores(path, &self.document, options, export, track, || false)
+            })
+            .map_err(ProjectError::InvalidDocument)
+    }
+
+    /// Writes finished bytes without replacing an existing file.
+    pub fn write_export(&self, path: &Path, bytes: &[u8]) -> Result<usize, ProjectError> {
+        if export_exists(path)? {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        store_tracked_limit(path, bytes, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
+        Ok(bytes.len())
     }
 
     /// Writes an AAC mix in an M4A without replacing an existing file.
@@ -1594,13 +1599,13 @@ impl Snapshot {
         start: Option<u32>,
         end: Option<u32>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = crate::CodecTools::discover()
             .and_then(|tools| tools.render_aac(&self.document, start, end, || false))
             .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
+        store_tracked_limit(path, &bytes, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
         Ok(bytes.len())
     }
 
@@ -1612,7 +1617,7 @@ impl Snapshot {
         allow_loss: bool,
         linked_audio: bool,
     ) -> Result<serde_json::Value, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, mut report) = self
@@ -1627,7 +1632,7 @@ impl Snapshot {
 
     /// Writes a portable OpenTimelineIO ZIP without replacing an existing file.
     pub fn write_otio(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1640,7 +1645,7 @@ impl Snapshot {
 
     /// Writes a portable FCPXML ZIP without replacing an existing file.
     pub fn write_fcpxml(&self, path: &Path) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1657,16 +1662,37 @@ impl Snapshot {
         path: &Path,
         options: AnimationOptions<'_>,
     ) -> Result<AnimationExport, ProjectError> {
-        let mut plan =
-            AnimationPlan::new(&self.document, options).map_err(ProjectError::InvalidDocument)?;
-        let mut summary = plan.summary;
+        let mut summary = AnimationPlan::for_movie(&self.document, options)
+            .map_err(ProjectError::InvalidDocument)?
+            .summary;
         let mut directory = SequenceDirectory::create(path)?;
-        for frame in summary.from..=summary.to {
-            let bytes = plan
-                .frame_png(&self.document, frame)
-                .map_err(ProjectError::InvalidDocument)?;
-            directory.write_frame(frame, &bytes)?;
-            summary.bytes += bytes.len() as u64;
+        let (width, height) = (summary.width, summary.height);
+        let mut failure = None;
+        summary.frames = 0;
+        let drawn = draw_frames(
+            Scene {
+                document: &self.document,
+                options,
+                plan: AnimationPlan::for_movie,
+                captions: None,
+            },
+            &stepped(summary.from, summary.to, options.step),
+            &|pixels| crate::png_render::encode_png(width, height, pixels),
+            &|| Ok(()),
+            &mut |frame, bytes| {
+                summary.frames += 1;
+                summary.bytes += bytes.len() as u64;
+                directory
+                    .write_frame(frame.number, &bytes)
+                    .map_err(|error| {
+                        let message = error.to_string();
+                        failure = Some(error);
+                        message
+                    })
+            },
+        );
+        if let Err(message) = drawn {
+            return Err(failure.unwrap_or(ProjectError::InvalidDocument(message)));
         }
         if !directory.is_current() {
             return Err(ProjectError::InvalidPath(
@@ -1677,13 +1703,30 @@ impl Snapshot {
         Ok(summary)
     }
 
+    /// Writes a contact sheet of the timeline without replacing an existing file.
+    pub fn write_contact_sheet(
+        &self,
+        path: &Path,
+        options: ContactSheetOptions<'_>,
+    ) -> Result<ContactSheet, ProjectError> {
+        if export_exists(path)? {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, sheet) = self
+            .document
+            .render_contact_sheet(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(sheet)
+    }
+
     /// Writes the editor's onion-skin preview without replacing an existing file.
     pub fn write_onion(
         &self,
         path: &Path,
         options: OnionOptions<'_>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1701,7 +1744,7 @@ impl Snapshot {
         options: AnimationOptions<'_>,
         mode: LottieMode,
     ) -> Result<AnimationExport, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let (bytes, summary) = self
@@ -1729,7 +1772,7 @@ impl Snapshot {
         }
         let sidecar = path.with_extension("json");
         for output in [path, sidecar.as_path()] {
-            if optional_metadata(output)?.is_some() {
+            if export_exists(output)? {
                 return Err(ProjectError::AlreadyExists(output.to_owned()));
             }
         }
@@ -1769,7 +1812,7 @@ impl Snapshot {
             .ok_or(ProjectError::InvalidPath("Invalid sprite sheet filename"))?;
         let json = path.with_extension("json");
         for entry in [path, json.as_path()] {
-            if optional_metadata(entry)?.is_some() {
+            if export_exists(entry)? {
                 return Err(ProjectError::AlreadyExists(entry.to_owned()));
             }
         }
@@ -1787,7 +1830,7 @@ impl Snapshot {
         path: &Path,
         options: SpriteSheetOptions<'_>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
@@ -1800,7 +1843,7 @@ impl Snapshot {
 
     /// Writes standard MIDI without replacing an existing file.
     pub fn write_midi(&self, path: &Path, options: MidiOptions<'_>) -> Result<usize, ProjectError> {
-        if project_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_path_buf()));
         }
         let bytes = self
@@ -1813,7 +1856,7 @@ impl Snapshot {
 
     /// Writes a ZIP of aligned WAV stems without replacing an existing file.
     pub fn write_stems(&self, path: &Path, options: StemsOptions) -> Result<usize, ProjectError> {
-        if project_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_path_buf()));
         }
         let bytes = self
@@ -1846,7 +1889,7 @@ impl Snapshot {
             .document
             .bounce_wav_with_depth(start, end, depth)
             .map_err(ProjectError::InvalidDocument)?;
-        store(path, &wav, false)?;
+        store_tracked_limit(path, &wav, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
         Ok(wav.len())
     }
     /// Writes stereo PCM AIFF or float AIFC without replacing an existing file.
@@ -1861,7 +1904,7 @@ impl Snapshot {
             .document
             .bounce_aiff_with_depth(start, end, depth)
             .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
+        store_tracked_limit(path, &bytes, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
         Ok(bytes.len())
     }
     /// Writes Broadcast Wave without replacing an existing file.
@@ -1873,14 +1916,14 @@ impl Snapshot {
         depth: WavDepth,
         bwf_from: Option<&str>,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
             .document
             .bounce_bwf_with_depth(start, end, depth, bwf_from)
             .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
+        store_tracked_limit(path, &bytes, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
         Ok(bytes.len())
     }
 
@@ -1892,14 +1935,14 @@ impl Snapshot {
         end: Option<u32>,
         depth: WavDepth,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self
             .document
             .bounce_flac_with_depth(start, end, depth)
             .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
+        store_tracked_limit(path, &bytes, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
         Ok(bytes.len())
     }
 }
@@ -1918,18 +1961,51 @@ impl TryFrom<Vec<Value>> for EditBatch {
         values
             .into_iter()
             .enumerate()
-            .map(|(index, value)| {
-                Change::parse(&value).map_err(|error| {
-                    ProjectError::InvalidEdit(format!("change {}: {error}", index + 1))
-                })
+            .flat_map(|(index, value)| {
+                Change::parse_all(&value)
+                    .map(move |change| {
+                        change.map_err(|error| {
+                            ProjectError::InvalidEdit(format!("change {}: {error}", index + 1))
+                        })
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect::<Result<_, _>>()
             .map(Self)
     }
 }
 
+impl EditBatch {
+    /// Prepares a batch that can name files, as `place_image` does.
+    ///
+    /// `read` gets the name of a file and the most bytes that it may return.
+    pub fn with_files(
+        values: Vec<Value>,
+        read: &mut crate::raster::batch_place::ReadFile<'_>,
+    ) -> Result<Self, ProjectError> {
+        let mut batch = Self::try_from(values)?;
+        crate::raster::batch_place::load(&mut batch.0, read).map_err(ProjectError::InvalidEdit)?;
+        Ok(batch)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_changes(self) -> Vec<Change> {
+        self.0
+    }
+
+    /// The text layers that this batch writes.
+    pub fn written_texts(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.0.iter().filter_map(Change::written_text).collect();
+        ids.dedup();
+        ids
+    }
+}
+
 /// An episode edit whose local recordings were verified at the expected revision.
 pub struct VerifiedEpisodeEdit(Box<crate::episode::EpisodeEdit>, u64);
+
+/// A document that `ProjectFile::build_episode` made from an episode plan.
+pub struct BuiltEpisode(Box<Document>);
 
 /// A project mutation. A successful mutation advances the revision exactly once.
 pub enum ProjectEdit {
@@ -1967,9 +2043,15 @@ pub enum ProjectEdit {
     PlacePng(Placement),
     AssetLink(Box<crate::AssetLinkEdit>),
     Recording(crate::recordings::RecordingEdit),
+    /// Links the recording first, if it is new to the project, then adds one picture layer.
+    PlaceFootage(
+        Option<crate::recordings::PreparedRecording>,
+        crate::FootagePlacement,
+    ),
     RecordingSlate(crate::recordings::slate::Edit),
     Episode(Box<crate::episode::EpisodeEdit>),
     VerifiedEpisode(VerifiedEpisodeEdit),
+    BuiltEpisode(BuiltEpisode),
     EpisodeBrand(crate::episode::brand::BrandEdit),
     ThumbnailCrop(crate::episode::thumbnail::ThumbnailCrop),
     EpisodeAudio(Option<Box<crate::episode::audio::EpisodeAudioSettings>>),
@@ -1998,7 +2080,7 @@ pub enum ProjectEdit {
     SculptDense(Box<crate::sculpt_density::PreparedDenseMesh>),
     SculptModifiers(Box<crate::sculpt_modifiers::ModifierEdit>),
     SculptOrganic(Box<crate::sculpt_organic::OrganicEdit>),
-    PlaceGlb(GlbPlacement),
+    PlaceGlb(Box<GlbPlacement>),
     SetTexture(TexturePlacement),
     SetMeshMap(crate::MeshMapPlacement),
     ImportSheet(SheetImport),
@@ -2115,10 +2197,10 @@ impl ProjectEdit {
             .map_err(ProjectError::InvalidEdit)
     }
 
-    /// Prepares one binary glTF for placement without replacing an existing mesh.
+    /// Prepares a binary glTF model. Its objects join the scene of the project.
     pub fn place_glb(bytes: &[u8]) -> Result<Self, ProjectError> {
         GlbPlacement::new(bytes)
-            .map(Self::PlaceGlb)
+            .map(|model| Self::PlaceGlb(Box::new(model)))
             .map_err(ProjectError::InvalidEdit)
     }
 
@@ -2271,7 +2353,7 @@ impl fmt::Display for ProjectError {
                     "Revision conflict. Current revision is {current_revision}"
                 )
             }
-            Self::AlreadyExists(path) => write!(f, "Project already exists: {}", path.display()),
+            Self::AlreadyExists(path) => f.write_str(&crate::export_file::exists_message(path)),
             Self::Storage {
                 action,
                 path,
@@ -2334,6 +2416,21 @@ pub(crate) fn write_embedded_photo(document: &Document) -> Result<Vec<u8>, Strin
     }
     .encode(SMART_SOURCE_MAX_BYTES)
     .map_err(|error| format!("cannot retain Smart Object contents: {error}"))
+}
+
+/// Reads a project that an episode embeds as a scene.
+pub(crate) fn read_embedded_scene(bytes: &[u8]) -> Result<Document, String> {
+    let project: StoredProjectData =
+        serde_json::from_slice(bytes).map_err(|error| format!("invalid Liris project: {error}"))?;
+    project
+        .load()
+        .map(|project| project.document)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn write_embedded_scene(document: &Document, limit: usize) -> Result<Vec<u8>, String> {
+    encode_standalone_project(document.clone(), limit)
+        .map_err(|error| format!("cannot embed the scene: {error}"))
 }
 
 pub(crate) fn write_publication_package_project(
@@ -2423,8 +2520,8 @@ struct StoredProjectView<'a> {
     future: Vec<DocumentView<'a>>,
     #[serde(skip_serializing_if = "Assets::is_empty")]
     assets: &'a Assets,
-    #[serde(skip_serializing_if = "WavePool::is_empty")]
-    audio_assets: &'a WavePool,
+    #[serde(skip_serializing_if = "WaveRecords::is_empty")]
+    audio_assets: WaveRecords<'a>,
     #[serde(skip_serializing_if = "MeshPool::is_empty")]
     mesh_assets: &'a MeshPool,
     #[serde(skip_serializing_if = "FontPool::is_empty")]
@@ -2476,8 +2573,18 @@ fn load_transcripts(
     Ok(pool)
 }
 
+/// The bytes of a project file and the sounds that are not inside them.
+struct EncodedProject {
+    bytes: Vec<u8>,
+    sounds: Option<WavePool>,
+}
+
 impl StoredProjectData {
     fn load(self) -> Result<StoredProject, ProjectError> {
+        self.load_with_sounds(None)
+    }
+
+    fn load_with_sounds(self, sounds: Option<&Path>) -> Result<StoredProject, ProjectError> {
         if self.format != FORMAT {
             return Err(ProjectError::UnsupportedFormat);
         }
@@ -2489,8 +2596,8 @@ impl StoredProjectData {
             handoff::validate_handoff(note).map_err(ProjectError::InvalidDocument)?;
         }
         let assets = Assets::from_records(self.assets).map_err(ProjectError::InvalidDocument)?;
-        let audio_assets =
-            WavePool::from_records(self.audio_assets).map_err(ProjectError::InvalidDocument)?;
+        let audio_assets = WavePool::from_records(self.audio_assets, sounds)
+            .map_err(ProjectError::InvalidDocument)?;
         let mesh_assets =
             MeshPool::from_records(self.mesh_assets).map_err(ProjectError::InvalidDocument)?;
         let font_assets =
@@ -2702,7 +2809,29 @@ impl ProjectFile {
 
     /// Reads a complete snapshot while allowing concurrent atomic commits.
     pub fn read(&self) -> Result<Snapshot, ProjectError> {
-        self.load().map(StoredProject::into_snapshot)
+        let mut snapshot = self.load().map(StoredProject::into_snapshot)?;
+        if snapshot.document.has_footage() {
+            snapshot.document.set_media_folders(self.media_folders());
+        }
+        Ok(snapshot)
+    }
+
+    /// Where linked recordings are looked up: LIRIS_MEDIA_ROOT, then the project's own folder.
+    pub fn media_folders(&self) -> Vec<PathBuf> {
+        let root = std::env::var_os("LIRIS_MEDIA_ROOT")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let own = std::path::absolute(&self.path)
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_path_buf));
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for folder in root.into_iter().chain(own) {
+            let folder = fs::canonicalize(&folder).unwrap_or(folder);
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        folders
     }
 
     /// Publishes reviewed print proof bytes under the project revision lock.
@@ -3070,14 +3199,14 @@ impl ProjectFile {
     ) -> Result<crate::PastedSelection, ProjectError> {
         let _lock = self.lock()?;
         let (plan, encoded) = prepare_selection_paste(self.load()?, expected, bytes, offset)?;
-        store(&self.path, &encoded, true)?;
+        self.publish(&encoded, true)?;
         Ok(plan)
     }
 
     /// Checks the destination before preparing input. Creation repeats this
     /// check with the project lock held.
     pub fn check_new_destination(&self) -> Result<(), ProjectError> {
-        if project_metadata(&self.path)?.is_some() {
+        if project_metadata(&self.path)?.is_some() && export_exists(&self.path)? {
             return Err(ProjectError::AlreadyExists(self.path.clone()));
         }
         Ok(())
@@ -3097,28 +3226,50 @@ impl ProjectFile {
             past: VecDeque::new(),
             future: VecDeque::new(),
         };
-        let bytes = project.encode(MAX_FILE_BYTES as usize)?;
+        let encoded = project.encode_file(MAX_FILE_BYTES as usize)?;
         let _lock = self.lock()?;
         self.check_new_destination()?;
-        match store(&self.path, &bytes, false) {
-            Err(ProjectError::Storage {
-                action: "write",
-                source,
-                ..
-            }) if source.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(ProjectError::AlreadyExists(self.path.clone()));
-            }
-            result => result?,
-        }
+        self.publish(&encoded, false)?;
         Ok(project.into_snapshot())
     }
 
-    /// Updates the current project under its sibling lock. When supplied,
-    /// `expected_revision` must match the persisted revision.
-    ///
-    /// History keeps up to 50 undo snapshots. If project data exceeds 32 MiB,
-    /// it drops the oldest undo snapshots first, then the farthest redo
-    /// snapshots, until the current document and remaining history fit.
+    /// Makes the project of an episode plan, or changes only what differs from it.
+    /// The full plan is one edit. If a part is wrong, nothing is saved.
+    pub fn build_episode(
+        &self,
+        expected_revision: Option<u64>,
+        plan: crate::episode::EpisodePlan,
+    ) -> Result<(u64, crate::episode::EpisodeBuild), ProjectError> {
+        let snapshot = match self.read() {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                if self.check_new_destination().is_err() {
+                    return Err(error);
+                }
+                let mut document = plan.document().map_err(ProjectError::InvalidEdit)?;
+                let report = document
+                    .build_episode(plan, 0)
+                    .map_err(ProjectError::InvalidEdit)?;
+                return Ok((self.create(document)?.revision, report));
+            }
+        };
+        if expected_revision.is_some_and(|expected| expected != snapshot.revision) {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        let mut document = snapshot.document;
+        let report = document
+            .build_episode(plan, snapshot.revision + 1)
+            .map_err(ProjectError::InvalidEdit)?;
+        if report.changed.is_empty() {
+            return Ok((snapshot.revision, report));
+        }
+        let edit = ProjectEdit::BuiltEpisode(BuiltEpisode(Box::new(document)));
+        let saved = self.update(Some(snapshot.revision), edit)?;
+        Ok((saved.revision, report))
+    }
+
     /// Verify replacement media outside the write lock, then commit against the same revision.
     pub fn update_episode(
         &self,
@@ -3279,6 +3430,12 @@ impl ProjectFile {
         Ok((reviewed.report, proof))
     }
 
+    /// Updates the current project under its sibling lock. When supplied,
+    /// `expected_revision` must match the persisted revision.
+    ///
+    /// History keeps up to 50 undo snapshots. If project data exceeds 32 MiB,
+    /// it drops the oldest undo snapshots first, then the farthest redo
+    /// snapshots, until the current document and remaining history fit.
     pub fn update(
         &self,
         expected_revision: Option<u64>,
@@ -4579,6 +4736,15 @@ impl ProjectFile {
                 }
                 project.edit_document(revision, |edited| edited.edit_recording(edit))?;
             }
+            ProjectEdit::PlaceFootage(source, placement) => {
+                project.edit_document(revision, |edited| {
+                    if let Some(source) = source {
+                        edited.edit_recording(crate::recordings::RecordingEdit::Attach(source))?;
+                    }
+                    edited.place_footage(placement)?;
+                    edited.reconcile_saved_tracks()
+                })?;
+            }
             ProjectEdit::EpisodeAudio(settings) => {
                 if expected_revision.is_none() {
                     return Err(ProjectError::InvalidEdit(
@@ -4633,6 +4799,15 @@ impl ProjectFile {
                     .map_err(ProjectError::InvalidEdit)?;
                 edited.validate().map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
+            }
+            ProjectEdit::BuiltEpisode(BuiltEpisode(document)) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "A built episode requires an expected revision".into(),
+                    ));
+                }
+                document.validate().map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(*document, revision);
             }
             ProjectEdit::EpisodeCaptionPass(edit) => {
                 if expected_revision.is_none() {
@@ -4849,7 +5024,7 @@ impl ProjectFile {
                     .edit_document(revision, |edited| edited.set_sculpt_detail_source(source))?;
             }
             ProjectEdit::PlaceGlb(placement) => {
-                project.edit_document(revision, |edited| edited.apply_glb(placement))?;
+                project.edit_document(revision, |edited| edited.apply_glb(*placement))?;
             }
             ProjectEdit::SetTexture(placement) => {
                 project.edit_document(revision, |edited| edited.apply_texture(placement))?;
@@ -4951,7 +5126,7 @@ impl ProjectFile {
                 };
                 (past, project.future.len())
             });
-        let bytes = project.encode(limit)?;
+        let encoded = project.encode_file(limit)?;
         if let Some((past, future)) = retained_history
             && (project.past.len() != past || project.future.len() != future)
         {
@@ -4965,13 +5140,60 @@ impl ProjectFile {
         {
             return Err(ProjectError::OutputTooLarge);
         }
-        store_tracked_limit_cancellable(&self.path, &bytes, true, MAX_FILE_BYTES, cancelled)?;
+        self.publish_cancellable(&encoded, true, cancelled)?;
         Ok(project.into_snapshot())
     }
 
     fn load(&self) -> Result<StoredProject, ProjectError> {
-        let (file, _) = self.open_snapshot_file()?;
+        let (file, metadata) = self.open_snapshot_file()?;
+        let loaded = self.load_snapshot_file(&file);
+        if loaded.is_ok() {
+            return loaded;
+        }
+        // A commit between the two reads can remove a sound of the older revision.
+        let (file, current) = self.open_snapshot_file()?;
+        if current.modified().ok() == metadata.modified().ok() && current.len() == metadata.len() {
+            return loaded;
+        }
         self.load_snapshot_file(&file)
+    }
+
+    /// The folder of the sounds that are too large for the project file.
+    fn sound_folder(&self) -> Result<PathBuf, ProjectError> {
+        sibling(&self.path, ".liris-media")
+    }
+
+    /// Writes the project after its new sounds, so the file never names a sound
+    /// that is not there. The caller holds the project lock.
+    fn publish(&self, encoded: &EncodedProject, replace: bool) -> Result<(), ProjectError> {
+        self.publish_cancellable(encoded, replace, &mut || false)
+    }
+
+    fn publish_cancellable(
+        &self,
+        encoded: &EncodedProject,
+        replace: bool,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<(), ProjectError> {
+        let folder = self.sound_folder()?;
+        if let Some(sounds) = &encoded.sounds {
+            ensure_edit_active(cancelled)?;
+            sounds
+                .save_files(&folder)
+                .map_err(ProjectError::InvalidDocument)?;
+        }
+        store_tracked_limit_cancellable(
+            &self.path,
+            &encoded.bytes,
+            replace,
+            MAX_FILE_BYTES,
+            cancelled,
+        )?;
+        match &encoded.sounds {
+            Some(sounds) => sounds.remove_other_files(&folder),
+            None => WavePool::default().remove_other_files(&folder),
+        }
+        Ok(())
     }
 
     fn open_snapshot_file(&self) -> Result<(File, Metadata), ProjectError> {
@@ -5001,37 +5223,65 @@ impl ProjectFile {
         if bytes.len() as u64 > MAX_FILE_BYTES {
             return Err(ProjectError::InputTooLarge);
         }
-        decode_project(&bytes)
+        let project: StoredProjectData =
+            serde_json::from_slice(&bytes).map_err(ProjectError::InvalidProject)?;
+        project.load_with_sounds(Some(&self.sound_folder()?))
     }
 
-    pub(crate) fn lock(&self) -> Result<File, ProjectError> {
+    pub(crate) fn lock(&self) -> Result<ProjectLock, ProjectError> {
         self.lock_with(File::lock)
     }
 
-    pub(crate) fn try_lock(&self) -> Result<File, ProjectError> {
+    pub(crate) fn try_lock(&self) -> Result<ProjectLock, ProjectError> {
         self.lock_with(|file| file.try_lock().map_err(Into::into))
     }
 
     fn lock_with(
         &self,
-        acquire: impl FnOnce(&File) -> io::Result<()>,
-    ) -> Result<File, ProjectError> {
+        acquire: impl Fn(&File) -> io::Result<()>,
+    ) -> Result<ProjectLock, ProjectError> {
         project_metadata(&self.path)?;
         let path = sibling(&self.path, ".liris-lock")?;
-        lock_metadata(&path)?;
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(storage("open lock", &path))?;
-        // Check the opened entry before locking it. Cooperating writers never
-        // remove this sibling, so replacing the project leaves the lock stable.
-        verify_lock_path(&file, &path)?;
-        acquire(&file).map_err(storage("lock", &path))?;
-        verify_lock_path(&file, &path)?;
-        Ok(file)
+        // The holder removes the lock file at the end. A writer that waited for it then holds a
+        // file without a name and tries again with the file that has the name now.
+        for _ in 0..MAX_LOCK_ATTEMPTS {
+            lock_metadata(&path)?;
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+                .map_err(storage("open lock", &path))?;
+            // Never lock an entry that is not the regular file at this path.
+            if !is_lock_path(&file, &path)? {
+                continue;
+            }
+            acquire(&file).map_err(storage("lock", &path))?;
+            if is_lock_path(&file, &path)? {
+                return Ok(ProjectLock { file, path });
+            }
+        }
+        Err(ProjectError::InvalidPath(
+            "Project lock changed while opening it",
+        ))
+    }
+}
+
+const MAX_LOCK_ATTEMPTS: usize = 1000;
+
+/// The right to change a project. Its file exists only while a command holds it.
+pub(crate) struct ProjectLock {
+    file: File,
+    path: PathBuf,
+}
+
+impl Drop for ProjectLock {
+    fn drop(&mut self) {
+        // Another system refuses to remove an open file, so its lock file stays.
+        if cfg!(unix) && is_lock_path(&self.file, &self.path).unwrap_or(false) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -5169,7 +5419,7 @@ impl StoredProject {
             past: self.past.iter().map(Document::project_view).collect(),
             future: self.future.iter().map(Document::project_view).collect(),
             assets: stores.assets,
-            audio_assets: stores.audio_assets,
+            audio_assets: stores.audio_assets.records(false),
             mesh_assets: stores.mesh_assets,
             font_assets: stores.font_assets,
             raw_assets: stores.raw_assets,
@@ -5198,7 +5448,21 @@ impl StoredProject {
         Ok(size.0 + b"\"review\":,".len())
     }
 
+    /// The project in one piece, with all its sounds.
     fn encode(&mut self, limit: usize) -> Result<Vec<u8>, ProjectError> {
+        self.encode_as(limit, false).map(|encoded| encoded.bytes)
+    }
+
+    /// The project for a `ProjectFile`, which can hold large sounds next to it.
+    fn encode_file(&mut self, limit: usize) -> Result<EncodedProject, ProjectError> {
+        self.encode_as(limit, true)
+    }
+
+    fn encode_as(
+        &mut self,
+        limit: usize,
+        allow_files: bool,
+    ) -> Result<EncodedProject, ProjectError> {
         while self.past.len() > HISTORY {
             self.past.pop_front();
             self.drop_revision(true);
@@ -5225,6 +5489,7 @@ impl StoredProject {
         loop {
             let assets = self.collect_assets();
             let audio_assets = self.collect_audio_assets();
+            let in_files = allow_files && audio_assets.needs_files();
             let mesh_assets = self.collect_mesh_assets();
             let font_assets = self.collect_font_assets();
             let raw_assets = self.collect_raw_assets();
@@ -5265,7 +5530,7 @@ impl StoredProject {
                     <= MAX_LAYOUT_WORK
                 && size.0
                     + assets.field_bytes()
-                    + audio_assets.field_bytes()
+                    + audio_assets.record_bytes(in_files)
                     + mesh_assets.field_bytes()
                     + font_assets.field_bytes()
                     + raw_assets.field_bytes()
@@ -5280,20 +5545,23 @@ impl StoredProject {
                 if let Some(review) = &self.review {
                     review.validate(self.revision, self.past.len(), self.future.len())?;
                 }
-                return serde_json::to_vec(&self.view(
-                    &AssetStores {
-                        assets: &assets,
-                        audio_assets: &audio_assets,
-                        mesh_assets: &mesh_assets,
-                        font_assets: &font_assets,
-                        raw_assets: &raw_assets,
-                        smart_assets: &smart_assets,
-                        pdf_assets: &pdf_assets,
-                    },
-                    &transcripts,
-                    &brand_logos,
-                ))
-                .map_err(ProjectError::InvalidProject);
+                let stores = AssetStores {
+                    assets: &assets,
+                    audio_assets: &audio_assets,
+                    mesh_assets: &mesh_assets,
+                    font_assets: &font_assets,
+                    raw_assets: &raw_assets,
+                    smart_assets: &smart_assets,
+                    pdf_assets: &pdf_assets,
+                };
+                let mut view = self.view(&stores, &transcripts, &brand_logos);
+                view.audio_assets = audio_assets.records(in_files);
+                let bytes = serde_json::to_vec(&view).map_err(ProjectError::InvalidProject)?;
+                drop(view);
+                return Ok(EncodedProject {
+                    bytes,
+                    sounds: in_files.then_some(audio_assets),
+                });
             }
 
             // Compact JSON removes the entry and, when another entry remains, a comma.
@@ -5411,17 +5679,17 @@ fn lock_metadata(path: &Path) -> Result<Option<Metadata>, ProjectError> {
     Ok(metadata)
 }
 
-fn verify_lock_path(file: &File, path: &Path) -> Result<(), ProjectError> {
+fn is_lock_path(file: &File, path: &Path) -> Result<bool, ProjectError> {
     let opened = file.metadata().map_err(storage("inspect lock", path))?;
-    let current = lock_metadata(path)?.ok_or(ProjectError::InvalidPath(
-        "Project lock changed while opening it",
-    ))?;
-    if !opened.is_file() || !same_file(&opened, &current) {
-        return Err(ProjectError::InvalidPath(
-            "Project lock changed while opening it",
-        ));
-    }
-    Ok(())
+    let Some(current) = lock_metadata(path)? else {
+        return Ok(false);
+    };
+    Ok(opened.is_file() && same_file(&opened, &current))
+}
+
+/// Whether an export must stop, because it would replace something.
+fn export_exists(path: &Path) -> Result<bool, ProjectError> {
+    crate::export_file::is_taken(path).map_err(storage("inspect", path))
 }
 
 fn optional_metadata(path: &Path) -> Result<Option<Metadata>, ProjectError> {
@@ -5456,12 +5724,17 @@ pub(crate) fn store(path: &Path, bytes: &[u8], replace: bool) -> Result<(), Proj
     store_tracked(path, bytes, replace).map(|_| ())
 }
 
+/// Writes one sound of a project under the name of its digest.
+pub(crate) fn store_sound(path: &Path, bytes: &[u8]) -> Result<(), ProjectError> {
+    store_tracked_limit(path, bytes, true, u64::MAX).map(|_| ())
+}
+
 fn prepare_selection_paste(
     mut project: StoredProject,
     expected: u64,
     bytes: &[u8],
     offset: [f64; 2],
-) -> Result<(crate::PastedSelection, Vec<u8>), ProjectError> {
+) -> Result<(crate::PastedSelection, EncodedProject), ProjectError> {
     if project.revision != expected {
         return Err(ProjectError::Conflict {
             current_revision: project.revision,
@@ -5478,7 +5751,7 @@ fn prepare_selection_paste(
     let keep_past = (project.past.len() + 1).min(HISTORY);
     project.commit_document(document, next);
     project.revision = next;
-    let encoded = project.encode(MAX_FILE_BYTES as usize)?;
+    let encoded = project.encode_file(MAX_FILE_BYTES as usize)?;
     if project.past.len() != keep_past {
         return Err(ProjectError::OutputTooLarge);
     }
@@ -5582,7 +5855,13 @@ fn store_tracked_limit_cancellable(
         if replace {
             fs::rename(&temp, path).map_err(&write_error)?;
         } else {
-            fs::hard_link(&temp, path).map_err(&write_error)?;
+            crate::export_file::publish(&temp, path).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    ProjectError::AlreadyExists(path.to_owned())
+                } else {
+                    write_error(error)
+                }
+            })?;
         }
         Ok(metadata)
     })();
@@ -7789,6 +8068,89 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn large_sounds_are_files_next_to_the_project() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("song.json");
+        let folder = workspace.0.join("song.json.liris-media");
+        let file = ProjectFile::new(&path);
+        let small = crate::audio::tests::tone(2, 48_000, 96);
+        file.create(Document::from_wav(&small, "count").unwrap())
+            .unwrap();
+        assert!(!folder.exists(), "small sounds stay in the project");
+
+        let mix = |document: &Document| document.bounce_wav(None, None).unwrap();
+        let sounds = || fs::read_dir(&folder).map_or(0, |files| files.count());
+        let large = crate::audio::tests::tone(2, 48_000, 1_200_000);
+        let placed = file
+            .update(
+                Some(0),
+                ProjectEdit::place_wav(&large, "drums", 96).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(sounds(), 2);
+        assert!(fs::metadata(&path).unwrap().len() < 10_000);
+        let read = file.read().unwrap();
+        assert_eq!(read.document.inspect(), placed.document.inspect());
+        assert_eq!(mix(&read.document), mix(&placed.document));
+
+        // Undo removes the sound from the picture, and Redo still needs it.
+        file.update(Some(1), ProjectEdit::Undo).unwrap();
+        assert_eq!(sounds(), 2);
+        let restored = file.update(Some(2), ProjectEdit::Redo).unwrap();
+        assert_eq!(mix(&restored.document), mix(&placed.document));
+
+        // A render job keeps its own copy.
+        let job = workspace.0.join("job");
+        let snapshot = restored.document.to_snapshot(&job).unwrap();
+        assert!(snapshot.len() < 10_000);
+        let copy = Document::from_snapshot(&snapshot, &job).unwrap();
+
+        // A new edit drops the sound that no step of the history uses.
+        file.update(Some(3), ProjectEdit::Undo).unwrap();
+        file.update(
+            Some(4),
+            batch(vec![json!({"op":"set_clip","id":"count","gain_db":-3})]),
+        )
+        .unwrap();
+        assert!(!folder.exists());
+        assert_eq!(mix(&copy), mix(&placed.document));
+    }
+
+    #[test]
+    fn a_missing_or_changed_sound_file_is_named_in_the_error() {
+        let workspace = TestDirectory::new();
+        let path = workspace.0.join("song.json");
+        let file = ProjectFile::new(&path);
+        let wave = crate::audio::tests::tone(2, 48_000, 1_200_000);
+        file.create(Document::from_wav(&wave, "drums").unwrap())
+            .unwrap();
+        let moved = workspace.0.join("moved.json");
+        fs::copy(&path, &moved).unwrap();
+        let error = ProjectFile::new(&moved).read().unwrap_err().to_string();
+        assert!(error.contains("moved.json.liris-media"), "{error}");
+
+        let sound = fs::read_dir(workspace.0.join("song.json.liris-media"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut bytes = fs::read(&sound).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&sound, &bytes).unwrap();
+        let error = file
+            .read()
+            .unwrap()
+            .document
+            .bounce_wav(None, None)
+            .unwrap_err();
+        assert!(error.contains("is damaged"), "{error}");
+        fs::write(&sound, &bytes[..bytes.len() - 4]).unwrap();
+        let error = file.read().unwrap_err().to_string();
+        assert!(error.contains("is not a sound that Liris wrote"), "{error}");
+    }
+
+    #[test]
     fn aiff_placement_reuses_wav_assets_and_bounce_is_no_clobber() {
         let workspace = TestDirectory::new();
         let project_path = workspace.0.join("audio.json");
@@ -8188,7 +8550,7 @@ pub(crate) mod tests {
         let lock = directory.0.join("drawing.json.liris-lock");
         let file = ProjectFile::new(&path);
         file.create(Document::new(40, 30).unwrap()).unwrap();
-        fs::remove_file(&lock).unwrap();
+        assert!(!lock.exists(), "a finished command leaves no lock file");
         std::os::unix::fs::symlink(&target, &lock).unwrap();
 
         for target_exists in [false, true] {

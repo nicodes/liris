@@ -7,7 +7,7 @@ use std::{
 
 use liris::{
     ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetVariant, PreparedLinkedAsset, ProjectEdit,
-    ProjectFile, SMART_SOURCE_MAX_BYTES,
+    ProjectFile, SMART_SOURCE_MAX_BYTES, SlotEdit,
 };
 use serde_json::{Value, json};
 
@@ -38,15 +38,18 @@ pub(crate) fn describe(workspace: &str, verb: &str) -> Option<Value> {
             "Lists unchecked portable sources and the available embedded fallbacks.",
         ),
         "place-asset-link" => (
-            "FILE LAYER SOURCE --source-id ID [--x X] [--y Y]",
+            "FILE LAYER SOURCE --source-id ID [--x X] [--y Y] [--width W] [--height H] [--fit contain|cover|stretch] [--anchor X,Y]",
             vec![file, layer(true), source(true)],
             vec![
                 option("source-id", "source-id", true),
                 option("x", "pixels", false),
                 option("y", "pixels", false),
-            ],
+            ]
+            .into_iter()
+            .chain(slot_options())
+            .collect(),
             "book.json cover cover.png --source-id cover-photo",
-            "Places an explicitly chosen local PNG or JPEG with an embedded fallback and portable source identity.",
+            "Places an explicitly chosen local PNG or JPEG with an embedded fallback and portable source identity. The layer becomes a slot: a box and a rule for the pictures that come later. Without --width and --height the box has the size of the picture.",
         ),
         "compare-asset-link" => (
             "FILE LAYER [SOURCE]",
@@ -63,11 +66,13 @@ pub(crate) fn describe(workspace: &str, verb: &str) -> Option<Value> {
             "Updates the local source name across all linked copies when the explicitly selected file matches the saved fingerprint.",
         ),
         "refresh-asset-link" => (
-            "FILE LAYER SOURCE --source-sha256 HASH",
+            "FILE LAYER SOURCE [--fit contain|cover|stretch] [--anchor X,Y] [--width W] [--height H] [--source-sha256 HASH]",
             vec![file, layer(true), source(true)],
-            vec![option("source-sha256", "sha256", true)],
-            "book.json cover revised.png --source-sha256 HASH",
-            "Updates the fallback for every linked copy using the candidate fingerprint from compare. Preserves layer placement.",
+            std::iter::once(option("source-sha256", "sha256", false))
+                .chain(slot_options())
+                .collect(),
+            "book.json cover revised.png",
+            "Shows another picture in every linked copy. The picture keeps its proportions in the box of its slot, in the center, unless the slot has another rule. The answer gives the new placement. With --source-sha256, the file must match the one that compare-asset-link reported.",
         ),
         "embed-asset-link" => (
             "FILE LAYER",
@@ -85,18 +90,42 @@ pub(crate) fn describe(workspace: &str, verb: &str) -> Option<Value> {
         ),
         _ => return None,
     };
-    let required = verb != "list-asset-links";
-    options.push(option("if-revision", "nonnegative-integer", required));
-    let guard = if required {
-        " --if-revision N"
-    } else {
-        " [--if-revision N]"
-    };
-    let example_guard = if required { " --if-revision 2" } else { "" };
+    options.push(option("if-revision", "nonnegative-integer", false));
+    let guard = " [--if-revision N]";
     Some(
         json!({"verb":verb,"syntax":format!("liris {workspace} {verb} {positions}{guard}"),"arguments":arguments,
-        "options":options,"examples":[format!("liris {workspace} {verb} {example}{example_guard}")],"behavior":behavior}),
+        "options":options,"examples":[format!("liris {workspace} {verb} {example}")],"behavior":behavior}),
     )
+}
+
+fn slot_options() -> [Value; 4] {
+    [
+        json!({"name":"--fit","type":"enum","values":["contain","cover","stretch"],"required":false,"default":"contain",
+            "description":"contain shows the whole picture. cover leaves no empty space and can be larger than the box; place the layer inside a shape to cut it."}),
+        json!({"name":"--anchor","type":"comma-separated-point","required":false,"default":"0.5,0.5","description":"Where the picture is in the free space: 0,0 is the top left and 1,1 is the bottom right."}),
+        option("width", "pixels", false),
+        option("height", "pixels", false),
+    ]
+}
+
+fn slot(flags: &mut BTreeMap<&str, &str>) -> Result<SlotEdit> {
+    let number = |value: &str| {
+        value
+            .parse::<f64>()
+            .map_err(|_| format!("expected a number, got {value:?}"))
+    };
+    Ok(SlotEdit {
+        fit: flags.remove("--fit").map(str::parse).transpose()?,
+        anchor: flags
+            .remove("--anchor")
+            .map(|value| {
+                let (x, y) = value.split_once(',').ok_or("--anchor needs X,Y")?;
+                Ok::<_, String>([number(x)?, number(y)?])
+            })
+            .transpose()?,
+        width: flags.remove("--width").map(number).transpose()?,
+        height: flags.remove("--height").map(number).transpose()?,
+    })
 }
 
 fn bounded(mut input: impl Read, limit: usize) -> Result<Vec<u8>> {
@@ -184,7 +213,10 @@ pub(crate) fn run(verb: &str, input: &[String]) -> Result<Option<Value>> {
             json!({"revision":snapshot.revision,"links":snapshot.document.linked_assets()}),
         ));
     }
-    let revision = revision.ok_or("asset link command requires --if-revision N")?;
+    let revision = match revision {
+        Some(revision) => revision,
+        None => file.read().map_err(|error| error.to_string())?.revision,
+    };
     if matches!(verb, "preview-asset-variant" | "apply-asset-variant") {
         let [source] = args else {
             return Err("expected one variant file or stdin".into());
@@ -232,6 +264,7 @@ pub(crate) fn run(verb: &str, input: &[String]) -> Result<Option<Value>> {
                     layer: layer.clone(),
                     x,
                     y,
+                    slot: slot(&mut flags)?,
                 },
             )
         }
@@ -267,10 +300,8 @@ pub(crate) fn run(verb: &str, input: &[String]) -> Result<Option<Value>> {
                 AssetLinkEdit::Refresh {
                     source,
                     layer: layer.clone(),
-                    expected_source: flags
-                        .remove("--source-sha256")
-                        .ok_or("refresh requires the fingerprint from compare-asset-link")?
-                        .to_owned(),
+                    expected_source: flags.remove("--source-sha256").map(str::to_owned),
+                    slot: slot(&mut flags)?,
                 }
             };
             (layer, edit)
@@ -300,7 +331,11 @@ pub(crate) fn run(verb: &str, input: &[String]) -> Result<Option<Value>> {
         .linked_assets()
         .into_iter()
         .find(|link| link.copies.contains(layer));
+    let placement = saved
+        .document
+        .bounds(layer)
+        .map(|bounds| json!([bounds.x, bounds.y, bounds.width, bounds.height]))?;
     Ok(Some(
-        json!({"revision":saved.revision,"action":verb,"link":link,"affected":copies.unwrap_or_else(||vec![layer.clone()])}),
+        json!({"revision":saved.revision,"action":verb,"link":link,"placement":placement,"affected":copies.unwrap_or_else(||vec![layer.clone()])}),
     ))
 }

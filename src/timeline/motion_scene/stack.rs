@@ -66,7 +66,7 @@ impl Document {
     /// Reads static editable mask shapes in their compositing order.
     pub fn read_layer_masks(&self, layer: &str) -> Result<Value, String> {
         self.require_timeline()?;
-        self.motion_layer(layer)?;
+        self.require_picture(layer, "motion effects")?;
         let effects = self
             .motion_scene
             .as_deref()
@@ -75,7 +75,7 @@ impl Document {
             "layer":layer,"shapes":effects.map_or(&[][..],|effects|effects.shape_masks.as_slice()),
             "keyed_mask":effects.is_some_and(|effects|!effects.mask.is_empty()),
             "matte":effects.is_some_and(|effects|effects.matte.is_some()),
-            "coordinate_space":"pixels relative to the picture layer's top left",
+            "coordinate_space":"pixels from the top left of a layer, or from the origin of a group or composition",
             "initial_coverage":"Add first starts transparent. Subtract first starts with the whole picture.",
         }))
     }
@@ -91,7 +91,7 @@ impl Document {
             .map_err(|error| format!("Invalid layer mask shapes: {error}"))?;
         validate(&shapes)?;
         self.require_timeline()?;
-        self.motion_layer(layer)?;
+        self.require_picture(layer, "motion effects")?;
         let saved = self
             .motion_scene
             .as_deref()

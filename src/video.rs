@@ -5,15 +5,18 @@ pub(crate) mod captions;
 pub(crate) mod clip_grade;
 pub(crate) mod clip_labels;
 pub(crate) mod compositions;
+pub(crate) mod contact_sheet;
 pub(crate) mod controller;
 pub(crate) mod episode;
 pub(crate) mod episode_audio;
 pub(crate) mod episode_delivery;
 pub(crate) mod episode_graphics;
 pub(crate) mod episode_package;
+pub(crate) mod episode_plan;
 pub(crate) mod episode_publication;
 pub(crate) mod episode_render;
 pub(crate) mod expression;
+pub(crate) mod footage;
 pub(crate) mod frame_hold;
 pub(crate) mod gaps;
 pub(crate) mod guides;
@@ -50,10 +53,31 @@ pub(crate) mod tracks;
 pub(crate) mod transcripts;
 pub(crate) mod window_link;
 
+use std::path::Path;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::Snapshot;
 use serde_json::{Value, json};
 
-use crate::{Result, audio};
+use crate::{Result, audio, write_binary_stdout};
+
+/// Moves the base64 `png` of a preview to a new file, or to stdout for `-`.
+pub(crate) fn deliver_png(mut value: Value, output: Option<&str>) -> Result<Option<Value>> {
+    let Some(output) = output else {
+        return Ok(Some(value));
+    };
+    let png = STANDARD
+        .decode(value["png"].as_str().ok_or("The preview has no picture")?)
+        .map_err(|error| error.to_string())?;
+    if output == "-" {
+        return write_binary_stdout(&png);
+    }
+    liris::write_export(Path::new(output), &png).map_err(|error| error.to_string())?;
+    value.as_object_mut().expect("preview report").remove("png");
+    value["output"] = json!(output);
+    value["bytes"] = json!(png.len());
+    Ok(Some(value))
+}
 
 pub(super) const VERBS: &[&str] = &[
     "add-adjustment-layer",
@@ -109,6 +133,8 @@ pub(super) const VERBS: &[&str] = &[
     "browse-recordings",
     "probe-recording",
     "attach-recording",
+    "place-recording",
+    "crop-recording",
     "preview-transcript",
     "import-transcript",
     "read-transcript",
@@ -142,6 +168,7 @@ pub(super) const VERBS: &[&str] = &[
     "edit-episode-choice",
     "review-episode-draft",
     "apply-episode",
+    "render-episode",
     "queue-episode-render",
     "read-episode-publication",
     "read-episode-caption-pass",
@@ -166,6 +193,7 @@ pub(super) const VERBS: &[&str] = &[
     "verify-episode-delivery",
     "inspect-episode-package",
     "export-episode-package",
+    "build-episode",
     "recording-status",
     "preview-relink-recording",
     "relink-recording",
@@ -451,8 +479,18 @@ pub(super) fn key_field(property: &str) -> &str {
         .unwrap_or(property)
 }
 
-pub(super) const EASING_PRESETS: &[&str] =
-    &["linear", "hold", "ease-in", "ease-out", "ease-in-out"];
+pub(super) const EASING_PRESETS: &[&str] = &[
+    "linear",
+    "hold",
+    "ease-in",
+    "ease-out",
+    "ease-in-out",
+    "back-in",
+    "back-out",
+    "back-in-out",
+    "bounce-out",
+    "spring",
+];
 
 pub(crate) fn shape_key_help() -> Value {
     let size = json!({"type":"number","exclusive_minimum":0,"maximum":u32::MAX,"required":true});
@@ -620,7 +658,8 @@ pub(super) fn motion_path_edit(verb: &str, id: &str, flags: &[String]) -> Result
 pub(super) fn easing_help() -> Value {
     json!({
         "presets": EASING_PRESETS,
-        "cubic_bezier": {"coordinates":["x1","y1","x2","y2"],"minimum":0,"maximum":1,"example":[0.7,0,0.85,1]},
+        "cubic_bezier": {"coordinates":["x1","y1","x2","y2"],"times_x1_x2":[0,1],"progress_y1_y2":[-1,2],"example":[0.34,1.56,0.64,1]},
+        "overshoot":"Progress below 0 or above 1 goes past the key: back-in, back-out, back-in-out and spring do this. bounce-out does not. Opacity stays from 0 to 1, a scale to 0 stops at 0, and shape tweens and motion paths refuse such curves.",
         "channels": KEY_PROPERTIES.iter().map(|name| key_field(name)).collect::<Vec<_>>(),
         "segment":"From the edited key to the next key of the same channel.",
         "shorthand":"--ease applies to channels whose values are supplied in the same command.",

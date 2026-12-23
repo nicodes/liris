@@ -198,7 +198,7 @@ pub(super) fn validate(document: &Document, mode: SmartStackMode) -> Result<u64,
                     || layer
                         .raster
                         .as_ref()
-                        .is_none_or(|raster| raster.smart.is_some() || raster.sequence.is_some()))
+                        .is_none_or(|raster| raster.smart.is_some() || raster.is_timed()))
         })
     {
         return Err(

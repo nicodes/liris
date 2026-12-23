@@ -282,8 +282,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 return crate::write_binary_stdout(&bytes);
             }
             crate::jpeg_cli::check_extension(output, false)?;
-            liris::write_photo_action_preview(Path::new(output), &bytes)
-                .map_err(|e| e.to_string())?;
+            liris::write_export(Path::new(output), &bytes).map_err(|e| e.to_string())?;
             Ok(Some(
                 json!({"revision":revision,"format":"png","bytes":bytes.len(),"output":output}),
             ))

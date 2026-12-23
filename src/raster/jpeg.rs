@@ -82,7 +82,12 @@ pub(crate) fn normalize_cached_jpeg_placement(
 
 fn normalize(jpeg: Jpeg) -> Result<Image, String> {
     let pixels = decode_samples(&jpeg)?;
-    let (width, height, rgba) = oriented_rgba(&jpeg, &pixels);
+    let (width, height, mut rgba) = oriented_rgba(&jpeg, &pixels);
+    if let Some(profile) = &jpeg.icc
+        && let Some(profile) = super::color::icc_profile(profile)?
+    {
+        super::color::to_srgb(&profile, &mut rgba)?;
+    }
     encode_image(width as u32, height as u32, rgba)
 }
 
@@ -133,7 +138,7 @@ struct Jpeg {
 
 impl Jpeg {
     fn parse(bytes: &[u8]) -> Result<Self, String> {
-        Self::parse_with_icc(bytes, false)
+        Self::parse_with_icc(bytes, true)
     }
 
     fn parse_with_icc(bytes: &[u8], allow_icc: bool) -> Result<Self, String> {

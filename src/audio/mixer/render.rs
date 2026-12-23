@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-const MAX_EFFECT_STATE_FRAMES: usize = 2_000_000;
+const MAX_EFFECT_STATE_FRAMES: usize = 32_000_000;
 
 type Stereo = [f64; 2];
 type ClipSource<'a> = (&'a Clip, &'a Wave, f64);
@@ -30,6 +30,15 @@ pub(in crate::audio) struct Render<'a> {
     master: Processor<'a>,
     scratch: Vec<Stereo>,
     mono_scratch: Vec<Stereo>,
+    channels: Vec<RenderedChannel>,
+}
+
+/// One audible mixer channel, in the order of the taps of `Render::block_tapped`.
+#[derive(Clone, Debug)]
+pub(in crate::audio) struct RenderedChannel {
+    pub(in crate::audio) id: String,
+    /// The channel feeds the master or a bus directly, not only through sends.
+    pub(in crate::audio) connected: bool,
 }
 
 struct Scheduled {
@@ -134,6 +143,7 @@ enum Sources<'a> {
 }
 
 impl<'a> Render<'a> {
+    /// Nothing if a plain sum of the clips gives the same samples.
     pub(in crate::audio) fn new(
         document: &'a Document,
         audio: &'a Audio,
@@ -141,11 +151,22 @@ impl<'a> Render<'a> {
         end: u32,
         solo_source: Option<StemSource<'_>>,
     ) -> Result<Option<Self>, String> {
-        let mixer = &audio.mixer;
         let isolated_audio = matches!(solo_source, Some(StemSource::AudioTrack(_)));
-        if mixer.is_default() && !isolated_audio {
+        if audio.mixer.is_default() && !isolated_audio {
             return Ok(None);
         }
+        Self::with_channels(document, audio, start, end, solo_source).map(Some)
+    }
+
+    /// Builds the channel graph even if every mixer setting has its default.
+    pub(in crate::audio) fn with_channels(
+        document: &'a Document,
+        audio: &'a Audio,
+        start: u32,
+        end: u32,
+        solo_source: Option<StemSource<'_>>,
+    ) -> Result<Self, String> {
+        let mixer = &audio.mixer;
         let order = mixer.bus_order()?;
         let ids: BTreeMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
         let nonlinear = mixer.has_nonlinear_inserts();
@@ -155,15 +176,15 @@ impl<'a> Render<'a> {
         }
         if solo_source.is_some() && nonlinear {
             return Err(
-                "bypass nonlinear rectifier inserts before exporting additive stems".into(),
+                "bypass compressor and rectifier inserts before exporting additive stems".into(),
             );
         }
 
         let rate = audio.sample_rate;
         let lead = mixer.tail_frames(rate, &order);
-        // The detector and rectifier retain preceding history. Starting at
+        // Detectors, rectifiers and reverbs retain preceding history. Starting at
         // zero makes a range equal to the corresponding full-mix samples.
-        let from = if nonlinear || ducking {
+        let from = if nonlinear || ducking || mixer.has_recursive_inserts() {
             0
         } else {
             start.saturating_sub(lead as u32)
@@ -244,7 +265,14 @@ impl<'a> Render<'a> {
             });
         if work * u64::from(end - from) + source_work > MIXER_MAX_RENDER_WORK {
             return Err(format!(
-                "audio mixer exceeds {MIXER_MAX_RENDER_WORK} work units for this range"
+                "this mix is too large for one render. Its {} channels and their effects allow about {} s from {}. Choose a shorter range, or bypass filters and reverbs",
+                groups.len() + order.len(),
+                MIXER_MAX_RENDER_WORK / (work + 1) / u64::from(rate),
+                if from < start {
+                    "the start of the project"
+                } else {
+                    "the start of the range"
+                },
             ));
         }
         if state > MAX_EFFECT_STATE_FRAMES {
@@ -286,7 +314,15 @@ impl<'a> Render<'a> {
             })
             .collect();
         let key_buffers = vec![vec![0.0; crate::audio::flac::BLOCK as usize]; taps.len()];
-        Ok(Some(Self {
+        let channels = nodes
+            .iter()
+            .map(|(id, channel)| RenderedChannel {
+                id: id.clone(),
+                connected: channel.output.as_deref() != Some("none"),
+            })
+            .collect();
+        Ok(Self {
+            channels,
             start: from,
             groups: groups
                 .into_iter()
@@ -316,10 +352,25 @@ impl<'a> Render<'a> {
             master: Processor::new(&mixer.master, rate, from, false),
             scratch: vec![[0.0; 2]; crate::audio::flac::BLOCK as usize],
             mono_scratch: vec![[0.0; 2]; crate::audio::flac::BLOCK as usize],
-        }))
+        })
+    }
+
+    pub(in crate::audio) fn channels(&self) -> &[RenderedChannel] {
+        &self.channels
     }
 
     pub(in crate::audio) fn block(&mut self, at: u32, mix: &mut [Stereo]) {
+        self.block_tapped(at, mix, |_, _, _| {});
+    }
+
+    /// Mixes one block and reports each channel's post-fader sample with its
+    /// channel index and its offset in the block.
+    pub(in crate::audio) fn block_tapped(
+        &mut self,
+        at: u32,
+        mix: &mut [Stereo],
+        mut tap: impl FnMut(usize, usize, Stereo),
+    ) {
         mix.fill([0.0; 2]);
         for bus in &mut self.bus_buffers {
             bus[..mix.len()].fill([0.0; 2]);
@@ -353,6 +404,7 @@ impl<'a> Render<'a> {
                         .processor
                         .frame(at + offset as u32, *source, mono, key);
                     step.tap(&mut self.key_buffers, offset, frame.1);
+                    tap(step.stage, offset, frame.1);
                     group
                         .routes
                         .deliver(frame, offset, mix, &mut self.bus_buffers);
@@ -372,6 +424,7 @@ impl<'a> Render<'a> {
                         key,
                     );
                     step.tap(&mut self.key_buffers, offset, frame.1);
+                    tap(step.stage, offset, frame.1);
                     bus.routes
                         .deliver(frame, offset, mix, &mut self.bus_buffers);
                 }
@@ -387,7 +440,7 @@ fn channel_work(channel: &Channel, rate: u32, mono: bool) -> (u64, usize) {
     let cost = 1
         + channel.sends.len() as u64
         + 8 * u64::from(channel.sidechain.is_some())
-        + channel.inserts.len() as u64 * (1 + u64::from(mono))
+        + inserts::work(&channel.inserts) * (1 + u64::from(mono))
         + if channel.low_pass_hz > 0 {
             FILTER_TAPS as u64
         } else {
@@ -395,7 +448,7 @@ fn channel_work(channel: &Channel, rate: u32, mono: bool) -> (u64, usize) {
         };
     (
         cost,
-        channel.tail_frames(rate) + inserts::tail(&channel.inserts) * usize::from(mono),
+        channel.tail_frames(rate) + inserts::tail(&channel.inserts, rate) * usize::from(mono),
     )
 }
 
@@ -431,6 +484,7 @@ fn clip_sources<'a>(
         } else {
             &mut stereo
         };
+        wave.check()?;
         sources.push((clip, wave, 10_f64.powf(db / 20.0)));
     }
     Ok((stereo, mono, work))
@@ -533,13 +587,22 @@ impl Mixer {
                 .unwrap_or(0)
     }
 
-    fn has_nonlinear_inserts(&self) -> bool {
+    fn channels(&self) -> impl Iterator<Item = &Channel> {
         self.audio
             .values()
             .chain(self.beats.values())
             .chain(self.buses.values().map(|bus| &bus.mix))
             .chain([&self.master])
+    }
+
+    fn has_nonlinear_inserts(&self) -> bool {
+        self.channels()
             .any(|channel| inserts::nonlinear(&channel.inserts))
+    }
+
+    fn has_recursive_inserts(&self) -> bool {
+        self.channels()
+            .any(|channel| inserts::recursive(&channel.inserts))
     }
 }
 
@@ -551,7 +614,7 @@ impl Channel {
     }
 
     pub(super) fn tail_frames(&self, rate: u32) -> usize {
-        inserts::tail(&self.inserts)
+        inserts::tail(&self.inserts, rate)
             + self.echo_frames(rate)
             + if self.low_pass_hz == 0 {
                 0

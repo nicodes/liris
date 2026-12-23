@@ -11,6 +11,7 @@ pub(crate) struct DissolveChunk<'a> {
     pub clock: RecordingRational,
     pub frames: Range<u32>,
     pub size: [u32; 2],
+    pub draft: bool,
 }
 
 fn frame_bytes([width, height]: [u32; 2]) -> u64 {
@@ -57,14 +58,14 @@ impl CodecTools {
         &self,
         sources: &mut BTreeMap<String, EpisodeSource>,
         chunk: DissolveChunk<'_>,
-        overlay: Option<&Path>,
+        overlay: Option<&OverlayPictures>,
         output: &Path,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), String> {
         let scratch = Scratch::new()?;
         let length = chunk.frames.end - chunk.frames.start;
         let mut command = self.dissolve_command(sources, &chunk, overlay, &scratch, cancelled)?;
-        episode_video_output(&mut command, length, chunk.clock, output);
+        episode_video_output(&mut command, length, chunk.clock, chunk.draft, output);
         let rendered = scratch
             .run(
                 &mut command,
@@ -72,7 +73,13 @@ impl CodecTools {
                 Some((output, MAX_CHUNK_BYTES)),
                 cancelled,
             )
-            .and_then(|()| self.verify_video_chunk(output, length, chunk.size))
+            .and_then(|()| {
+                if chunk.draft {
+                    Ok(())
+                } else {
+                    self.verify_video_chunk(output, length, chunk.size)
+                }
+            })
             .and_then(|()| {
                 if cancelled() {
                     Err("Episode dissolve cancelled".into())
@@ -113,14 +120,14 @@ impl CodecTools {
             Some((&output, crate::PNG_IMPORT_MAX_BYTES as u64)),
             cancelled,
         )?;
-        fs::read(output).map_err(io_error)
+        super::movie_pixels(&fs::read(output).map_err(io_error)?)
     }
 
     fn dissolve_command(
         &self,
         sources: &mut BTreeMap<String, EpisodeSource>,
         chunk: &DissolveChunk<'_>,
-        overlay: Option<&Path>,
+        overlay: Option<&OverlayPictures>,
         scratch: &Scratch,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Command, String> {
@@ -190,25 +197,9 @@ impl CodecTools {
         graph.push_str(&format!(
             ",setparams=range=limited:colorspace=bt709:color_primaries={primaries}:color_trc={transfer}"
         ));
-        if let Some(path) = overlay {
-            command
-                .args([
-                    "-protocol_whitelist",
-                    "file",
-                    "-f",
-                    "rawvideo",
-                    "-pixel_format",
-                    "rgba",
-                    "-video_size",
-                    &size,
-                    "-framerate",
-                    &rate,
-                    "-i",
-                ])
-                .arg(path);
-            graph.push_str(&format!(
-                "[picture];[2:v]scale={EPISODE_COLOR_SCALE},format=yuva420p,setparams=range=limited:colorspace=bt709[graphics];[picture][graphics]overlay=x=0:y=0:shortest=1:format=yuv420:alpha=straight"
-            ));
+        if let Some(overlay) = overlay {
+            let over = overlay.add_to(&mut command, 2, chunk.clock);
+            graph.push_str(&format!("[picture];{over}"));
         }
         graph.push_str("[episode]");
         command.args([

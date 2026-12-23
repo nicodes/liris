@@ -271,6 +271,10 @@ impl Export<'_> {
                     self.report
                         .warn("Canvas clip masks outside imported artboards were omitted");
                 }
+                if !group.effects.is_empty() {
+                    self.report
+                        .warn("Canvas gradients, patterns and effects were omitted");
+                }
                 if !matches!(group.blend, Blend::PassThrough | Blend::Normal) {
                     self.report
                         .warn("Canvas group blend modes were simplified to normal");
@@ -437,9 +441,7 @@ impl Export<'_> {
                     .raster
                     .as_ref()
                     .ok_or("missing Canvas raster record")?;
-                if raster.sequence.is_some()
-                    || raster.mask.is_some()
-                    || self.doc.is_smart_layer(&layer.id)
+                if raster.is_timed() || raster.mask.is_some() || self.doc.is_smart_layer(&layer.id)
                 {
                     self.report.warn("Canvas raster sequences, masks and Smart Object editing links were omitted");
                 }

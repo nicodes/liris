@@ -98,6 +98,8 @@ impl PreparedRecording {
 pub enum RecordingEdit {
     Attach(PreparedRecording),
     Relink(PreparedRecording),
+    /// Links the file under its ID, new or in place of the recording there.
+    Replace(PreparedRecording),
     Remove(String),
     SetTranscript {
         id: String,
@@ -380,6 +382,20 @@ impl RecordingRoot {
         }
         Ok((file, before))
     }
+
+    /// Opens a verified recording one more time, for another thread. `identity`
+    /// is the one from the verification.
+    pub(crate) fn open_again(
+        &self,
+        source: &RecordingSource,
+        identity: &std::fs::Metadata,
+    ) -> Result<File, String> {
+        let file = self.open_movie(&source.path).map_err(local_error)?;
+        if !root::same_file(identity, &file.metadata().map_err(local_error)?) {
+            return Err("Linked recording has changed".into());
+        }
+        Ok(file)
+    }
 }
 
 impl crate::Document {
@@ -413,6 +429,20 @@ impl crate::Document {
         let mut sources = self.recordings.to_vec();
         match edit {
             RecordingEdit::Attach(PreparedRecording(source)) => sources.push(source),
+            RecordingEdit::Replace(PreparedRecording(mut source)) => {
+                match sources.iter_mut().find(|current| current.id == source.id) {
+                    // A transcript belongs to the bytes of its recording.
+                    Some(current) => {
+                        if current.sha256 == source.sha256 {
+                            source.transcript = current.transcript.take();
+                            source.speaker_aliases = std::mem::take(&mut current.speaker_aliases);
+                        }
+                        source.slate = std::mem::take(&mut current.slate);
+                        *current = source;
+                    }
+                    None => sources.push(source),
+                }
+            }
             RecordingEdit::Relink(PreparedRecording(source)) => {
                 let current = sources
                     .iter_mut()
@@ -429,6 +459,11 @@ impl crate::Document {
                 if self.episode_references_recording(&id) {
                     return Err(format!(
                         "Recording {id:?} is used by an episode draft or program"
+                    ));
+                }
+                if let Some(layer) = self.uses_recording(&id) {
+                    return Err(format!(
+                        "Recording {id:?} is used by footage layer {layer:?}. Delete the layer first"
                     ));
                 }
                 let index = sources

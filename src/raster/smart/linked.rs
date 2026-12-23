@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{PreparedSmart, SmartInput, SmartRef};
+use super::{PreparedSmart, SlotEdit, SmartInput, SmartRef, slot::Slot};
 use crate::{Document, EditBatch, ProjectEdit, ProjectError, ProjectFile, Snapshot};
 
 pub const ASSET_VARIANT_MAX_BYTES: usize = 32 * 1024;
@@ -91,6 +91,7 @@ pub enum AssetLinkEdit {
         layer: String,
         x: f64,
         y: f64,
+        slot: SlotEdit,
     },
     Relink {
         source: PreparedLinkedAsset,
@@ -99,7 +100,9 @@ pub enum AssetLinkEdit {
     Refresh {
         source: PreparedLinkedAsset,
         layer: String,
-        expected_source: String,
+        /// The fingerprint of a reviewed file. Without it the selected file is used as it is.
+        expected_source: Option<String>,
+        slot: SlotEdit,
     },
     Embed {
         layer: String,
@@ -161,6 +164,7 @@ impl Document {
                 layer,
                 x,
                 y,
+                slot,
             } => {
                 if self
                     .layers
@@ -170,7 +174,20 @@ impl Document {
                 {
                     return Err("this source ID already belongs to a link; duplicate its layer to reuse it in the project".into());
                 }
+                let size = [source.source.image.width, source.source.image.height];
                 self.place_smart_object(source.source, layer.clone(), x, y)?;
+                let index = self.layer_index(&layer)?;
+                let placed = &mut self.layers[index];
+                let mut box_of = Slot::of(placed, None, size);
+                box_of.edit(slot)?;
+                [placed.x, placed.y, placed.width, placed.height] = box_of.place(size);
+                if let Some(instance) = placed
+                    .raster
+                    .as_mut()
+                    .and_then(|raster| raster.smart.as_mut())
+                {
+                    instance.slot = Some(box_of);
+                }
                 self.update_origin(&layer, Some(source.origin))
             }
             AssetLinkEdit::Embed { layer } => {
@@ -195,6 +212,7 @@ impl Document {
                 source,
                 layer,
                 expected_source,
+                slot,
             } => {
                 let old = self
                     .linked_instance(&layer)?
@@ -204,10 +222,10 @@ impl Document {
                 if old.source_id != source.origin.source_id {
                     return Err("the selected source ID does not match this link".into());
                 }
-                if source.origin.sha256 != expected_source {
+                if expected_source.is_some_and(|expected| expected != source.origin.sha256) {
                     return Err("the selected source changed after preview; review it again".into());
                 }
-                self.replace_smart_source(&layer, source.source)?;
+                self.replace_smart_source(&layer, source.source, slot)?;
                 self.update_origin(&layer, Some(source.origin))
             }
         }

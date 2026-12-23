@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Artboard, Document, Hotspot, find_board};
 use crate::{
-    animation_export::{ANIMATION_MAX_PIXELS, MAX_SVG_WORK_BYTES},
+    animation_export::MAX_SVG_WORK_BYTES,
     bounded_output::LimitedOutput,
     png_render::{PngPlan, encode_png},
 };
@@ -65,7 +65,6 @@ impl Document {
         }
 
         let mut pixels = 0;
-        let mut source_pixels = 0;
         let mut plans = Vec::with_capacity(artboards.len());
         for board in artboards.iter() {
             let plan = PngPlan::new(self, Some(&board.id), 1, None)
@@ -75,10 +74,6 @@ impl Document {
                 return Err(format!(
                     "prototype HTML exceeds {PROTOTYPE_HTML_MAX_PIXELS} output pixels"
                 ));
-            }
-            source_pixels += plan.source_pixels;
-            if source_pixels > ANIMATION_MAX_PIXELS {
-                return Err("prototype HTML exceeds the source image pixel budget".into());
             }
             plans.push((board, plan));
         }

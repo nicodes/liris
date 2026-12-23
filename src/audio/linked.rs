@@ -614,7 +614,7 @@ fn retime_wave(
     let stride = sample_bytes * usize::from(format.channels);
     let bytes = frames as usize * stride;
     if bytes + format.depth.header_bytes() > WAV_IMPORT_MAX_BYTES {
-        return Err("retimed soundtrack exceeds the 16 MiB audio budget".into());
+        return Err("retimed soundtrack exceeds the 1 GiB audio budget".into());
     }
     let samples_per_frame = f64::from(format.sample_rate) / fps;
     let (first, last) = retime.source_range();
@@ -1205,15 +1205,15 @@ mod tests {
     #[test]
     fn linked_cut_previews_report_audio_and_clamp_to_pcm_limit() {
         let mut doc = Document::new(2, 2).unwrap();
-        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":2100})])
+        doc.edit(&[json!({"op":"set_timeline","fps":12,"frames":21603})])
             .unwrap();
-        place(&mut doc, "left", 2094, 4);
-        place(&mut doc, "right", 2097, 3);
+        place(&mut doc, "left", 21597, 4);
+        place(&mut doc, "right", 21600, 3);
         sound(&mut doc, "clip", 16000);
         doc.edit(&[
-            json!({"op":"set_span","id":"left","start":2094,"end":2097}),
+            json!({"op":"set_span","id":"left","start":21597,"end":21600}),
             json!({"op":"trim_clip","id":"clip","start":0,"end":12000}),
-            json!({"op":"move_clip","id":"clip","start":8376000}),
+            json!({"op":"move_clip","id":"clip","start":86388000}),
             json!({"op":"link","id":"left","clip":"clip"}),
         ])
         .unwrap();
@@ -1226,8 +1226,8 @@ mod tests {
             preview["audio"],
             json!([{
                 "id":"clip","linked_layer":"left",
-                "before":{"start":8376000,"offset":0,"length":12000},
-                "after":{"start":8376000,"offset":0,"length":12000}
+                "before":{"start":86388000,"offset":0,"length":12000},
+                "after":{"start":86388000,"offset":0,"length":12000}
             }])
         );
         doc.edit(&[cut]).unwrap();
@@ -1236,7 +1236,7 @@ mod tests {
         let preview = doc.preview_edit(slip.clone()).unwrap();
         assert_eq!(
             preview["audio"][0]["after"],
-            json!({"start":8376000,"offset":4000,"length":12000})
+            json!({"start":86388000,"offset":4000,"length":12000})
         );
         doc.edit(&[slip]).unwrap();
         assert_eq!(

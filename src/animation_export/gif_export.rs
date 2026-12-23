@@ -248,7 +248,7 @@ mod tests {
             large
                 .render_gif(AnimationOptions::default(), 1)
                 .unwrap_err()
-                .contains("total output pixels")
+                .contains("The limit is 93 frames at this size")
         );
     }
 }

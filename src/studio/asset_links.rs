@@ -1,6 +1,6 @@
 use liris::{
     ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetVariant, PreparedLinkedAsset, ProjectEdit,
-    ProjectFile, SMART_SOURCE_MAX_BYTES,
+    ProjectFile, SMART_SOURCE_MAX_BYTES, SlotEdit,
 };
 
 use super::{
@@ -159,6 +159,7 @@ impl Request {
                 layer,
                 x,
                 y,
+                slot: SlotEdit::default(),
             },
             Operation::Compare { layer } => {
                 let source = from_file(existing(&layer)?)?;
@@ -175,7 +176,8 @@ impl Request {
             Operation::Refresh { layer, sha256 } => AssetLinkEdit::Refresh {
                 source: from_file(existing(&layer)?)?,
                 layer,
-                expected_source: sha256,
+                expected_source: Some(sha256),
+                slot: SlotEdit::default(),
             },
             Operation::Embed { layer } => {
                 if !serde_json::from_slice::<serde_json::Value>(body)

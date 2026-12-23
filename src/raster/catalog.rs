@@ -1000,6 +1000,7 @@ impl Document {
             original: None,
             mask: None,
             sequence: None,
+            footage: None,
             sampled_frame: None,
             smart: None,
         };

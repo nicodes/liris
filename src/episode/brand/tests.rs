@@ -162,7 +162,7 @@ fn graphic_brand_updates_preserve_local_overrides_fonts_and_pinned_renders() {
     use crate::{
         episode::{EpisodeDecision, EpisodeEdit, graphics::GraphicEdit},
         recordings::{RecordingRational, RecordingSource},
-        render_queue::episode::EpisodeRenderQueue,
+        render_queue::episode::{EpisodeRenderOptions, EpisodeRenderQueue},
         timeline::Timeline,
     };
 
@@ -246,6 +246,7 @@ fn graphic_brand_updates_preserve_local_overrides_fonts_and_pinned_renders() {
     let styled = edit(ProjectEdit::EpisodeGraphics(GraphicEdit::Set {
         spec,
         replace: false,
+        scene: None,
     }));
     let first = styled
         .document
@@ -257,7 +258,11 @@ fn graphic_brand_updates_preserve_local_overrides_fonts_and_pinned_renders() {
     assert_eq!(first.resolved_style.background, override_color);
     let queue = EpisodeRenderQueue::new(&project).unwrap();
     let queued = queue
-        .enqueue(styled.revision, "approved-first.mp4")
+        .enqueue(
+            styled.revision,
+            "approved-first.mp4",
+            EpisodeRenderOptions::default(),
+        )
         .unwrap();
 
     let mut newer = self::spec(2, "#112288");

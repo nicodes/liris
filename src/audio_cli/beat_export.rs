@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io::Write, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use liris::{
     MIDI_MAX_BYTES, MidiDrums, MidiOptions, MidiSplit, MidiTiming, STEMS_MAX_BYTES,
@@ -76,8 +76,14 @@ impl Format {
                     option("bit-depth", "16|24|32f", false),
                     option("start", "sample-frame", false),
                     option("end", "sample-frame", false),
+                    option("loudness", "integrated LUFS of the complete mix", false),
+                    option(
+                        "true-peak",
+                        "true-peak ceiling of the complete mix in dB",
+                        false,
+                    ),
                 ],
-                "OUTPUT.zip|- [--group voice|track] [--bit-depth 16|24|32f] [--start N] [--end N]",
+                "OUTPUT.zip|- [--group voice|track] [--bit-depth 16|24|32f] [--start N] [--end N] [--loudness LUFS] [--true-peak DB]",
                 "song.json stems.zip --group track".into(),
             ),
         }
@@ -110,6 +116,13 @@ impl Format {
                         ("bit_depth", depth) => options.depth = WavDepth::parse(depth)?,
                         ("start", start) => options.start = Some(super::sample_frame(start)?),
                         ("end", end) => options.end = Some(super::sample_frame(end)?),
+                        ("loudness", value) => {
+                            options.target.lufs = Some(crate::finite_number(value, "--loudness")?);
+                        }
+                        ("true-peak", value) => {
+                            options.target.true_peak_db =
+                                Some(crate::finite_number(value, "--true-peak")?);
+                        }
                         _ => return Err(format!("Invalid stems option or value for {key}")),
                     }
                 }
@@ -136,11 +149,7 @@ impl Format {
         let options = self.options(fields)?;
         if output == "-" {
             let bytes = options.render(snapshot, || false)?;
-            std::io::stdout()
-                .lock()
-                .write_all(&bytes)
-                .map_err(|error| error.to_string())?;
-            return Ok(None);
+            return crate::write_binary_stdout(&bytes);
         }
         let path = Path::new(output);
         let extensions: &[&str] = match self {

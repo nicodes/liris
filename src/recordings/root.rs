@@ -88,7 +88,12 @@ impl RecordingRoot {
         self.directory.open_file(name)
     }
 
-    pub(super) fn open_movie(&self, path: &str) -> io::Result<File> {
+    /// Reports a regular MP4 or MOV file at a root-relative path.
+    pub(crate) fn has_movie(&self, path: &str) -> bool {
+        self.open_movie(path).is_ok()
+    }
+
+    pub(crate) fn open_movie(&self, path: &str) -> io::Result<File> {
         let invalid = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason);
         let parts = parts(path, false).map_err(|reason| invalid(&reason))?;
         if !movie_path(path) {

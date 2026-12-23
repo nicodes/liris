@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use super::{CutPlan, Delta, LayerCut, TimelineEdit, Track};
 use crate::{
     Document, Layer,
-    timeline::{LayerSpan, RippleEdge, Timeline, layer_sequence, saved_tracks::TrackKind},
+    timeline::{LayerSpan, RippleEdge, Timeline, layer_clock, saved_tracks::TrackKind},
 };
 
 impl Document {
@@ -242,14 +242,12 @@ pub(super) fn shift_layer(
             layer.id
         ));
     }
-    let origin = layer_sequence(layer)
-        .map(|sequence| sequence.start)
-        .or_else(|| {
-            layer
-                .instance
-                .as_ref()
-                .and_then(|instance| instance.source_origin)
-        });
+    let origin = layer_clock(layer).map(|clock| clock.start).or_else(|| {
+        layer
+            .instance
+            .as_ref()
+            .and_then(|instance| instance.source_origin)
+    });
     let moved_origin = origin
         .map(|value| {
             value

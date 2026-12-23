@@ -79,7 +79,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "edit-episode-publication" => (
             false,
             " --spec JSON",
-            "Save or clear a reviewed caption correction, copy override or public chapter choice.",
+            "Save or clear a caption correction, a title, description or show notes, or a chapter. Each timeline marker of the kind chapter is a chapter. A chapter for clip:ID starts at that clip and follows the cut.",
             r#"publication.json --spec '{"action":"metadata","field":"title","text":"A harbor at work"}' --if-revision 6"#,
         ),
         "export-episode-captions" => (
@@ -96,8 +96,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         ),
         "preview-episode-caption" => (
             false,
-            " --frame N [--burn true|false] [--media-root DIR]",
-            "Show the approved picture, including a saved picture hold, with an optional burned-in cue.",
+            " --frame N [--burn true|false] [--media-root DIR] [--output FILE.png|-]",
+            "Show the approved picture, including a saved picture hold, with an optional burned-in cue. --output writes a new PNG file, or the PNG to stdout with -, in place of the base64 field.",
             "publication.json --frame 12 --burn true --media-root recordings --if-revision 7",
         ),
         _ => return None,
@@ -118,6 +118,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             option("frame", "zero-based-episode-frame", true),
             option("burn", "boolean", false),
             option("media-root", "local-directory", false),
+            option("output", "new-png-file-or-stdout", false),
         ]),
         _ => {}
     }
@@ -127,6 +128,15 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "timebase":if verb.ends_with("-caption-pass") {
                 "Cue times are integer microseconds relative to the approved clip's playable start. Ends are exclusive."
             } else { "Integer microseconds on the approved episode clock. Cue ends are exclusive." },
+            "edits":[
+                {"action":"metadata","field":"title|description|show_notes","text":"or null to restore the draft"},
+                {"action":"chapter","id":"clip:harbor","text":"The harbor at dawn, or null to remove it"},
+                {"action":"chapter","id":"marker:storm","text":"A title in place of the marker name, or null"},
+                {"action":"caption","id":"CUE_ID","text":"or null to clear the correction"},
+                {"action":"captions_from_graphics","enabled":true}
+            ],
+            "captions_from_graphics":"Makes cues from the words of titles, lower thirds and callouts, for a film without speech. Speech wins at the same time. These cues go to SRT and WebVTT, and are never burned into the picture.",
+            "chapters":"chapter_problems lists the rules of video platforms that the chapters break: the first at 0:00, at least three, at least 10 seconds each. If there are none, the exported description ends with the chapter lines.",
             "caption_pass":{"maximum_cues":512,"characters_per_line":42,"lines":2,"maximum_utf8_bytes_per_cue":400,
                 "coverage":"Coverage gaps block approval unless allow_uncovered is true. List the exact displayed acknowledge_corrections IDs to hide them until clear.",
                 "approval":{"action":"apply","pass":"same reviewed spec","review":"preview review token"}},
@@ -168,6 +178,7 @@ pub(crate) fn run(verb: &str, argv: &[String]) -> Result<Option<Value>> {
     let mut clip = None;
     let mut frame = None;
     let mut burn = None;
+    let mut png = None;
     let mut root = None;
     for pair in flags.chunks_exact(2) {
         match pair[0].as_str() {
@@ -215,6 +226,9 @@ pub(crate) fn run(verb: &str, argv: &[String]) -> Result<Option<Value>> {
             }
             "--media-root" if root.is_none() && verb == "preview-episode-caption" => {
                 root = Some(Path::new(&pair[1]))
+            }
+            "--output" if png.is_none() && verb == "preview-episode-caption" => {
+                png = Some(pair[1].as_str())
             }
             _ => return Err(invalid()),
         }
@@ -274,9 +288,9 @@ pub(crate) fn run(verb: &str, argv: &[String]) -> Result<Option<Value>> {
         },
         _ => return Err(invalid()),
     };
-    execute(&file, revision, request, root, &mut || false)
-        .map(Some)
-        .map_err(|error| error.to_string())
+    let value = execute(&file, revision, request, root, &mut || false)
+        .map_err(|error| error.to_string())?;
+    super::deliver_png(value, png)
 }
 
 pub(crate) fn execute(

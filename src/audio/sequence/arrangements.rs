@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::{Document, Placement, Sequence, valid_layer_id};
 
 const MAX_PATTERN_ARRANGEMENTS: usize = 8;
-const MAX_SAVED_PLACEMENTS: usize = 512;
+const MAX_SAVED_PLACEMENTS: usize = 4096;
 const MAIN: &str = "main";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

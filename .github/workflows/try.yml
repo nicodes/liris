@@ -67,6 +67,9 @@ jobs:
           path: .artifacts/build/liris
           if-no-files-found: error
           retention-days: 3
+      - name: Test documentation
+        if: inputs.tests == 'all'
+        run: mise run test:docs
 
   lint:
     name: Lint
@@ -109,5 +112,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Without FFmpeg, the tests of recordings and movies pass without a check.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+          export LIRIS_FFMPEG=/usr/bin/ffmpeg LIRIS_FFPROBE=/usr/bin/ffprobe
           if [[ $FILTER == all ]]; then FILTER=''; fi
           mise exec -- cargo test --locked --workspace --no-fail-fast -- ${FILTER:+"$FILTER"}

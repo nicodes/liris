@@ -171,6 +171,9 @@ impl Importer<'_, '_> {
             return Err("OpenRaster nested stack must contain a layer or group".into());
         }
         self.document.groups.push(Group {
+            keyframes: Vec::new(),
+            effects: Vec::new(),
+            envelope: None,
             object_blend: None,
             id: id.clone(),
             members,
@@ -478,7 +481,7 @@ impl<'a> Exporter<'a> {
                 "OpenRaster cannot preserve a raster layer mask; apply or remove it first".into(),
             );
         }
-        if raster.sequence.is_some() {
+        if raster.is_timed() {
             return Err("OpenRaster cannot preserve a PNG sequence layer".into());
         }
         let asset = raster.asset.as_str();

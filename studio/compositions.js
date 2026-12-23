@@ -298,8 +298,8 @@ function createCompositionEditor(hooks) {
     commit([scoped([{op:'set_span',id:layerId,start,end},{op:'move',id:layerId,x,y}])])
   })
   for (const [key,delta] of [['layer-front',1],['layer-back',-1]]) node(key).addEventListener('click',()=>{
-    const index=scope.layers.indexOf(current())+delta
-    commit([scoped([{op:'reorder',id:layerId,index}])])
+    const neighbor=scope.layers[scope.layers.indexOf(current())+delta]
+    if (neighbor) commit([scoped([{op:'reorder',id:layerId,[delta>0?'above':'below']:neighbor.id}])])
   })
   node('layer-move').addEventListener('click',()=>commit([scoped([{op:'move_span',id:layerId,start:pose()}])]))
   node('slip').addEventListener('click',()=>{

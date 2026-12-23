@@ -2,6 +2,8 @@
 pub mod audio;
 pub mod brand;
 pub mod graphics;
+mod plan;
+pub use plan::{EPISODE_PLAN_MAX_BYTES, EpisodeBuild, EpisodePlan};
 mod publication;
 pub(crate) use publication::frame_at_or_after;
 mod speech;
@@ -200,6 +202,8 @@ pub(crate) struct Episode {
     publication: Option<publication::Publication>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     graphics: Vec<graphics::EpisodeGraphic>,
+    #[serde(default, skip_serializing_if = "graphics::SceneLibrary::is_empty")]
+    scenes: graphics::SceneLibrary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     brand: Option<brand::InstalledBrand>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -365,6 +369,8 @@ pub(crate) struct EpisodeView<'a> {
     #[serde(skip_serializing_if = "<[graphics::EpisodeGraphic]>::is_empty")]
     graphics: &'a [graphics::EpisodeGraphic],
     #[serde(skip_serializing_if = "Option::is_none")]
+    scenes: Option<&'a graphics::SceneLibrary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     brand: Option<brand::InstalledBrandView<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thumbnail: Option<&'a thumbnail::ThumbnailProvenance>,
@@ -378,6 +384,7 @@ impl Episode {
             audio: self.audio.as_ref(),
             publication: self.publication.as_ref(),
             graphics: &self.graphics,
+            scenes: (!self.scenes.is_empty()).then_some(&self.scenes),
             brand: self.brand.as_ref().map(|brand| brand.view(references)),
             thumbnail: self.thumbnail.as_ref(),
         }

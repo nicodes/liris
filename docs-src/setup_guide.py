@@ -24,7 +24,8 @@ TASKS = (
 
 DISCOVERY = """liris --version
 liris commands --help
-liris commands --workspace draw --query export --limit 5 --details
+liris find render png
+liris commands --workspace draw --limit 5 --details
 liris draw describe render"""
 
 STUDIO = """liris studio list-projects alpine.json --library ./projects
@@ -56,12 +57,13 @@ def render() -> str:
         (
             "command-line",
             "Discover commands",
-            """<p>Use <code>liris help</code> or <code>liris --help</code> for structured help and workspace status.
-            Use <code>liris WORKSPACE help</code> to list its commands and
+            """<p>Use <code>liris help</code> for the start page: what each workspace is for and how to find a command.
+            Use <code>liris find WORDS</code> with a task in plain words, such as <code>liris find crop a photo</code>.
+            Use <code>liris WORKSPACE help</code> for a workspace’s example and its commands, and
             <code>liris WORKSPACE describe VERB</code> or <code>liris WORKSPACE VERB --help</code>
             to check a command’s arguments, options, and examples. The <code>vector</code> alias still opens Draw.</p>"""
             + listing(DISCOVERY)
-            + f"""<p><code>liris commands</code> searches by workspace and verb without opening a project.
+            + f"""<p><code>liris commands</code> lists every command as JSON, for programs, without opening a project.
             Its default page size is 20. Pass <code>next_offset</code> as <code>--offset</code> to continue
             until the returned value is <code>null</code>. Add <code>--details</code> for the full command descriptions.
             Browse the {link('../commands/', 'command reference')}.</p>
@@ -170,8 +172,8 @@ def render() -> str:
             port. Open the URL printed by the running process and use the same <code>--library</code> as the project list.</li>
             <li><strong>Optional export or recognition unavailable.</strong> Run its status command and
             check the executable, encoder, or language data before retrying. Restart Studio after changing its environment.</li>
-            <li><strong>Export destination already exists.</strong> Choose a new filename. Check the format-specific
-            options with <code>liris WORKSPACE describe VERB</code>.</li>
+            <li><strong>Export destination already exists.</strong> Add <code>--overwrite true</code> to replace the
+            file, or choose a new filename. A project is never replaced. Read the options of a command with <code>liris WORKSPACE describe VERB</code>.</li>
             </ul>""",
         ),
     ]

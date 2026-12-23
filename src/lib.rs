@@ -44,6 +44,11 @@ pub use video_guides::{
     VideoGuideAxis, VideoGuideEdit, VideoGuideSettings, VideoGuideUnit,
 };
 mod audio;
+pub use audio::MasteredFile;
+pub use audio::analysis::{
+    ANALYSIS_MAX_SECONDS, Analysis, AnalysisOptions, NoteTest, TestedNote, TimePoint,
+};
+pub use audio::mastering::{LoudnessTarget, Master};
 pub use audio::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
 pub use audio::{
     audition_sample, consolidate, plugin_bounce, punch, roundtrip, stereo_review, strip_silence,
@@ -70,7 +75,8 @@ pub use draw_appearance::{MAX_DRAW_EFFECTS, MAX_DRAW_PATTERNS};
 pub use envelope::MAX_ENVELOPE_PINS;
 mod color_tokens;
 pub use codecs::{
-    CODEC_INPUT_MAX_BYTES, CodecAudio, CodecMovie, CodecTools, ProResOptions, ProResProfile,
+    CODEC_INPUT_MAX_BYTES, CodecAudio, CodecMovie, CodecTools, Mp4Options, ProResOptions,
+    ProResProfile, guard_media_tools,
 };
 mod pdf_file;
 mod vector_pdf;
@@ -141,16 +147,21 @@ use openraster::OpenRasterInfo;
 pub use otio::OTIO_MAX_BYTES;
 mod action_recipe;
 pub mod photo_action;
-pub use project::write_photo_action_preview;
+pub use export_file::allow_replacing_exports;
+pub use project::write_export;
 pub use raster::{
     MASK_REFINE_MAX_PIXELS, MASK_REFINE_MAX_RADIUS, MASK_REFINE_MAX_ROUND_RADIUS, MaskRefinement,
     MaskRefinementFootprint, MaskRefinementPreview, MaskRefinementReport,
 };
+mod export_file;
 mod extensions;
 mod jpeg_render;
 mod local_path;
+mod operations;
+pub use operations::{audio_operations, describe_operation, is_operation};
 pub mod org;
 mod path;
+mod placement;
 mod png_render;
 pub mod preferences;
 mod presentation;
@@ -177,6 +188,7 @@ pub use publication::{
 };
 use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
 pub use publication::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
+pub use raster::FootagePlacement;
 pub use raster::ImportedImageCrop;
 mod draw_color_edits;
 mod draw_perspective;
@@ -214,7 +226,7 @@ pub use raster::dimensions::{
 };
 pub use raster::{
     ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetLinkReview, AssetVariant, LinkedAsset,
-    PreparedLinkedAsset, VariantPreview,
+    PreparedLinkedAsset, SlotEdit, SlotFit, VariantPreview,
 };
 pub mod episode;
 pub mod recordings;
@@ -260,30 +272,32 @@ pub use video_adjustment::MAX_VIDEO_ADJUSTMENTS;
 mod typography;
 pub use animation_export::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
-    GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS, LOTTIE_MAX_BYTES, LottieMode, MOV_MAX_BYTES,
-    MOVIE_MAX_FRAMES, MovAudioTrack, SPRITE_SHEET_MAX_PADDING, SPRITE_SHEET_MAX_ZIP_BYTES,
-    SpriteSheet, SpriteSheetExport, SpriteSheetOptions, WEBP_MAX_BYTES, WEBP_MAX_LOOPS,
-    WebpDirection, WebpExport,
+    CONTACT_SHEET_MAX_FRAMES, ContactSheet, ContactSheetOptions, GIF_MAX_BYTES, GIF_MAX_FPS,
+    GIF_MAX_LOOPS, LOTTIE_MAX_BYTES, LottieMode, MOV_MAX_BYTES, MovAudioTrack, RENDER_MAX_JOBS,
+    SPRITE_SHEET_MAX_PADDING, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheet, SpriteSheetExport,
+    SpriteSheetOptions, WEBP_MAX_BYTES, WEBP_MAX_LOOPS, WebpDirection, WebpExport,
+    default_render_jobs,
 };
 use arrange::Arrange;
 pub use artboards::Artboard;
 use artboards::BoardPatch;
 pub use audio::{
-    AIFF_IMPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB,
-    BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, FLAC_IMPORT_MAX_BYTES, MAX_MIX_BUSES,
-    MAX_MIX_SENDS, MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES,
-    MIDI_MAX_BYTES, MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ,
-    MIXER_MAX_RENDER_WORK, MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport,
-    MidiImportGroup, MidiImportSummary, MidiOptions, MidiRecording, MidiSplit, MidiSplitMode,
-    MidiTiming, MonitorFilterPlan, MonitorMeter, MonitorOptions, PCM_CAPTURE_FORMATS,
-    PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE, PCM_CAPTURE_MIN_RATE, PcmCapture,
-    RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES,
-    SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES,
-    SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
-    SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, SamplePlayback, StemsGroup,
-    StemsOptions, TEMPO_MAX_POINTS, WAV_IMPORT_MAX_BYTES, WavDepth, mixer_effect_catalog,
+    AIFF_IMPORT_MAX_BYTES, AUDIO_EXPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
+    AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions,
+    FLAC_IMPORT_MAX_BYTES, INSTRUMENT_MAX_LAYERS, MAX_MIX_BUSES, MAX_MIX_SENDS,
+    MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES,
+    MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ, MIXER_MAX_RENDER_WORK,
+    MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport, MidiImportGroup, MidiImportSummary,
+    MidiOptions, MidiRecording, MidiSplit, MidiSplitMode, MidiTiming, MonitorFilterPlan,
+    MonitorMeter, MonitorOptions, PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE,
+    PCM_CAPTURE_MIN_RATE, PcmCapture, RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS,
+    SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_INSTRUMENTS,
+    SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS,
+    SEQUENCE_TICKS_PER_BAR, SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES,
+    SamplePlayback, StemsGroup, StemsOptions, TEMPO_MAX_POINTS, VOICE_MAX_NAME_BYTES,
+    WAV_IMPORT_MAX_BYTES, WavDepth, mixer_effect_catalog,
 };
-use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord};
+use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord, WaveRecords};
 use boolean::BooleanMode;
 pub use bounds::{Bounds, ViewBounds};
 pub use clipboard::{MAX_SELECTION_BYTES, PastedSelection};
@@ -317,7 +331,9 @@ pub use path::{
 pub use png_render::monitor::{MonitorChannel, VideoMonitorOptions, VideoMonitorReport};
 pub use png_render::scopes::{ScopeAlpha, VIDEO_SCOPE_MAX_COLUMNS, VideoScopes};
 pub use png_render::snapshot::{VIDEO_SNAPSHOT_MAX_BYTES, VideoFrameSnapshot, VideoSnapshotView};
-pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
+pub use png_render::{
+    PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES, PNG_MIN_SCALE,
+};
 use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{
@@ -381,16 +397,17 @@ pub use sculpt::rigging as sculpt_rigging;
 pub use sculpt::scene as sculpt_scene;
 pub use sculpt::{
     AnimatedGlbImportSummary, AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary,
-    DECAL_SOURCE_MAX_BYTES, GLB_MAX_BYTES, GlbPlacement, MeshMapPlacement, OBJ_IMPORT_MAX_BYTES,
-    ObjPlacement, SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE,
-    SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE, SCULPT_BAKE_MAX_DISTANCE, SCULPT_BAKE_MAX_RAYS,
-    SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE, SCULPT_BAKE_RAY_BUDGET, SCULPT_MESH_MAP_MAX_BYTES,
-    SCULPT_MESH_MAP_MAX_COUNT, SCULPT_MESH_MAP_MAX_DIMENSION, SCULPT_PNG_MAX_DIMENSION,
-    SCULPT_PNG_MAX_PIXELS, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION,
-    SCULPT_TEXTURE_MAX_LAYERS, SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SceneGlbExport,
-    SceneGlbSummary, SculptBakeCoverage, SculptBakeMap, SculptBakeOptions, SculptBakeProjection,
-    SculptCameraFit, SculptDetailSource, SculptMeshMap, SculptRenderOptions, TexturePlacement,
-    USD_MAX_BYTES, USDZ_MAX_BYTES, is_valid_sculpt_material_name,
+    DECAL_SOURCE_MAX_BYTES, GLB_MAX_BYTES, GlbPlacement, MaterialSurface, MeshMapPlacement,
+    ModelClip, ModelObject, ModelReport, OBJ_IMPORT_MAX_BYTES, ObjPlacement,
+    SCULPT_BAKE_DEFAULT_RAYS, SCULPT_BAKE_DEFAULT_SIZE, SCULPT_BAKE_DETAIL_DEFAULT_DISTANCE,
+    SCULPT_BAKE_MAX_DISTANCE, SCULPT_BAKE_MAX_RAYS, SCULPT_BAKE_MAX_SIZE, SCULPT_BAKE_MIN_SIZE,
+    SCULPT_BAKE_RAY_BUDGET, SCULPT_MESH_MAP_MAX_BYTES, SCULPT_MESH_MAP_MAX_COUNT,
+    SCULPT_MESH_MAP_MAX_DIMENSION, SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS,
+    SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION, SCULPT_TEXTURE_MAX_LAYERS,
+    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SceneGlbExport, SceneGlbSummary,
+    SculptBakeCoverage, SculptBakeMap, SculptBakeOptions, SculptBakeProjection, SculptCameraFit,
+    SculptDetailSource, SculptMeshMap, SculptRenderOptions, SkippedFeature, TexturePlacement,
+    TextureWrap, USD_MAX_BYTES, USDZ_MAX_BYTES, is_valid_sculpt_material_name,
 };
 use sculpt::{MeshPatch, MeshPool, MeshRecord, Sculpt};
 pub use selection_export::{SelectionExportFormat, SelectionExportRequest, SelectionExportReview};
@@ -459,8 +476,8 @@ use typography::{
 pub use typography::{
     FONT_COLLECTION_DEFAULT_COLOR, FONT_COLLECTION_MAX_NAME_CHARS, FONT_DEFAULT_SAMPLE,
     FONT_IMPORT_MAX_BYTES, FONT_MAX_BYTES, FONT_MAX_COLLECTIONS, FONT_MAX_PROJECT_BYTES,
-    FONT_MAX_PROJECT_FACES, FONT_MAX_VARIATION_AXES, FONT_SAMPLE_MAX_CHARS, FontAxes, inspect_font,
-    preview_font, preview_font_with_axes, validate_font_sample,
+    FONT_MAX_PROJECT_FACES, FONT_MAX_VARIATION_AXES, FONT_SAMPLE_MAX_CHARS, FontAxes, TextReport,
+    inspect_font, preview_font, preview_font_with_axes, validate_font_sample,
 };
 
 #[derive(Clone, Debug, Deserialize)]
@@ -539,6 +556,8 @@ pub struct Document {
     photo_actions: Arc<photo_action::Library>,
     draw_selection_sets: Arc<draw_selection_sets::Library>,
     clip_label_presets: Arc<timeline::clip_labels::presets::LabelPresets>,
+    /// Opens linked footage while this document renders. Never saved.
+    media: Option<Arc<codecs::footage::FootageMedia>>,
 }
 
 #[derive(Deserialize)]
@@ -693,9 +712,30 @@ struct AssetStores<'a> {
 impl TryFrom<DocumentData> for Document {
     type Error = String;
 
-    fn try_from(mut data: DocumentData) -> Result<Self, Self::Error> {
+    fn try_from(data: DocumentData) -> Result<Self, Self::Error> {
+        Self::from_data(data, None)
+    }
+}
+
+impl Document {
+    /// Writes a copy that a later process renders. Large sounds go to `folder`.
+    pub(crate) fn to_snapshot(&self, folder: &std::path::Path) -> Result<Vec<u8>, String> {
+        let mut view = self.view(true);
+        if self.audio_assets.needs_files() {
+            self.audio_assets.save_files(folder)?;
+            view.audio_assets = Some(self.audio_assets.records(true));
+        }
+        serde_json::to_vec(&view).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn from_snapshot(bytes: &[u8], folder: &std::path::Path) -> Result<Self, String> {
+        let data = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        Self::from_data(data, Some(folder))
+    }
+
+    fn from_data(mut data: DocumentData, sounds: Option<&std::path::Path>) -> Result<Self, String> {
         let assets = Assets::from_records(std::mem::take(&mut data.assets))?;
-        let audio_assets = WavePool::from_records(std::mem::take(&mut data.audio_assets))?;
+        let audio_assets = WavePool::from_records(std::mem::take(&mut data.audio_assets), sounds)?;
         let mesh_assets = MeshPool::from_records(std::mem::take(&mut data.mesh_assets))?;
         let font_assets = FontPool::from_records(std::mem::take(&mut data.font_assets))?;
         let raw_assets = raster::RawPool::from_records(std::mem::take(&mut data.raw_assets))?;
@@ -895,6 +935,7 @@ impl DocumentData {
             photo_actions: Arc::new(data.photo_actions),
             draw_selection_sets: Arc::new(data.draw_selection_sets),
             clip_label_presets: Arc::new(data.clip_label_presets),
+            media: None,
         };
         document.refresh_loaded_compounds()?;
         document.reconcile_layer_comps();
@@ -904,6 +945,7 @@ impl DocumentData {
         document.normalize_loaded_audio_links()?;
         document.refresh_track_locks();
         document.validate()?;
+        document.validate_footage_links()?;
         document.validate_frame_layout()?;
         Ok(document)
     }
@@ -990,7 +1032,7 @@ struct DocumentView<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     audio: Option<&'a Audio>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    audio_assets: Option<&'a WavePool>,
+    audio_assets: Option<WaveRecords<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     docs: Option<&'a Docs>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1207,6 +1249,7 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    PlaceImage(raster::batch_place::PlaceImage),
     PasteToArtboards {
         spec: PasteToArtboards,
     },
@@ -1347,6 +1390,11 @@ enum Change {
     UnpackComposition(timeline::symbols::compositions::UnpackComposition),
     DetachSymbol(timeline::symbols::detach::DetachSymbol),
     PlaceComposition(timeline::symbols::compositions::PlaceComposition),
+    PlaceRecording(FootagePlacement),
+    CropRecording {
+        id: String,
+        crop: Option<[u32; 4]>,
+    },
     SetCompositionInstance(timeline::symbols::compositions::SetCompositionInstance),
     EditComposition(timeline::symbols::EditSymbol),
     EditDrawScene {
@@ -1514,7 +1562,20 @@ enum Change {
     },
     Reorder {
         id: String,
-        index: usize,
+        /// Counts the objects in the same group from the back.
+        #[serde(default, deserialize_with = "present")]
+        index: Option<usize>,
+        #[serde(default, deserialize_with = "present")]
+        above: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        below: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        to: Option<placement::End>,
+        #[serde(default, deserialize_with = "present")]
+        inside: Option<String>,
+        /// The second half of an operation that adds and places an object.
+        #[serde(skip)]
+        placed: bool,
     },
     Group {
         id: String,
@@ -1542,6 +1603,23 @@ enum Change {
     },
     Unclip {
         id: String,
+    },
+    /// Places a sound file. `audio_data` is base64 of a WAV, AIFF or FLAC file.
+    PlaceClip {
+        id: String,
+        start: u32,
+        audio_data: String,
+        #[serde(default, deserialize_with = "present")]
+        gain_db: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        muted: Option<bool>,
+    },
+    /// Loads a sound file into a sequencer voice.
+    SetBeatSample {
+        voice: String,
+        audio_data: String,
+        #[serde(default, deserialize_with = "present")]
+        options: Option<BeatSampleOptions>,
     },
     MoveClip {
         id: String,
@@ -2278,34 +2356,38 @@ enum Change {
 }
 
 impl Change {
+    /// Reads one written operation. An operation that adds an object and places it gives two.
+    fn parse_all(value: &Value) -> impl Iterator<Item = Result<Self, serde_json::Error>> {
+        let (first, second) = match placement::split(value) {
+            Some([add, place]) => (Self::parse(&add), Some(Self::parse(&place))),
+            None => (Self::parse(value), None),
+        };
+        let second = second.map(|change| {
+            change.map(|mut change| {
+                if let Self::Reorder { placed, .. } = &mut change {
+                    *placed = true;
+                }
+                change
+            })
+        });
+        std::iter::once(first).chain(second)
+    }
+
     fn parse(value: &Value) -> Result<Self, serde_json::Error> {
-        if matches!(
-            value.get("op").and_then(Value::as_str),
-            Some(
-                "edit_arrangements"
-                    | "set_tempo"
-                    | "set_tempo_map"
-                    | "set_beat_synth"
-                    | "set_beat_sample_controls"
-                    | "reset_beat_instrument"
-                    | "add_pattern"
-                    | "set_pattern"
-                    | "remove_pattern"
-                    | "add_note"
-                    | "set_note"
-                    | "remove_note"
-                    | "note_tool"
-                    | "place_pattern"
-                    | "set_placement"
-                    | "split_placement"
-                    | "make_pattern_unique"
-                    | "remove_placement"
-            )
-        ) {
-            audio::SequenceEdit::deserialize(value).map(Self::Sequence)
-        } else {
-            Self::deserialize(value)
+        let name = value.get("op").and_then(Value::as_str);
+        if name.is_some_and(|name| {
+            operations::sequence_operations()
+                .iter()
+                .any(|known| known == name)
+        }) {
+            return audio::SequenceEdit::deserialize(value).map(Self::Sequence);
         }
+        Self::deserialize(value).map_err(|error| match name {
+            Some(name) if !operations::is_operation(name) => {
+                <serde_json::Error as serde::de::Error>::custom(operations::unknown_operation(name))
+            }
+            _ => error,
+        })
     }
 
     fn layer_or_group_id_mut(&mut self) -> Option<&mut String> {
@@ -2408,6 +2490,8 @@ impl Change {
             | Self::EditSymbol(_)
             | Self::Precompose(_)
             | Self::PlaceComposition(_)
+            | Self::PlaceRecording(_)
+            | Self::CropRecording { .. }
             | Self::EditComposition(_)
             | Self::EditDrawScene { .. }
             | Self::AddCaptionTrack(_)
@@ -2455,6 +2539,8 @@ impl Change {
             | Self::Distribute(_)
             | Self::MoveClip { .. }
             | Self::TrimClip { .. }
+            | Self::PlaceClip { .. }
+            | Self::SetBeatSample { .. }
             | Self::SetClip { .. }
             | Self::EditClipGain { .. }
             | Self::FadeClip { .. }
@@ -2634,7 +2720,8 @@ impl Change {
             | Self::DrawSelectionSet { .. }
             | Self::ObjectBlend { .. }
             | Self::EditDrawColors { .. }
-            | Self::EditPathEndpoints { .. } => None,
+            | Self::EditPathEndpoints { .. }
+            | Self::PlaceImage(_) => None,
         }
     }
 }
@@ -2755,7 +2842,8 @@ impl Document {
         *self = self.edited_changes(
             changes
                 .iter()
-                .map(|change| Change::parse(change).map_err(|error| error.to_string())),
+                .flat_map(Change::parse_all)
+                .map(|change| change.map_err(|error| error.to_string())),
         )?;
         Ok(())
     }
@@ -2798,7 +2886,11 @@ impl Document {
         let mut consolidated = false;
         let mut waveform_sync = false;
         let mut printed_audio = false;
-        for (index, change) in changes.into_iter().enumerate() {
+        let mut number = 0;
+        for change in changes {
+            if !matches!(&change, Ok(Change::Reorder { placed: true, .. })) {
+                number += 1;
+            }
             let result = change.and_then(|mut change| {
                 if matches!(&change, Change::ConsolidateClips(_))
                     && std::mem::replace(&mut consolidated, true)
@@ -2931,6 +3023,8 @@ impl Document {
                         | Change::JoinThroughEdit(..)
                         | Change::Link { .. }
                         | Change::Unlink { .. }
+                        | Change::PlaceClip { .. }
+                        | Change::SetBeatSample { .. }
                         | Change::MoveClip { .. }
                         | Change::TrimClip { .. }
                         | Change::SplitClip { .. }
@@ -2947,6 +3041,8 @@ impl Document {
                         | Change::Precompose(_)
                         | Change::UnpackComposition(_)
                         | Change::PlaceComposition(_)
+                        | Change::PlaceImage(_)
+                        | Change::PlaceRecording(_)
                         | Change::SetCompositionInstance(_)
                         | Change::MoveToTrack { .. }
                         | Change::Slip { .. }
@@ -3014,7 +3110,7 @@ impl Document {
                 }
                 Ok(())
             });
-            result.map_err(|error| format!("change {}: {error}", index + 1))?;
+            result.map_err(|error| format!("change {number}: {error}"))?;
         }
         if candidate.settle_components(&component_guard, &mut text_work)? {
             candidate.reflow_frames(&mut frame_work)?;
@@ -3159,7 +3255,7 @@ impl Document {
             assets: (include_assets && !self.assets.is_empty()).then_some(&self.assets),
             audio: self.audio.as_ref(),
             audio_assets: (include_assets && !self.audio_assets.is_empty())
-                .then_some(&self.audio_assets),
+                .then(|| self.audio_assets.records(false)),
             docs: self.docs.as_ref(),
             pdf: self.pdf.as_deref(),
             pdf_assets: (include_assets && !self.pdf_assets.is_empty()).then_some(&self.pdf_assets),
@@ -3236,6 +3332,9 @@ impl Document {
         }
         if self.has_draw_envelopes() {
             state["draw_envelopes"] = self.inspect_envelopes().expect("envelopes are validated");
+            if let Some(paths) = self.bent_group_paths().expect("envelopes are validated") {
+                state["bent_paths"] = paths;
+            }
         }
         if self.has_draw_appearance() {
             state["draw_appearance"] = self
@@ -3333,7 +3432,15 @@ impl Document {
             }
             state["layers"][index]["onion"] = Value::Bool(layer.onion);
             state["layers"][index]["keep_area"] = Value::Bool(layer.keep_area);
-            if let Some(asset) = self.multicam_display_asset(&layer.id).or_else(|| {
+            if let Some(footage) = raster::layer_footage(layer)
+                && let Some(shown) = layer
+                    .raster
+                    .as_ref()
+                    .and_then(|raster| raster.sampled_frame)
+            {
+                state["layers"][index]["raster"]["footage"]["time_us"] =
+                    Value::from(footage.shown_us(shown as u32));
+            } else if let Some(asset) = self.multicam_display_asset(&layer.id).or_else(|| {
                 let raster = layer.raster.as_ref()?;
                 raster.sampled_frame.map(|_| raster.display_asset())
             }) {
@@ -3532,6 +3639,9 @@ impl Document {
             Change::UnpackComposition(args) => self.unpack_composition(args)?,
             Change::DetachSymbol(args) => self.detach_symbol(args)?,
             Change::PlaceComposition(args) => self.place_composition(args)?,
+            Change::PlaceImage(place) => self.place_image(place)?,
+            Change::PlaceRecording(args) => self.place_footage(args)?,
+            Change::CropRecording { id, crop } => self.crop_footage(&id, crop)?,
             Change::SetCompositionInstance(args) => self.set_composition_instance(args)?,
             Change::EditComposition(args) => self.edit_composition(args)?,
             Change::EditDrawScene { edit } => self.edit_draw_scene(edit)?,
@@ -3858,16 +3968,24 @@ impl Document {
                 self.copy_linked_level_state(&id, &new_id);
                 self.copy_motion_controller_link(&id, &new_id);
             }
-            Change::Reorder { id, index } => {
-                self.require_root_layer(&id, "reorder")?;
-                let current = self.unlocked_index(&id)?;
-                if index >= self.layers.len() {
-                    return Err(format!("layer index {index} is out of bounds"));
-                }
-                self.require_root_layer(&self.layers[index].id, "reorder into a group")?;
-                let layer = self.layers.remove(current);
-                self.layers.insert(index, layer);
-            }
+            Change::Reorder {
+                id,
+                index,
+                above,
+                below,
+                to,
+                inside,
+                placed: _,
+            } => self.place_node(
+                &id,
+                &placement::Placement {
+                    index,
+                    above: above.as_deref(),
+                    below: below.as_deref(),
+                    to,
+                    inside: inside.as_deref(),
+                },
+            )?,
             Change::Group { id, members } => self.group(id, members)?,
             Change::SetFrame(args) => self.set_frame(args)?,
             Change::ApplyLayoutSuggestion(args) => self.apply_layout_suggestion(args)?,
@@ -3880,6 +3998,35 @@ impl Document {
             Change::Distribute(options) => self.arrange(options, true)?,
             Change::Clip { id, mask } => self.set_clip(&id, Some(mask))?,
             Change::Unclip { id } => self.set_clip(&id, None)?,
+            Change::PlaceClip {
+                id,
+                start,
+                audio_data,
+                gain_db,
+                muted,
+            } => {
+                self.apply_wav(audio::WavPlacement::detect(
+                    &audio::decode(&audio_data)?,
+                    &id,
+                    start,
+                )?)?;
+                if gain_db.is_some() || muted.is_some() {
+                    self.set_audio_clip(&id, gain_db, muted, None)?;
+                }
+            }
+            Change::SetBeatSample {
+                voice,
+                audio_data,
+                options,
+            } => {
+                let options = options
+                    .unwrap_or_else(|| BeatSampleOptions::new(&voice, 60, SamplePlayback::Gate));
+                self.apply_beat_sample(BeatSample::new(
+                    &audio::decode(&audio_data)?,
+                    &voice,
+                    options,
+                )?)?;
+            }
             Change::MoveClip { id, start } => self.move_clip(&id, start)?,
             Change::TrimClip { id, start, end } => self.trim_clip(&id, start, end)?,
             Change::EditClipGain { edit } => self.edit_clip_gain(edit)?,

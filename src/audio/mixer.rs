@@ -11,6 +11,7 @@ use crate::{present, valid_layer_id};
 mod inserts;
 pub(crate) mod print;
 mod render;
+mod reverb;
 mod routing;
 pub(crate) mod sidechain;
 pub(crate) mod split_mono;
@@ -20,7 +21,7 @@ pub(crate) mod transfer;
 pub(crate) mod write;
 use inserts::Insert;
 pub use inserts::mixer_effect_catalog;
-pub(super) use render::Render;
+pub(super) use render::{Render, RenderedChannel};
 use routing::{Bus, Send};
 pub use routing::{MAX_MIX_BUSES, MAX_MIX_SENDS};
 use sidechain::Sidechain;
@@ -30,7 +31,7 @@ pub const MIXER_MAX_KEYS: usize = 128;
 pub const MIXER_MAX_ECHO_MS: u32 = 500;
 pub const MIXER_MIN_LOW_PASS_HZ: u32 = 500;
 pub const MIXER_MAX_LOW_PASS_HZ: u32 = 12_000;
-pub const MIXER_MAX_RENDER_WORK: u64 = 160_000_000;
+pub const MIXER_MAX_RENDER_WORK: u64 = 4_000_000_000;
 const BEATS_TRACKS: u32 = 16;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -408,6 +409,10 @@ impl Mixer {
     pub(super) fn punch_route_audible(&self, id: &str) -> bool {
         let channel = self.channel(Address::Audio(id));
         channel.audible(self.any_solo())
+    }
+
+    pub(super) fn hears_beats(&self, track: u32) -> bool {
+        self.channel(Address::Beats(track)).audible(self.any_solo())
     }
 
     fn any_solo(&self) -> bool {

@@ -60,7 +60,7 @@ fn check_layer(layer: &Layer) -> Result<(), String> {
         || layer
             .raster
             .as_ref()
-            .is_some_and(|raster| raster.sequence.is_some() || raster.is_smart())
+            .is_some_and(|raster| raster.is_timed() || raster.is_smart())
     {
         "a timed, guided, symbol or Smart Object layer; choose static artwork"
     } else {
@@ -184,6 +184,12 @@ impl Document {
             .iter()
             .filter(|group| nodes.contains(group.id.as_str()))
         {
+            if !source.keyframes.is_empty() {
+                return Err(format!(
+                    "Group {:?} has keys; choose static artwork",
+                    source.id
+                ));
+            }
             let mut group = source.clone();
             if roots.contains(group.id.as_str()) {
                 group.transform =

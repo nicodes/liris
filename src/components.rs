@@ -442,8 +442,12 @@ fn locate(hierarchy: &Hierarchy<'_>, id: &str) -> Result<Node, String> {
 }
 
 fn layer_kind(document: &Document, node: Node) -> Result<RoleKind, String> {
-    let Node::Layer(index) = node else {
-        return Ok(RoleKind::Group);
+    let index = match node {
+        Node::Layer(index) => index,
+        Node::Group(index) if !document.groups[index].keyframes.is_empty() => {
+            return Err("components support static artwork; remove the keys of the group".into());
+        }
+        Node::Group(_) => return Ok(RoleKind::Group),
     };
     let layer = &document.layers[index];
     if layer.pattern.is_some() || !layer.effects.is_empty() {
@@ -746,6 +750,9 @@ impl Document {
                 );
                 self.rebuild_component(&id, work)?;
                 self.groups.push(Group {
+                    keyframes: Vec::new(),
+                    effects: Vec::new(),
+                    envelope: None,
                     object_blend: None,
                     id: id.clone(),
                     members: vec![member],

@@ -1052,7 +1052,7 @@ fn boots_on_loopback_and_serves_assets_and_compatible_project_metadata() {
     workspace.new_project("main.json");
     let output = workspace
         .liris()
-        .args(["studio", "--help"])
+        .args(["studio", "api", "licenses"])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -1856,7 +1856,7 @@ fn rejects_malformed_png_queries_unknown_boards_and_oversized_renders() {
         "board=main&board=main",
         "scale=0",
         "scale=9",
-        "scale=1.5",
+        "scale=0.05",
         "scale=%2B1",
         "scale=",
         "scale=1&%73cale=2",
@@ -2864,7 +2864,7 @@ fn studio_rejects_malformed_wav_requests_and_preserves_revision_and_locked_audio
     ), &wav).assert_status(403);
     studio.raw(&format!(
         "POST /import-wav HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\n\r\n",
-        16 * 1024 * 1024 + 1
+        1024 * 1024 * 1024 + 1
     ), b"").assert_status(400);
     studio.raw(&format!(
         "POST /import-wav HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
@@ -2895,7 +2895,7 @@ fn studio_rejects_malformed_wav_requests_and_preserves_revision_and_locked_audio
         .get("/bounce.wav?revision=1&start=20&end=10")
         .assert_status(422);
     studio
-        .get("/bounce.wav?revision=1&end=8388598")
+        .get("/bounce.wav?revision=1&end=86400001")
         .assert_status(422);
     studio
         .post(
@@ -3252,7 +3252,7 @@ fn studio_docx_downloads_and_imports_share_saved_paragraphs() {
     let initial = fs::read(workspace.0.join("initial.docx")).unwrap();
     let help = workspace
         .liris()
-        .args(["studio", "--help"])
+        .args(["studio", "api", "docs_routes", "sculpt_routes"])
         .output()
         .unwrap();
     assert!(help.status.success());
@@ -3353,7 +3353,7 @@ fn studio_obj_routes_share_revisioned_meshes_with_cli() {
     workspace.new_project("main.json");
     let help = workspace
         .liris()
-        .args(["studio", "--help"])
+        .args(["studio", "api", "docs_routes", "sculpt_routes"])
         .output()
         .unwrap();
     assert!(help.status.success());
@@ -10328,9 +10328,12 @@ fn studio_glb_upload_reuses_guarded_mesh_placement() {
     assert!(studio.get("/state").json().get("sculpt").is_none());
     upload("/place-glb?revision=0", media, &export.stdout).assert_status(200);
     assert_eq!(studio.get("/mesh.json?revision=1").json(), source);
-    upload("/place-glb?revision=1", media, &export.stdout).assert_status(422);
+    upload("/place-glb?revision=1", media, &export.stdout).assert_status(200);
     studio
-        .post("/undo", json!({"revision":1}))
+        .post("/undo", json!({"revision":2}))
+        .assert_status(200);
+    studio
+        .post("/undo", json!({"revision":3}))
         .assert_status(200);
     assert!(studio.get("/state").json().get("sculpt").is_none());
 }
@@ -14930,7 +14933,7 @@ fn studio_draw_appearance_shared_edits_lifecycle_and_svg_losses() {
         state["draw_appearance"]["tiles"]["cells"]["period"],
         json!([16.0, 16.0])
     );
-    assert!(state["draw_appearance"]["filters"]["panel"].is_object());
+    assert!(state["effect_filters"]["panel"].is_string());
     assert_eq!(
         state["draw_appearance"]["svg_losses"]
             .as_array()
@@ -14958,11 +14961,15 @@ fn studio_draw_appearance_shared_edits_lifecycle_and_svg_losses() {
     studio
         .post("/apply", json!({"revision":1,"changes":[disable]}))
         .assert_status(200);
-    assert!(studio.get("/state").json()["draw_appearance"]["filters"]["panel"].is_null());
+    assert!(studio.get("/state").json()["effect_filters"]["panel"].is_null());
     workspace.draw(&["undo", "main.json", "--if-revision", "2"]);
     assert_eq!(
         studio.get("/state").json()["draw_appearance"],
         state["draw_appearance"]
+    );
+    assert_eq!(
+        studio.get("/state").json()["effect_filters"],
+        state["effect_filters"]
     );
 }
 
@@ -17676,7 +17683,7 @@ fn studio_command_finder_shares_canonical_metadata_and_is_read_only() {
     assert_eq!(row["studio"]["control"], "photo-library");
     let cli = workspace
         .liris()
-        .args(["commands", "--workspace", "photo", "--query", "photos"])
+        .args(["commands", "--workspace", "photo", "--limit", "100"])
         .output()
         .unwrap();
     assert!(cli.status.success());

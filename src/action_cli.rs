@@ -198,7 +198,7 @@ pub(crate) fn run(verb: &str, input: &[String]) -> Result<Option<Value>> {
         let (review, _, after) = project
             .preview_artwork_action(revision, &recipe, &targets, board)
             .map_err(|error| error.to_string())?;
-        liris::write_photo_action_preview(path, &after).map_err(|error| error.to_string())?;
+        liris::write_export(path, &after).map_err(|error| error.to_string())?;
         return Ok(Some(json!(review)));
     }
     let outcome = if verb == "preview-action" {

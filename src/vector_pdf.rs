@@ -134,6 +134,9 @@ impl PreparedVectorPdf {
         target.layers.append(&mut self.artwork.layers);
         target.groups.append(&mut self.artwork.groups);
         target.groups.push(Group {
+            keyframes: Vec::new(),
+            effects: Vec::new(),
+            envelope: None,
             object_blend: None,
             id: id.into(),
             members,

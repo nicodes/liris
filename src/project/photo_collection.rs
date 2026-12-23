@@ -1,8 +1,4 @@
-use std::{
-    fs,
-    io::{self, Write},
-    path::Path,
-};
+use std::{fs, io::Write, path::Path};
 
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
@@ -11,7 +7,7 @@ use crate::{
     bounded_output::LimitedOutput,
 };
 
-use super::{ProjectError, Snapshot, optional_metadata, storage, store};
+use super::{ProjectError, Snapshot, export_exists, optional_metadata, storage, store};
 
 impl Snapshot {
     /// Reviews a numbered collection against this immutable revision and an optional CLI destination.
@@ -28,7 +24,7 @@ impl Snapshot {
         if let Some(directory) = directory {
             check_directory(directory)?;
             for row in &mut entries {
-                if optional_metadata(&directory.join(&row.filename))?.is_some() {
+                if export_exists(&directory.join(&row.filename))? {
                     row.status = if skip_existing {
                         PhotoCollectionStatus::Skipped
                     } else {
@@ -60,7 +56,7 @@ impl Snapshot {
         let mut review = self.review_photo_collection(spec, Some(&directory), skip_existing)?;
         if !review.can_export {
             return Err(ProjectError::InvalidEdit(
-                "A numbered output already exists. Review the collisions or choose Skip existing."
+                "A numbered output already exists. Review the collisions, choose Skip existing or add --overwrite true."
                     .into(),
             ));
         }
@@ -85,7 +81,7 @@ impl Snapshot {
         // Check again before the first write after the potentially long render.
         for (index, _) in &outputs {
             let row = &mut review.entries[*index];
-            if optional_metadata(&directory.join(&row.filename))?.is_some() {
+            if export_exists(&directory.join(&row.filename))? {
                 if !skip_existing {
                     return Err(ProjectError::InvalidEdit(
                         "A numbered output appeared while rendering. Review collisions again."
@@ -106,11 +102,7 @@ impl Snapshot {
                     row.status = PhotoCollectionStatus::Written;
                     written.push(row.filename.clone());
                 }
-                Err(ProjectError::Storage { source, .. })
-                    if skip_existing
-                        && source.kind() == io::ErrorKind::AlreadyExists
-                        && optional_metadata(&directory.join(&row.filename))?.is_some() =>
-                {
+                Err(ProjectError::AlreadyExists(_)) if skip_existing => {
                     row.status = PhotoCollectionStatus::Skipped;
                 }
                 Err(error) => {
@@ -173,7 +165,7 @@ impl Snapshot {
         path: &Path,
         spec: &PhotoCollectionSpec,
     ) -> Result<usize, ProjectError> {
-        if optional_metadata(path)?.is_some() {
+        if export_exists(path)? {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
         let bytes = self.photo_collection_zip(spec, || false)?;

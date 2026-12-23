@@ -4,11 +4,13 @@ use super::{
 use crate::bounded_output::LimitedOutput;
 
 const MAX_DIMENSION: u32 = 8192;
-const MAX_PIXELS: u64 = 16_777_216;
+const MAX_PIXELS: u64 = 33_554_432;
 
 pub(super) struct Atlas {
     min: [i32; 2],
     cells: [u32; 2],
+    /// The texture continues outside its square, so coordinates stay as they are.
+    wrapped: bool,
     pub(super) png: Option<Vec<u8>>,
     pub(super) packed: Option<Vec<u8>>,
     pub(super) normal: Option<Vec<u8>>,
@@ -53,6 +55,9 @@ impl Layout {
 
 impl Atlas {
     pub(super) fn remap(&self, uv: Uv) -> Uv {
+        if self.wrapped {
+            return uv;
+        }
         std::array::from_fn(|axis| {
             ((uv[axis] - f64::from(self.min[axis])) / f64::from(self.cells[axis])).clamp(0.0, 1.0)
         })
@@ -80,9 +85,11 @@ impl Atlas {
         if textures.is_empty() && maps.is_empty() {
             return Ok(None);
         }
+        let surface = sculpt.surface(material);
+        let wrapped = surface.wrap.is_some();
         let mut min = [i32::MAX; 2];
         let mut max = [i32::MIN; 2];
-        for uv in uvs {
+        for uv in uvs.filter(|_| !wrapped) {
             for axis in 0..2 {
                 min[axis] = min[axis].min(uv[axis].floor() as i32);
                 max[axis] = max[axis].max(uv[axis].ceil() as i32);
@@ -159,15 +166,25 @@ impl Atlas {
         };
         let mut bytes_left = options.bytes_left;
         let png = if has_color {
-            let mut rgb_data = fallback.map(to_byte).repeat(count as usize);
+            let channels = if surface.cutout.is_some() { 4 } else { 3 };
+            let [r, g, b] = fallback.map(to_byte);
+            let mut rgb_data = [r, g, b, 255][..channels].repeat(count as usize);
             for slot in &textures {
                 let image = Image::load(document, slot)?;
                 for (pixel, u, v) in layout.samples(slot.tile) {
                     let rgb =
                         image.bilinear(u / f64::from(cell_width), 1.0 - v / f64::from(cell_height));
-                    for axis in 0..3 {
-                        rgb_data[3 * pixel + axis] =
-                            to_byte(rgb[axis] + fallback[axis] * (1.0 - rgb[3]));
+                    let pixel = &mut rgb_data[channels * pixel..][..channels];
+                    if let [r, g, b, alpha] = pixel {
+                        // Holes stay open, and solid pixels keep their own color.
+                        *alpha = to_byte(rgb[3]);
+                        for (value, color) in [r, g, b].into_iter().zip(rgb) {
+                            *value = to_byte(color / rgb[3].max(1e-6));
+                        }
+                    } else {
+                        for axis in 0..3 {
+                            pixel[axis] = to_byte(rgb[axis] + fallback[axis] * (1.0 - rgb[3]));
+                        }
                     }
                 }
             }
@@ -211,6 +228,7 @@ impl Atlas {
         Ok(Some(Self {
             min,
             cells,
+            wrapped,
             png,
             packed,
             normal,
@@ -293,7 +311,11 @@ fn encode_png(
         height,
         data,
         limit,
-        png::ColorType::Rgb,
+        if data.len() == width as usize * height as usize * 4 {
+            png::ColorType::Rgba
+        } else {
+            png::ColorType::Rgb
+        },
         png::BitDepth::Eight,
         srgb,
     )

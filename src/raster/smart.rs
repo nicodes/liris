@@ -13,6 +13,9 @@ pub const SMART_SOURCE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SOURCES: usize = 24;
 const MAX_SOURCE_TOTAL: usize = 16 * 1024 * 1024;
 mod linked;
+mod slot;
+
+pub use slot::{SlotEdit, SlotFit};
 mod stack;
 use linked::LinkOrigin;
 pub use linked::{
@@ -36,6 +39,12 @@ pub(super) struct SmartRef {
         skip_serializing_if = "Option::is_none"
     )]
     origin: Option<LinkOrigin>,
+    #[serde(
+        default,
+        deserialize_with = "crate::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    slot: Option<slot::Slot>,
 }
 
 #[derive(Clone)]
@@ -49,6 +58,32 @@ struct SmartSource {
 #[derive(Clone, Default)]
 pub(crate) struct SmartPool(BTreeMap<String, SmartSource>);
 
+impl Layer {
+    /// Shows another picture in the slot of this layer.
+    fn replace_smart_picture(
+        &mut self,
+        source: &PreparedSmart,
+        size: [u32; 2],
+        edit: SlotEdit,
+    ) -> Result<(), String> {
+        let raster = self.raster.as_ref().expect("a Smart Object is a picture");
+        let instance = raster.smart.as_ref().expect("a Smart Object");
+        let mut slot = slot::Slot::of(self, instance.slot, [raster.width, raster.height]);
+        slot.edit(edit)?;
+        // Keys hold the size of the layer, so an animated picture keeps its box.
+        if self.keyframes.is_empty() {
+            [self.x, self.y, self.width, self.height] = slot.place(size);
+        }
+        let raster = self.raster.as_mut().expect("a Smart Object is a picture");
+        let instance = raster.smart.as_mut().expect("a Smart Object");
+        instance.source.clone_from(&source.id);
+        instance.slot = Some(slot);
+        raster.asset.clone_from(&source.source.preview);
+        [raster.width, raster.height] = size;
+        Ok(())
+    }
+}
+
 impl SmartRef {
     pub(super) fn validate(&self) -> Result<(), String> {
         if !super::valid_layer_id(&self.link) || !valid_digest(&self.source) {
@@ -56,6 +91,9 @@ impl SmartRef {
         }
         if let Some(origin) = &self.origin {
             origin.validate()?;
+        }
+        if let Some(slot) = &self.slot {
+            slot.validate()?;
         }
         Ok(())
     }
@@ -565,12 +603,14 @@ impl Document {
             width: source.image.width,
             height: source.image.height,
             sequence: None,
+            footage: None,
             mask: None,
             sampled_frame: None,
             smart: Some(SmartRef {
                 link,
                 source: source.id.clone(),
                 origin: None,
+                slot: None,
             }),
         };
         self.append(raster.into_layer(id.clone(), x, y))?;
@@ -587,10 +627,15 @@ impl Document {
         if self.smart_layer(id)?.origin.is_some() {
             return Err("this source is linked; compare and refresh it, or embed it before editing its contents".into());
         }
-        self.replace_smart_source(id, source)
+        self.replace_smart_source(id, source, SlotEdit::default())
     }
 
-    fn replace_smart_source(&mut self, id: &str, source: PreparedSmart) -> Result<(), String> {
+    fn replace_smart_source(
+        &mut self,
+        id: &str,
+        source: PreparedSmart,
+        edit: SlotEdit,
+    ) -> Result<(), String> {
         let link = self.smart_layer(id)?.link.clone();
         self.require_unlocked_instances(&link)?;
         for layer in &self.layers {
@@ -607,18 +652,15 @@ impl Document {
                 return Err("replacement must keep the native dimensions while a linked instance has a mask".into());
             }
         }
-        for raster in self
-            .layers
-            .iter_mut()
-            .filter_map(|layer| layer.raster.as_mut())
-        {
-            if let Some(instance) = &mut raster.smart
-                && instance.link == link
+        let size = [source.image.width, source.image.height];
+        for layer in &mut self.layers {
+            if layer
+                .raster
+                .as_ref()
+                .and_then(|raster| raster.smart.as_ref())
+                .is_some_and(|instance| instance.link == link)
             {
-                instance.source.clone_from(&source.id);
-                raster.asset.clone_from(&source.source.preview);
-                raster.width = source.image.width;
-                raster.height = source.image.height;
+                layer.replace_smart_picture(&source, size, edit)?;
             }
         }
         source.install(self);

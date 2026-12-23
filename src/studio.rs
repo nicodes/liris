@@ -72,7 +72,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
     AnimationOptions, Artboard, DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter,
     Document, EditBatch, JPEG_IMPORT_MAX_BYTES, MAX_FILE_BYTES, MergeFormat, OBJ_IMPORT_MAX_BYTES,
-    ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile,
+    ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, ProjectEdit, ProjectError, ProjectFile,
     SculptRenderOptions, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES, WavDepth,
     XLSX_IMPORT_MAX_BYTES,
 };
@@ -211,7 +211,7 @@ fn wav_bounce_capabilities() -> Value {
         "default_bit_depth":"16",
         "maximum_output_sample_frames_by_bit_depth":crate::audio::depth_frame_limits(),
         "maximum_sample_endpoint":liris::AUDIO_MAX_END,
-        "maximum_output_bytes":MAX_FILE_BYTES
+        "maximum_output_bytes":liris::AUDIO_EXPORT_MAX_BYTES
     })
 }
 
@@ -352,7 +352,52 @@ fn docs_routes_help() -> Value {
     help
 }
 
-pub(super) fn help() -> Value {
+/// `liris studio --help`: how to start Studio.
+fn help() -> Value {
+    let mut help = api();
+    let mut start = json!({"http_api":"liris studio api lists the sections of the HTTP API. liris studio api SECTION... shows them."});
+    for key in [
+        "usage",
+        "arguments",
+        "options",
+        "startup_output",
+        "examples",
+        "desktop_bridge",
+    ] {
+        start[key] = help[key].take();
+    }
+    start["subcommands"] = json!({
+        library_cli::LIST: format!("liris studio describe {}", library_cli::LIST),
+        library_cli::CREATE: format!("liris studio describe {}", library_cli::CREATE),
+    });
+    start
+}
+
+/// `liris studio api [SECTION...]`: the routes, which only a client needs.
+fn api_help(names: &[String]) -> Result<Value, String> {
+    let api = api();
+    if names.is_empty() {
+        let sections: Vec<_> = api
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|item| item.0)
+            .collect();
+        return Ok(json!({"usage":"liris studio api SECTION...","sections":sections}));
+    }
+    names
+        .iter()
+        .map(|name| match api.get(name) {
+            Some(section) => Ok((name.clone(), section.clone())),
+            None => Err(format!(
+                "Unknown API section {name}. Run liris studio api for the list"
+            )),
+        })
+        .collect::<Result<serde_json::Map<_, _>, _>>()
+        .map(Value::Object)
+}
+
+fn api() -> Value {
     let photo_routes = json!({
         "import_ora":"POST /import-ora",
         "export_ora":"GET [PROJECT_PREFIX]/export.ora?revision=N",
@@ -1208,7 +1253,7 @@ pub(super) fn help() -> Value {
         "apply":"POST [PROJECT_PREFIX]/apply with revision and reviewed edit_sketch change",
         "example":{"revision":0,"change":{"op":"edit_sketch","edit":{"action":"construct_arc","request":{"id":"profile","layer":"drawing","construction":{"kind":"three_points","start":[8,0],"through":[0,8],"end":[-8,0]}}}}}
     });
-    help["command_finder"] = json!({"search":"GET /commands?workspace=NAME&query=TEXT&offset=N","cli":"liris commands --workspace NAME --query TEXT","behavior":"Searches registered commands. Studio can open specific existing controls; searches and usage examples make no edits."});
+    help["command_finder"] = json!({"search":"GET /commands?workspace=NAME&query=TEXT&offset=N","cli":"liris find WORDS... --workspace NAME","behavior":"Searches registered commands. Studio can open specific existing controls; searches and usage examples make no edits."});
     help["artwork_views"] = json!({"list":"GET [PROJECT_PREFIX]/artwork-views?revision=N","proof":"GET [PROJECT_PREFIX]/artwork-view.png?revision=N&name=NAME","edit":"POST [PROJECT_PREFIX]/edit-artwork-view","payload":{"edit":"{revision,edit}"},"cli_describe":"liris draw describe edit-artwork-view"});
     help["artboard_navigation"] = json!({
         "resolve":"GET [PROJECT_PREFIX]/artboard-navigation?revision=N&target=TARGET[&from=SELECTOR]",
@@ -1496,8 +1541,15 @@ pub(super) fn run(args: &[String]) -> Result<Option<Value>, String> {
     if let Some(result) = library_cli::dispatch(args) {
         return result.map(Some);
     }
-    if args.is_empty() || matches!(args, [flag] if flag == "--help" || flag == "-h") {
+    if args.is_empty()
+        || matches!(args, [flag] if matches!(flag.as_str(), "help" | "--help" | "-h"))
+    {
         return Ok(Some(help()));
+    }
+    if let [command, names @ ..] = args
+        && command == "api"
+    {
+        return api_help(names).map(Some);
     }
     let (native, args) = if args.first().is_some_and(|argument| argument == "--stdio") {
         (true, &args[1..])
@@ -3380,6 +3432,13 @@ impl Studio {
         if ink.as_object().is_some_and(|ink| !ink.is_empty()) {
             document["ink"] = ink;
         }
+        let filters = snapshot
+            .document
+            .live_effect_filters()
+            .map_err(ApiError::invalid)?;
+        if !filters.is_empty() {
+            document["effect_filters"] = json!(filters);
+        }
         let mut reply = json_reply(StatusCode::OK, document);
         // Commits replace the project atomically. Publish a validator only
         // when the observed file remained the same throughout this read.
@@ -3499,6 +3558,7 @@ impl Studio {
                     background,
                     from,
                     to,
+                    ..AnimationOptions::default()
                 };
                 let cancelled = || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed));
                 let document = &snapshot.document;
@@ -3576,14 +3636,12 @@ impl Studio {
                         ".mp4",
                         liris::CodecTools::discover()
                             .and_then(|tools| {
-                                tools.render_mp4(
-                                    document,
-                                    animation,
+                                let export = liris::Mp4Options {
                                     quality,
                                     include_audio,
-                                    burn_captions,
-                                    cancelled,
-                                )
+                                    captions: burn_captions,
+                                };
+                                tools.render_mp4(document, animation, export, cancelled)
                             })
                             .map_err(render_error)?
                             .0,
@@ -6276,10 +6334,6 @@ impl Post {
                     .transpose()?;
                 Ok(Self::ImportMesh(MeshInput::AnimatedSceneGlb(fps)))
             }
-            "/import-scene-glb" if query.is_none() => Ok(Self::ImportMesh(MeshInput::SceneGlb)),
-            "/import-scene-glb" => Err(ApiError::invalid(
-                "Scene GLB import does not take query options",
-            )),
             "/import-glb" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Glb)),
             "/import-glb" => Err(ApiError::invalid("GLB import does not take query options")),
             "/import-obj" if query.is_none() => Ok(Self::ImportMesh(MeshInput::Obj)),
@@ -8124,7 +8178,7 @@ struct ImageOptions {
     board: Option<String>,
     source: ImageSource,
     burn_captions: Option<String>,
-    scale: u32,
+    scale: f64,
     background: Option<String>,
 }
 
@@ -8447,15 +8501,7 @@ fn parse_image_query(
                     burn_captions = Some(value.into_owned());
                 }
                 "scale" if scale.is_none() => {
-                    scale = value.parse::<u32>().ok().filter(|parsed| {
-                        value.bytes().all(|byte| byte.is_ascii_digit())
-                            && (1..=PNG_MAX_SCALE).contains(parsed)
-                    });
-                    if scale.is_none() {
-                        return Err(ApiError::invalid(format!(
-                            "{media} scale must be an integer from 1 to {PNG_MAX_SCALE}"
-                        )));
-                    }
+                    scale = Some(crate::render_scale(&value).map_err(ApiError::invalid)?);
                 }
                 "background" if background.is_none() => {
                     if !value.strip_prefix('#').is_some_and(|hex| {
@@ -8651,7 +8697,7 @@ fn parse_image_query(
         board,
         source,
         burn_captions,
-        scale: scale.unwrap_or(1),
+        scale: scale.unwrap_or(1.0),
         background,
     })
 }
@@ -9794,11 +9840,8 @@ where
             OBJ_IMPORT_MAX_BYTES,
             "Choose an OBJ file of at most 8 MiB",
         ),
-        Post::ImportMesh(MeshInput::Glb | MeshInput::SceneGlb | MeshInput::AnimatedSceneGlb(_))
-        | Post::PlaceMesh(
-            MeshInput::Glb | MeshInput::SceneGlb | MeshInput::AnimatedSceneGlb(_),
-            ..,
-        ) => (
+        Post::ImportMesh(MeshInput::Glb | MeshInput::AnimatedSceneGlb(_))
+        | Post::PlaceMesh(MeshInput::Glb | MeshInput::AnimatedSceneGlb(_), ..) => (
             crate::sculpt_cli::GLB_MEDIA_TYPE,
             MeshInput::Glb.maximum(),
             "Choose a GLB file of at most 32 MiB",

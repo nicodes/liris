@@ -383,6 +383,7 @@ fn raster(image: &Image) -> Raster {
         original: None,
         mask: None,
         sequence: None,
+        footage: None,
         sampled_frame: None,
         smart: None,
     }
@@ -423,7 +424,7 @@ impl Document {
         if existing.mask.is_some()
             || existing.original.is_some()
             || existing.smart.is_some()
-            || existing.sequence.is_some()
+            || existing.is_timed()
         {
             return Err(
                 "Resolve artwork in an unpainted raster without a mask, sequence or smart source"

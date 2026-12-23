@@ -53,6 +53,9 @@ pub(super) enum AppearanceEdit {
     },
 }
 
+/// Pixels of pattern tiles and filter passes in one PNG.
+const MAX_WORK: u64 = 96_000_000;
+
 impl AppearanceEdit {
     pub(super) fn resolve_initial(&mut self, document: &Document) -> Result<(), String> {
         let id = match self {
@@ -80,7 +83,7 @@ impl AppearanceEdit {
 }
 
 impl Document {
-    /// Lists stored reusable vector patterns, and when requested one layer's live appearance.
+    /// Lists stored reusable vector patterns, and when requested the live appearance of one layer or group.
     pub fn draw_appearance(&self, layer: Option<&str>) -> Result<Value, String> {
         let patterns = self
             .patterns
@@ -89,12 +92,13 @@ impl Document {
             .collect::<Vec<_>>();
         let appearance = if let Some(id) = layer {
             let id = self.resolve_selection(id)?;
-            let layer = &self.layers[self.layer_index(id)?];
+            let effects = self.live_effects(id)?;
+            let layer = self.layers.iter().find(|layer| layer.id == id);
             Some(json!({
                 "id":id,
-                "pattern":layer.pattern,
-                "effects":layer.effects,
-                "gradient":layer.gradient
+                "pattern":layer.and_then(|layer| layer.pattern.as_ref()),
+                "effects":effects,
+                "gradient":layer.and_then(|layer| layer.gradient.as_ref())
             }))
         } else {
             None
@@ -129,10 +133,10 @@ impl Document {
             }
             AppearanceEdit::RemovePattern { id } => self.remove_draw_pattern(&id)?,
             AppearanceEdit::AddEffect { id, effect } => {
-                let effects = &mut self.effect_layer(&id)?.effects;
+                let effects = self.live_effects_mut(&id)?;
                 if effects.len() >= MAX_DRAW_EFFECTS {
                     return Err(format!(
-                        "a layer supports at most {MAX_DRAW_EFFECTS} live effects"
+                        "a layer or group supports at most {MAX_DRAW_EFFECTS} live effects"
                     ));
                 }
                 effect.validate()?;
@@ -145,22 +149,21 @@ impl Document {
             } => {
                 effect.validate()?;
                 let target = self
-                    .effect_layer(&id)?
-                    .effects
+                    .live_effects_mut(&id)?
                     .get_mut(index)
                     .ok_or("unknown effect index")?;
                 effect.enabled = target.enabled;
                 *target = effect;
             }
             AppearanceEdit::SetEffectEnabled { id, index, enabled } => {
-                let effects = &mut self.effect_layer(&id)?.effects;
+                let effects = self.live_effects_mut(&id)?;
                 effects
                     .get_mut(index)
                     .ok_or("unknown effect index")?
                     .enabled = enabled;
             }
             AppearanceEdit::MoveEffect { id, index, to } => {
-                let effects = &mut self.effect_layer(&id)?.effects;
+                let effects = self.live_effects_mut(&id)?;
                 if index >= effects.len() || to >= effects.len() {
                     return Err(
                         "live effect order is zero-based and must refer to an existing effect"
@@ -171,7 +174,7 @@ impl Document {
                 effects.insert(to, effect);
             }
             AppearanceEdit::RemoveEffect { id, index } => {
-                let effects = &mut self.effect_layer(&id)?.effects;
+                let effects = self.live_effects_mut(&id)?;
                 if index >= effects.len() {
                     return Err("unknown effect index".into());
                 }
@@ -188,6 +191,7 @@ impl Document {
                 .layers
                 .iter()
                 .any(|layer| layer.pattern.is_some() || !layer.effects.is_empty())
+            || self.groups.iter().any(|group| !group.effects.is_empty())
     }
 
     pub(super) fn validate_draw_appearance(&self) -> Result<(), String> {
@@ -205,6 +209,13 @@ impl Document {
             .iter()
             .filter_map(|group| group.clip.as_deref())
             .collect::<std::collections::HashSet<_>>();
+        let compound = "release or expand a Draw compound before applying patterned fills or live effects to its artwork";
+        for group in self.groups.iter().filter(|group| !group.effects.is_empty()) {
+            effects::validate_effects(&group.effects)?;
+            if self.component_incompatible_compound_node(&group.id) {
+                return Err(compound.into());
+            }
+        }
         for layer in &self.layers {
             if let Some(binding) = &layer.pattern {
                 binding.validate()?;
@@ -224,7 +235,7 @@ impl Document {
                     );
                 }
                 if self.component_incompatible_compound_node(&layer.id) {
-                    return Err("release or expand a Draw compound before applying patterned fills or live effects to its artwork".into());
+                    return Err(compound.into());
                 }
             }
         }
@@ -251,17 +262,25 @@ impl Document {
                 ))
             })
             .collect::<Result<serde_json::Map<String, Value>, String>>()?;
-        let mut filters = serde_json::Map::new();
-        for layer in &self.layers {
-            if layer.effects.iter().any(|effect| effect.enabled) {
-                let bounds = layer.filter_bounds()?;
-                filters.insert(
-                    layer.id.clone(),
-                    json!({"x":bounds.x,"y":bounds.y,"width":bounds.width,"height":bounds.height}),
-                );
-            }
+        Ok(json!({"tiles":tiles,"svg_losses":self.draw_appearance_svg_losses()}))
+    }
+
+    /// The SVG filter of each layer and group with an enabled live effect, for a live preview.
+    pub fn live_effect_filters(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        if let Some(bent) = self.with_bent_groups()? {
+            return bent.live_effect_filters();
         }
-        Ok(json!({"tiles":tiles,"filters":filters,"svg_losses":self.draw_appearance_svg_losses()}))
+        let regions = self.effect_regions(|_| true)?;
+        Ok(regions
+            .into_iter()
+            .map(|(id, effects, bounds)| {
+                let mut recipe = String::new();
+                effects::write_filter(&mut recipe, "effect", bounds, effects);
+                (id.to_owned(), recipe.trim().to_owned())
+            })
+            .collect())
     }
 
     /// Describes native appearance metadata omitted by a standard SVG image.
@@ -283,7 +302,9 @@ impl Document {
         if self
             .layers
             .iter()
-            .any(|layer| layer.effects.iter().any(|effect| !effect.enabled))
+            .map(|layer| &layer.effects)
+            .chain(self.groups.iter().map(|group| &group.effects))
+            .any(|effects| effects.iter().any(|effect| !effect.enabled))
         {
             notices.push("SVG omits bypassed live effects.");
         }
@@ -293,11 +314,15 @@ impl Document {
     pub(super) fn png_appearance_budget(
         &self,
         scale: u32,
+        canvas: u64,
         hidden: &std::collections::HashSet<&str>,
     ) -> Result<u64, String> {
         use crate::{Matrix, Shape, bounds::parent_transform, groups::Hierarchy};
         if !self.has_draw_appearance() {
             return Ok(0);
+        }
+        if let Some(bent) = self.with_bent_groups()? {
+            return bent.png_appearance_budget(scale, canvas, hidden);
         }
         let hierarchy = Hierarchy::new(self)?;
         let mut total: u64 = 0;
@@ -307,7 +332,7 @@ impl Document {
             .iter()
             .filter(|layer| layer.visible && !hidden.contains(layer.id.as_str()))
         {
-            if layer.pattern.is_none() && layer.effects.is_empty() {
+            if layer.pattern.is_none() {
                 continue;
             }
             let parent = parent_transform(self, &hierarchy, &layer.id)?;
@@ -345,40 +370,39 @@ impl Document {
                 total = total.saturating_add(pixels);
                 peak = peak.max(pixels.saturating_mul(8));
             }
-            let active = layer.effects.iter().filter(|effect| effect.enabled).count() as u64;
-            if active > 0 {
-                let bounds = layer.filter_bounds()?;
-                let pixels =
-                    surface_pixels(parent, bounds.width, bounds.height, scale, "live filter")?;
-                total = total.saturating_add(pixels.saturating_mul(active));
-                // A shadow holds source, blur, masked fill and merged surfaces.
-                peak = peak.max(pixels.saturating_mul(24));
-            }
         }
-        if total > 48_000_000 {
-            return Err(
-                "PNG Draw appearance exceeds the total pattern and filter work budget".into(),
-            );
+        for (id, effects, bounds) in self.effect_regions(|id| !hidden.contains(id))? {
+            if self
+                .layers
+                .iter()
+                .any(|layer| layer.id == id && !layer.visible)
+            {
+                continue;
+            }
+            let [a, b, c, d, ..] = parent_transform(self, &hierarchy, id)?.0;
+            let factor = f64::from(scale);
+            let (w, h) = (bounds.width, bounds.height);
+            let (x, y) = (a.abs() * w + c.abs() * h, b.abs() * w + d.abs() * h);
+            // The renderer allocates no more than the canvas for one filter.
+            let pixels = ((factor * x).ceil() * (factor * y).ceil()).min(canvas as f64) as u64;
+            let work = effects
+                .iter()
+                .filter(|effect| effect.enabled)
+                .map(effects::LiveEffect::work)
+                .sum::<u64>();
+            total = total.saturating_add(pixels.saturating_mul(work));
+            // A shadow holds source, blur, masked fill and merged surfaces. An outline also holds
+            // each grown copy until it merges them.
+            let surfaces = if work > effects.len() as u64 { 64 } else { 24 };
+            peak = peak.max(pixels.saturating_mul(surfaces));
+        }
+        if total > MAX_WORK {
+            return Err(format!(
+                "PNG patterns and live effects need {total} pixels of work at scale {scale}, and the limit is {MAX_WORK}; use a smaller scale or put one effect on a group in place of one on each member"
+            ));
         }
         Ok(peak)
     }
-}
-
-fn surface_pixels(
-    matrix: crate::Matrix,
-    w: f64,
-    h: f64,
-    scale: u32,
-    kind: &str,
-) -> Result<u64, String> {
-    let [a, b, c, d, _, _] = matrix.0;
-    let factor = f64::from(scale);
-    bounded_surface(
-        factor * (a.abs() * w + c.abs() * h),
-        factor * (b.abs() * w + d.abs() * h),
-        scale,
-        kind,
-    )
 }
 
 fn bounded_surface(x: f64, y: f64, scale: u32, kind: &str) -> Result<u64, String> {

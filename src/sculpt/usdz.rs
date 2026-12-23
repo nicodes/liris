@@ -5,7 +5,9 @@ use std::{
 
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use super::{Document, EvaluatedMesh, Uv, atlas, cross, glb::srgb_to_linear, normalize, sub};
+use super::{
+    Document, EvaluatedMesh, TextureWrap, Uv, atlas, cross, glb::srgb_to_linear, normalize, sub,
+};
 use crate::bounded_output::LimitedOutput;
 
 /// Maximum packaged Sculpt USDZ output size, in bytes.
@@ -367,6 +369,7 @@ fn write_material(
                 uniform token info:id = "UsdPreviewSurface"
 "#
     )?;
+    let surface = mesh.surface(index);
     let atlas = material.atlas.as_ref();
     let has_color = atlas.is_some_and(|atlas| atlas.png.is_some());
     if has_color {
@@ -400,7 +403,17 @@ fn write_material(
             "                float inputs:metallic.connect = <{path}/MetallicRoughness.outputs:b>"
         )?;
     } else {
-        out.write_all(b"                float inputs:roughness = 1\n                float inputs:metallic = 0\n")?;
+        let [roughness, metallic] = surface.scalars();
+        writeln!(
+            out,
+            "                float inputs:roughness = {roughness}\n                float inputs:metallic = {metallic}"
+        )?;
+    }
+    if let Some(cutout) = surface.cutout.filter(|_| has_color) {
+        writeln!(
+            out,
+            "                float inputs:opacity.connect = <{path}/BaseColor.outputs:a>\n                float inputs:opacityThreshold = {cutout}"
+        )?;
     }
     if normal {
         writeln!(
@@ -431,7 +444,7 @@ fn write_material(
             (occlusion, Texture::Occlusion),
         ] {
             if present {
-                write_texture(out, &path, directory, index, kind)?;
+                write_texture(out, &path, directory, index, kind, surface.wrap)?;
             }
         }
     }
@@ -464,10 +477,22 @@ fn write_texture(
     directory: &str,
     index: usize,
     kind: Texture,
+    wrap: Option<[TextureWrap; 2]>,
 ) -> io::Result<()> {
+    let [wrap_s, wrap_t] = wrap
+        .unwrap_or([TextureWrap::Clamp; 2])
+        .map(|wrap| match wrap {
+            TextureWrap::Repeat => "repeat",
+            TextureWrap::Mirror => "mirror",
+            TextureWrap::Clamp => "clamp",
+        });
     let file = kind.filename(index);
     let (name, space, outputs) = match kind {
-        Texture::BaseColor => ("BaseColor", "sRGB", "float3 outputs:rgb"),
+        Texture::BaseColor => (
+            "BaseColor",
+            "sRGB",
+            "float3 outputs:rgb\n                float outputs:a",
+        ),
         Texture::MetallicRoughness => (
             "MetallicRoughness",
             "raw",
@@ -487,8 +512,8 @@ fn write_texture(
                 asset inputs:file = @{directory}/{file}@
                 token inputs:sourceColorSpace = "{space}"
                 float2 inputs:st.connect = <{path}/Texcoord.outputs:result>
-                token inputs:wrapS = "clamp"
-                token inputs:wrapT = "clamp"
+                token inputs:wrapS = "{wrap_s}"
+                token inputs:wrapT = "{wrap_t}"
                 {outputs}
             }}
 "#

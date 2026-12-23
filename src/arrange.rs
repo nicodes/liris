@@ -175,6 +175,8 @@ impl Document {
         } else {
             Target::Selection
         };
+        let bent = self.with_bent_groups()?;
+        let drawn = bent.as_ref().unwrap_or(self);
         let hierarchy = Hierarchy::new(self)?;
         let mut selected = HashSet::with_capacity(options.ids.len());
         for id in &options.ids {
@@ -199,7 +201,7 @@ impl Document {
             hierarchy.unlocked(self, id)?;
             let node = hierarchy.nodes[id.as_str()];
             let parent = parent_transform(self, &hierarchy, id)?;
-            let extent = node_extent(self, &hierarchy, node, parent)
+            let extent = node_extent(drawn, &hierarchy, node, parent)
                 .map_err(|error| format!("bounds for {id:?}: {error}"))?;
             items.push(Item {
                 id,
@@ -252,8 +254,10 @@ impl Document {
                 .zip(placements)
                 .try_for_each(|(item, expected)| verify_placement(item.id, item.bounds, expected));
         };
+        let bent = self.with_bent_groups()?;
+        let drawn = bent.as_ref().unwrap_or(self);
         for (item, expected) in items.iter().zip(placements) {
-            let extent = node_extent(self, hierarchy, item.node, item.parent)
+            let extent = node_extent(drawn, hierarchy, item.node, item.parent)
                 .map_err(|error| format!("cannot arrange {:?}: {error}", item.id))?;
             let bounds = std::array::from_fn(|axis| Span {
                 min: extent.min[axis],

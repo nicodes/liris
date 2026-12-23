@@ -114,6 +114,7 @@ impl Snapshot {
             || doc.multicam.is_some()
             || doc.motion_scene.is_some()
             || !doc.expressions.is_empty()
+            || doc.has_group_keys()
             || !doc.level_controls.is_empty()
             || doc.audio.is_some()
             || doc.docs.is_some()
@@ -142,7 +143,7 @@ impl Snapshot {
                     || layer
                         .raster
                         .as_ref()
-                        .is_some_and(|raster| raster.sequence.is_some())
+                        .is_some_and(|raster| raster.is_timed())
             });
         if non_publication {
             blockers.push("This project contains active non-publication data or references. Package a publication-only project.".to_owned());

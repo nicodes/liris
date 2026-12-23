@@ -79,16 +79,9 @@ impl MotionPath {
                 "motion path needs a positive duration within the sampled frame budget".into(),
             );
         }
-        if matches!(wire.ease.as_ref(), Some(TimingCurve::Points(_))) {
-            return Err("Intermediate easing points are only available on position keys".into());
-        }
-        if wire
-            .ease
-            .as_ref()
-            .and_then(TimingCurve::controls)
-            .is_some_and(|controls| controls.iter().any(|c| !(0.0..=1.0).contains(c)))
-        {
-            return Err("motion path ease controls must be finite and between 0 and 1".into());
+        if let Some(ease) = &wire.ease {
+            ease.require_no_overshoot("a motion path")?;
+            ease.validate("motion path")?;
         }
         if wire.d.len() > MAX_PATH_BYTES {
             return Err("motion path exceeds 16384 bytes".into());

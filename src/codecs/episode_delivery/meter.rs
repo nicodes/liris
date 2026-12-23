@@ -2,7 +2,7 @@ use std::io::{ErrorKind, Read};
 
 use serde::Serialize;
 
-use crate::episode::audio::{MixSettings, meter::Meter};
+use crate::{audio::meter::Meter, episode::audio::MixSettings};
 
 #[derive(Debug, Serialize)]
 pub struct DeliveryAudioWarning {

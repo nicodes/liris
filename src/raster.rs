@@ -1,7 +1,8 @@
 mod smart;
 pub use smart::{
     ASSET_VARIANT_MAX_BYTES, AssetLinkEdit, AssetLinkReview, AssetVariant, LinkedAsset,
-    PreparedLinkedAsset, PreparedSmart, SMART_SOURCE_MAX_BYTES, SmartStackMode, VariantPreview,
+    PreparedLinkedAsset, PreparedSmart, SMART_SOURCE_MAX_BYTES, SlotEdit, SlotFit, SmartStackMode,
+    VariantPreview,
 };
 pub(crate) use smart::{MAX_SMART_SOURCE_EDITS, SmartInput, SmartPool, SmartRecord};
 mod mask;
@@ -27,7 +28,7 @@ use std::{
 };
 
 use base64::{Engine, display::Base64Display, engine::general_purpose::STANDARD};
-use png::{BitDepth, ColorType, Info, Reader, Transformations};
+use png::{BitDepth, ColorType, Reader, Transformations};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use sha2::{Digest, Sha256};
 
@@ -39,6 +40,7 @@ use crate::{
 mod adjust;
 mod brush;
 pub(crate) mod catalog;
+mod color;
 pub use catalog::{PHOTO_MAX_STACKS, PHOTO_STACK_MAX_MEMBERS, PhotoStackEdit};
 pub use catalog::{PHOTO_MAX_TRASH, PhotoTrashEdit};
 mod heal_solver;
@@ -78,6 +80,7 @@ pub use catalog::{
 pub use catalog::{PHOTO_MAX_TONE_POINTS, PhotoCatalogCropEdit, PhotoOpticsEdit, PhotoToneCurve};
 pub use catalog::{PHOTO_SYNC_MAX_TARGETS, PhotoCatalogSync};
 pub use catalog::{PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PhotoXmpEdit, PhotoXmpScope};
+pub(crate) mod batch_place;
 mod clone_stamp;
 pub(crate) use brush::{
     MaskDeposit, Stroke, TextureChannelStroke, TextureMaskStroke, TextureStroke,
@@ -97,11 +100,15 @@ pub(crate) use publication::{
     fit_native_publication_artwork, fit_publication_artwork, normalize_cached_clipped_jpeg,
     normalize_cached_tiff_placement, normalize_publication_artwork,
 };
+mod footage;
 mod sequence;
 pub(crate) use adjust::Adjustment;
+pub use footage::FootagePlacement;
+pub(crate) use footage::{Footage, layer_footage};
 pub use jpeg::JPEG_IMPORT_MAX_BYTES;
 pub(crate) use jpeg::normalize_cached_jpeg_placement;
 pub(crate) use jpeg::validate_cached_jpeg;
+pub(crate) use sequence::check_pixels as check_sequence_pixels;
 pub(crate) use sequence::{DurationPolicy, Retime, Sequence, SequencePlacement};
 pub use sequence::{
     SEQUENCE_MAX_BYTES, SEQUENCE_MAX_FRAMES, SEQUENCE_MAX_PIXELS, SEQUENCE_MIN_FRAMES,
@@ -113,7 +120,7 @@ pub(crate) const MAX_RASTER_EDIT_PIXELS: u64 = 36_000_000;
 pub const PNG_MAX_STATIC_ASSETS: usize = 128;
 pub const PNG_MAX_FOOTAGE_ASSETS: usize = SEQUENCE_MAX_FRAMES;
 const MAX_ASSETS: usize = PNG_MAX_STATIC_ASSETS + PNG_MAX_FOOTAGE_ASSETS;
-const MAX_ASSET_PIXELS: u64 = 72_000_000;
+const MAX_ASSET_PIXELS: u64 = SEQUENCE_MAX_PIXELS + 72_000_000;
 pub(super) const RENDER_ASSET_PREFIX: &str = "liris-raster:";
 #[derive(Default)]
 pub(super) struct RasterIds {
@@ -127,6 +134,8 @@ pub(super) struct RasterIds {
 pub(super) struct NativeRasterAssets {
     images: BTreeMap<String, Image>,
     grades: BTreeMap<String, Image>,
+    /// Pictures of linked footage, for one frame.
+    footage: BTreeMap<String, footage::Decoded>,
     pub(super) graded_bytes: u64,
     pub(super) encoded_bytes: u64,
 }
@@ -167,7 +176,30 @@ impl NativeRasterAssets {
 
     pub(super) fn start_grade_frame(&mut self) {
         self.grades.clear();
+        self.footage.clear();
         self.graded_bytes = 0;
+    }
+
+    fn footage_asset(
+        &mut self,
+        document: &Document,
+        layer: &Layer,
+        grade: Option<crate::timeline::multicam::Grade>,
+    ) -> Result<String, String> {
+        let raster = layer.raster.as_ref().expect("footage raster");
+        let mut key = raster.footage_key().expect("footage clock");
+        if let Some(grade) = grade {
+            key.push('-');
+            key.push_str(&grade_digest(grade));
+        }
+        if !self.footage.contains_key(&key) {
+            let decoded = document
+                .footage_picture(raster, grade)
+                .and_then(|pixels| footage::Decoded::new(raster, pixels))
+                .map_err(|error| format!("footage layer {:?}: {error}", layer.id))?;
+            self.footage.insert(key.clone(), decoded);
+        }
+        Ok(key)
     }
 
     fn graded_asset(
@@ -194,21 +226,48 @@ impl NativeRasterAssets {
         Ok(key)
     }
 
-    pub(super) fn png(&self, key: &str) -> Option<Arc<Vec<u8>>> {
+    pub(super) fn has_footage(&self) -> bool {
+        !self.footage.is_empty()
+    }
+
+    /// The decoded pixels behind an image that stands for footage.
+    pub(super) fn footage_frame(
+        &self,
+        image: &resvg::usvg::ImageKind,
+    ) -> Option<super::png_render::FootageFrame<'_>> {
+        let resvg::usvg::ImageKind::PNG(data) = image else {
+            return None;
+        };
+        self.footage
+            .values()
+            .find(|decoded| Arc::ptr_eq(&decoded.header.png, data))
+            .map(footage::Decoded::frame)
+    }
+
+    /// `encode_footage` gives real PNG files for footage, not only their headers.
+    pub(super) fn png(&self, key: &str, encode_footage: bool) -> Option<Arc<Vec<u8>>> {
         self.images
             .get(key)
             .or_else(|| self.grades.get(key))
             .map(|image| Arc::clone(&image.png))
+            .or_else(|| {
+                let decoded = self.footage.get(key)?;
+                if encode_footage {
+                    decoded.png()
+                } else {
+                    Some(Arc::clone(&decoded.header.png))
+                }
+            })
     }
 }
 
 fn grade_asset_key(raster: &Raster, grade: crate::timeline::multicam::Grade) -> String {
+    format!("grade-{}-{}", raster.display_asset(), grade_digest(grade))
+}
+
+fn grade_digest(grade: crate::timeline::multicam::Grade) -> String {
     let fields = serde_json::to_string(&grade).expect("finite saved grade");
-    format!(
-        "grade-{}-{}",
-        raster.display_asset(),
-        digest(fields.as_bytes())
-    )
+    digest(fields.as_bytes())
 }
 
 fn graded_image(
@@ -242,6 +301,12 @@ pub(super) struct Raster {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) sequence: Option<Sequence>,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) footage: Option<Footage>,
     #[serde(
         default,
         deserialize_with = "super::present",
@@ -447,6 +512,7 @@ impl Assets {
             original: None,
             mask: None,
             sequence: None,
+            footage: None,
             sampled_frame: None,
             smart: None,
             width: image.width,
@@ -490,6 +556,7 @@ impl Assets {
             original: None,
             mask,
             sequence: None,
+            footage: None,
             sampled_frame: None,
             smart: None,
             width,
@@ -622,6 +689,16 @@ impl Raster {
                 return Err("invalid Smart Object raster metadata".into());
             }
         }
+        if let Some(footage) = &self.footage {
+            footage.validate()?;
+            if self.sequence.is_some()
+                || self.original.is_some()
+                || self.mask.is_some()
+                || self.smart.is_some()
+            {
+                return Err("linked footage cannot hold painted pixels, a painted mask or a sequence. Use a clip group as its mask".into());
+            }
+        }
         if let Some(sequence) = &self.sequence {
             sequence.validate_map()?;
             if sequence.frames.first() != Some(&self.asset)
@@ -711,7 +788,15 @@ impl Raster {
         Ok(())
     }
 
+    /// Shows different pictures at different frames.
+    pub(crate) fn is_timed(&self) -> bool {
+        self.sequence.is_some() || self.footage.is_some()
+    }
+
     fn require_static_pixels(&self) -> Result<(), String> {
+        if self.footage.is_some() {
+            return Err("linked footage has no pixels in the project to edit. Draw on a layer above it, or use a clip group, a blend mode or a clip grade".into());
+        }
         if self.sequence.is_some() {
             return Err("PNG sequence frames cannot be edited as individual raster pixels".into());
         }
@@ -745,40 +830,12 @@ pub(crate) fn check_chunks(bytes: &[u8], stored: bool) -> Result<(), String> {
             b"IEND" if len == 0 && chunks.is_empty() => return Ok(()),
             b"IEND" => return Err("invalid PNG end or trailing data".into()),
             b"acTL" | b"fcTL" | b"fdAT" => return Err("animated PNG is unsupported".into()),
-            b"iCCP" | b"cICP" => {
-                return Err("PNG color profile is unsupported; supply sRGB PNG".into());
-            }
             b"IHDR" | b"sRGB" | b"IDAT" => {}
             _ if stored => return Err("embedded PNG contains unexpected chunks".into()),
             _ => {}
         }
     }
     Err("PNG has no complete IEND chunk".into())
-}
-
-fn validate_color(info: &Info<'_>) -> Result<(), String> {
-    if info.srgb.is_some() {
-        return Ok(());
-    }
-    let chromaticities = info.chrm_chunk.map(|chrm| {
-        [chrm.white, chrm.red, chrm.green, chrm.blue]
-            .map(|(x, y)| [x.into_scaled(), y.into_scaled()])
-    });
-    if info
-        .gama_chunk
-        .is_some_and(|gamma| gamma.into_scaled() != 45455)
-        || chromaticities.is_some_and(|chrm| {
-            chrm != [
-                [31270, 32900],
-                [64000, 33000],
-                [30000, 60000],
-                [15000, 6000],
-            ]
-        })
-    {
-        return Err("PNG color profile is unsupported; supply sRGB PNG".into());
-    }
-    Ok(())
 }
 
 fn open_png(bytes: &[u8], stored: bool) -> Result<Reader<BufReader<Cursor<&[u8]>>>, String> {
@@ -804,18 +861,17 @@ fn open_png_limited(
         },
     );
     decoder.set_ignore_text_chunk(true);
-    decoder.set_transformations(Transformations::EXPAND);
+    decoder.set_transformations(Transformations::normalize_to_color8());
     let info = decoder.read_header_info().map_err(decode_error)?;
     dimensions(info.width, info.height)?;
-    if info.bit_depth != BitDepth::Eight
-        || !matches!(info.color_type, ColorType::Rgb | ColorType::Rgba)
-    {
-        return Err("PNG must use 8-bit RGB or RGBA pixels".into());
-    }
     let reader = decoder.read_info().map_err(decode_error)?;
     let info = reader.info();
-    validate_color(info)?;
-    if stored && (info.color_type != ColorType::Rgba || info.interlaced || info.srgb.is_none()) {
+    if stored
+        && (info.bit_depth != BitDepth::Eight
+            || info.color_type != ColorType::Rgba
+            || info.interlaced
+            || info.srgb.is_none())
+    {
         return Err("embedded PNG must be normalized sRGBA".into());
     }
     Ok(reader)
@@ -836,7 +892,17 @@ pub(super) fn decode_rgba(bytes: &[u8], stored: bool) -> Result<(u32, u32, Vec<u
     decode_pixels(open_png(bytes, stored)?)
 }
 
-fn decode_pixels(
+/// Decodes any PNG as 8-bit RGBA in sRGB.
+fn decode_pixels(reader: Reader<BufReader<Cursor<&[u8]>>>) -> Result<(u32, u32, Vec<u8>), String> {
+    let profile = color::png_profile(reader.info())?;
+    let (width, height, mut rgba) = decode_samples(reader)?;
+    if let Some(profile) = profile {
+        color::to_srgb(&profile, &mut rgba)?;
+    }
+    Ok((width, height, rgba))
+}
+
+fn decode_samples(
     mut reader: Reader<BufReader<Cursor<&[u8]>>>,
 ) -> Result<(u32, u32, Vec<u8>), String> {
     let (width, height) = (reader.info().width, reader.info().height);
@@ -847,41 +913,20 @@ fn decode_pixels(
     rgba.resize(4 * pixels, 0);
     let decoded = reader.next_frame(&mut rgba).map_err(decode_error)?;
     reader.finish().map_err(decode_error)?;
-    if decoded.color_type == ColorType::Rgb {
+    let channels = decoded.color_type.samples();
+    if channels != 4 {
         for index in (0..pixels).rev() {
-            let rgb = [
-                rgba[3 * index],
-                rgba[3 * index + 1],
-                rgba[3 * index + 2],
-                255,
-            ];
-            rgba[4 * index..4 * index + 4].copy_from_slice(&rgb);
+            let sample = &rgba[channels * index..channels * (index + 1)];
+            let pixel = match *sample {
+                [gray] => [gray, gray, gray, 255],
+                [gray, alpha] => [gray, gray, gray, alpha],
+                [red, green, blue] => [red, green, blue, 255],
+                _ => return Err("PNG has an unknown pixel format".into()),
+            };
+            rgba[4 * index..4 * index + 4].copy_from_slice(&pixel);
         }
     }
     Ok((width, height, rgba))
-}
-
-pub(super) fn decode_linear_texture_png(
-    bytes: &[u8],
-    dimensions: impl FnOnce(u32, u32) -> Result<(), String>,
-) -> Result<(u32, u32, Vec<u8>), String> {
-    check_chunks(bytes, false)?;
-    let mut decoder = png::Decoder::new_with_limits(
-        BufReader::new(Cursor::new(bytes)),
-        png::Limits {
-            bytes: 16 * 1024 * 1024,
-        },
-    );
-    decoder.set_ignore_text_chunk(true);
-    let info = decoder.read_header_info().map_err(decode_error)?;
-    validate_texture_dimensions(info.width, info.height)?;
-    dimensions(info.width, info.height)?;
-    if info.bit_depth != BitDepth::Eight
-        || !matches!(info.color_type, ColorType::Rgb | ColorType::Rgba)
-    {
-        return Err("GLB metallic-roughness PNG must use 8-bit RGB or RGBA pixels".into());
-    }
-    decode_pixels(decoder.read_info().map_err(decode_error)?)
 }
 
 pub(super) fn normalize_texture_png(bytes: &[u8]) -> Result<Image, String> {
@@ -1026,22 +1071,23 @@ impl Placement {
         format: &str,
         normalize: impl FnOnce(&[u8]) -> Result<Image, String>,
     ) -> Result<Self, String> {
-        if !valid_layer_id(id) || !x.is_finite() || !y.is_finite() {
-            return Err(format!(
-                "{format} placement requires a valid layer ID and finite origin"
-            ));
-        }
         let image = normalize(bytes)?;
+        Self::from_image(image, id, x, y).map_err(|error| format!("{format} {error}"))
+    }
+
+    fn from_image(image: Image, id: &str, x: f64, y: f64) -> Result<Self, String> {
+        if !valid_layer_id(id) || !x.is_finite() || !y.is_finite() {
+            return Err("placement requires a valid layer ID and finite origin".into());
+        }
         if x + f64::from(image.width) <= x || y + f64::from(image.height) <= y {
-            return Err(format!(
-                "{format} placement exceeds the coordinate precision"
-            ));
+            return Err("placement exceeds the coordinate precision".into());
         }
         let raster = Raster {
             asset: digest(&image.png),
             original: None,
             mask: None,
             sequence: None,
+            footage: None,
             sampled_frame: None,
             smart: None,
             width: image.width,
@@ -1297,13 +1343,36 @@ impl Document {
             let grade = layer
                 .clip_grade
                 .filter(|grade| self.symbol_frame.is_some() && !grade.is_neutral());
-            if let Some(grade) = grade {
+            if grade.is_some() {
                 grade_pixels += raster.pixels();
                 if grade_pixels > crate::timeline::clip_grade::MAX_FRAME_GRADE_PIXELS {
                     return Err(
                         "Frame exceeds the eight-million-pixel clip grade work limit".into(),
                     );
                 }
+            }
+            if raster.footage.is_some() {
+                let key = if let Some(native) = native_assets.as_deref_mut() {
+                    native.footage_asset(self, layer, grade)?
+                } else {
+                    // An editor must still open a project whose recording is absent.
+                    let key = raster.footage_key().expect("footage clock");
+                    if let Ok(image) = self.footage_image(raster, grade) {
+                        embedded_grade_bytes += image.png.len() as u64;
+                        if embedded_grade_bytes > super::MAX_FILE_BYTES {
+                            return Err("Footage pictures exceed the 32 MiB SVG limit".into());
+                        }
+                        graded_images.insert(key.clone(), image);
+                        key
+                    } else {
+                        raster.asset.clone()
+                    }
+                };
+                bind_image(&mut bindings.images, &key, format!("_liris_raster_{index}"));
+                bindings.layer_images.insert(layer.id.clone(), key);
+                continue;
+            }
+            if let Some(grade) = grade {
                 let key = if let Some(native) = native_assets.as_deref_mut() {
                     native.graded_asset(self, raster, grade)?
                 } else {
@@ -1372,6 +1441,7 @@ impl Document {
                         .images
                         .get(digest)
                         .or_else(|| native.grades.get(digest))
+                        .or_else(|| native.footage.get(digest).map(|decoded| &decoded.header))
                 })
                 .or_else(|| graded_images.get(digest))
                 .or_else(|| derivatives.get(digest.as_str()).copied())
@@ -1380,10 +1450,16 @@ impl Document {
                 .ok_or("missing raster SVG asset")?;
             write!(
                 output,
-                "  <image id=\"{id}\" width=\"{}\" height=\"{}\" href=\"",
+                "  <image id=\"{id}\" width=\"{}\" height=\"{}\"",
                 image.width, image.height
             )
             .expect("writing to a String is infallible");
+            // The renderer can use a reduced copy, which must fill the same area.
+            output.push_str(if embedded {
+                " href=\""
+            } else {
+                " preserveAspectRatio=\"none\" href=\""
+            });
             if embedded {
                 write!(
                     output,
@@ -1614,11 +1690,9 @@ mod tests {
     fn rejects_invalid_pngs_and_corrupted_asset_metadata() {
         let rgba = png(ColorType::Rgba, 1, 1, &[70, 12, 245, 128]);
         let grayscale = png(ColorType::Grayscale, 1, 1, &[12]);
-        assert!(
-            Document::from_png(&grayscale, "gray")
-                .unwrap_err()
-                .contains("8-bit RGB or RGBA")
-        );
+        let gray = Document::from_png(&grayscale, "gray").unwrap();
+        let (_, _, pixel) = decode_rgba(gray.asset_png(&asset_id(&gray)).unwrap(), true).unwrap();
+        assert_eq!(pixel, [12, 12, 12, 255]);
         assert!(Document::from_png(&rgba[..rgba.len() - 1], "cut").is_err());
         assert!(Document::from_png(&[0; 12], "bad").is_err());
         assert!(Document::from_png(&rgba, "@selection").is_err());

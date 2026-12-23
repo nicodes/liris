@@ -104,7 +104,8 @@ fn write_frames(
     let mut runs: Vec<FrameRun> = Vec::new();
     for frame in s.from..=s.to {
         check(cancelled)?;
-        let png = plan.frame_png(document, frame)?;
+        let pixels = plan.frame_pixels(document, frame)?;
+        let png = crate::png_render::encode_png(s.width, s.height, pixels)?;
         check(cancelled)?;
         let digest = Sha256::digest(&png).into();
         let id = if let Some(&id) = assets.get(&digest) {

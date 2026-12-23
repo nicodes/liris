@@ -1,33 +1,49 @@
-use std::{
-    fs::File,
-    io::{self, Read, Write},
-    ops::Range,
-    path::PathBuf,
-};
+use std::ops::Range;
 
 use sha2::{Digest, Sha256};
 
-use super::{EpisodeRgbaOverlay, EpisodeRgbaPipeline};
 use crate::{
     Document,
-    codecs::process::Scratch,
-    episode::{EpisodeResolution, PublicationCue},
+    codecs::episode::OverlayPictures,
+    episode::{
+        EpisodeResolution, PublicationCue,
+        graphics::{EpisodeGraphicsCompositor, Painter, Pose},
+    },
     recordings::RecordingRational,
     timeline::captions::episode_caption_rgba,
 };
 
-const MAX_RAW_BYTES: u64 = 128 * 1024 * 1024;
+const GRAPHICS_VERSION: &str = "liris-episode-graphics-v1";
+/// Different pictures of one part, if each of them filled the frame.
+const MAX_PICTURE_BYTES: u64 = 256 * 1024 * 1024;
+/// Clear pixels around the drawing. The color conversion reads them.
+const MARGIN: u32 = 8;
 
+/// The graphics and captions of a movie. Threads share it.
 pub(super) struct Overlays<'a> {
-    art: Option<Box<dyn EpisodeRgbaOverlay + 'a>>,
+    graphics: Option<EpisodeGraphicsCompositor<'a>>,
     captions: Option<Captions>,
     size: [u32; 2],
     key: String,
 }
 
-pub(super) struct OverlayArtifact {
-    pub path: PathBuf,
-    _scratch: Scratch,
+/// What a frame shows. Frames that show the same have the same picture.
+#[derive(Clone, Default, PartialEq)]
+struct Look {
+    graphics: Vec<Pose>,
+    caption: Option<usize>,
+}
+
+impl Look {
+    fn is_empty(&self) -> bool {
+        self.graphics.is_empty() && self.caption.is_none()
+    }
+}
+
+/// The part of a picture that is not clear. `area` is left, top, right, bottom.
+struct Drawing {
+    area: [u32; 4],
+    rgba: Vec<u8>,
 }
 
 impl<'a> Overlays<'a> {
@@ -43,152 +59,209 @@ impl<'a> Overlays<'a> {
         program: &'a EpisodeResolution,
         size: [u32; 2],
         captions: bool,
-        art: Option<EpisodeRgbaPipeline>,
     ) -> Result<Self, String> {
-        let compositor = art
-            .map(|pipeline| (pipeline.prepare)(doc, program))
-            .transpose()?
-            .flatten();
-        let graphics_version = if compositor.is_some() {
-            art.map_or("none", |art| art.version)
+        let graphics = if doc.episode_graphics().is_empty() {
+            None
         } else {
-            "none"
+            let mut graphics = EpisodeGraphicsCompositor::new(doc, program)?;
+            graphics.prepare(size[0], size[1])?;
+            Some(graphics)
         };
-        let key = format!("episode-overlay-v1:{}:{}", captions, graphics_version);
+        let version = graphics.as_ref().map_or("none", |_| GRAPHICS_VERSION);
+        let key = format!("episode-overlay-v1:{captions}:{version}");
         let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
-        let overlay = Self {
-            art: compositor,
+        Ok(Self {
+            graphics,
             captions: if captions {
-                Some(Captions::new(approved_captions(doc)?, program.clock, size))
+                Some(Captions::new(approved_captions(doc)?, program.clock))
             } else {
                 None
             },
             size,
             key: digest[..16].to_owned(),
-        };
-        if (overlay.art.is_some() || overlay.captions.is_some())
-            && overlay.bytes_per_frame() > MAX_RAW_BYTES
-        {
-            return Err("An episode overlay frame is larger than the render scratch limit".into());
-        }
-        Ok(overlay)
+        })
     }
 
     pub fn key(&self) -> &str {
         &self.key
     }
 
-    pub fn chunk_limit(&self) -> u32 {
-        (MAX_RAW_BYTES / self.bytes_per_frame()).max(1) as u32
-    }
-
-    fn bytes_per_frame(&self) -> u64 {
-        u64::from(self.size[0]) * u64::from(self.size[1]) * 4
-    }
-
-    pub fn has_frames(&self, frames: Range<u32>) -> bool {
-        self.art
-            .as_ref()
-            .is_some_and(|art| art.has_frames(frames.clone()))
-            || self
+    fn look(&self, frame: u32) -> Look {
+        Look {
+            graphics: self
+                .graphics
+                .as_ref()
+                .map(|graphics| graphics.poses(frame))
+                .unwrap_or_default(),
+            caption: self
                 .captions
                 .as_ref()
-                .is_some_and(|captions| captions.has_frames(frames))
+                .and_then(|captions| captions.at(frame)),
+        }
     }
 
-    pub fn render(
-        &mut self,
-        frames: Range<u32>,
-        cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<OverlayArtifact, String> {
-        let count = frames.end - frames.start;
-        let frame_bytes = self.bytes_per_frame();
-        let length = u64::from(count) * frame_bytes;
-        if length > MAX_RAW_BYTES || count == 0 {
-            return Err("Episode overlay chunk exceeds the render scratch limit".into());
-        }
-        let scratch = Scratch::new()?;
-        let path = scratch.path("overlay.rgba");
-        let file = File::options()
-            .create_new(true)
-            .write(true)
-            .open(&path)
-            .map_err(io_error)?;
-        let mut output = LimitedWriter { file, left: length };
-        let art = self
-            .art
-            .as_mut()
-            .filter(|art| art.has_frames(frames.clone()));
-        let captions = self
-            .captions
-            .as_mut()
-            .filter(|captions| captions.has_frames(frames.clone()));
-        match (art, captions) {
-            (Some(art), Some(captions)) => {
-                let capacity = frame_bytes as usize;
-                let mut writer = CaptionWriter {
-                    caption: captions,
-                    inner: &mut output,
-                    frame: frames.start,
-                    pixels: Vec::with_capacity(capacity),
-                    capacity,
-                    cancelled,
-                };
-                art.write_frames(frames.start, count, self.size[0], self.size[1], &mut writer)?;
-                if !writer.pixels.is_empty() {
-                    return Err("Episode art produced a partial overlay frame".into());
-                }
-            }
-            (Some(art), None) => {
-                let mut writer = CancelWriter {
-                    inner: &mut output,
-                    cancelled,
-                };
-                art.write_frames(frames.start, count, self.size[0], self.size[1], &mut writer)?;
-            }
-            (None, Some(captions)) => {
-                for frame in frames {
-                    if cancelled() {
-                        return Err("Episode overlay cancelled".into());
-                    }
-                    if let Some(rgba) = captions.pixels(frame)? {
-                        output.write_all(rgba).map_err(io_error)?;
-                    } else {
-                        io::copy(&mut io::repeat(0).take(frame_bytes), &mut output)
-                            .map_err(io_error)?;
-                    }
-                }
-            }
-            (None, None) => return Err("No episode overlays intersect the render chunk".into()),
-        }
-        if output.left != 0 {
-            return Err("Episode overlays did not provide every requested RGBA frame".into());
-        }
-        output.flush().map_err(io_error)?;
-        Ok(OverlayArtifact {
-            path,
-            _scratch: scratch,
-        })
+    pub fn has_frames(&self, mut frames: Range<u32>) -> bool {
+        frames.any(|frame| !self.look(frame).is_empty())
     }
+
+    /// Shortens a part so that its different pictures fit in memory.
+    pub fn end(&self, frames: Range<u32>) -> u32 {
+        let bytes = u64::from(self.size[0]) * u64::from(self.size[1]) * 4;
+        let most = (MAX_PICTURE_BYTES / bytes).max(1);
+        let mut count = 0;
+        let mut last = Look::default();
+        for frame in frames.clone() {
+            let look = self.look(frame);
+            if look != last {
+                count += u64::from(!look.is_empty());
+                last = look;
+            }
+            if count > most {
+                return frame;
+            }
+        }
+        frames.end
+    }
+
+    /// Draws each different picture of a part one time. `None` if all are clear.
+    pub fn render(
+        &self,
+        frames: Range<u32>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<OverlayPictures>, String> {
+        let mut painter = Painter::default();
+        let mut caption = None;
+        let mut pictures: Vec<(u32, Option<Drawing>)> = Vec::new();
+        let mut last = None;
+        for frame in frames.clone() {
+            let look = self.look(frame);
+            if last.as_ref() == Some(&look) {
+                continue;
+            }
+            if cancelled() {
+                return Err("Episode overlay cancelled".into());
+            }
+            let drawing = self.draw(&mut painter, &mut caption, frame, &look)?;
+            pictures.push((frame - frames.start, drawing));
+            last = Some(look);
+        }
+        let Some([left, top, right, bottom]) = pictures
+            .iter()
+            .filter_map(|(_, drawing)| drawing.as_ref().map(|drawing| drawing.area))
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+        else {
+            return Ok(None);
+        };
+        // Two picture lines share one line of color, so all sides are even.
+        let before = |side: u32| side.saturating_sub(MARGIN) / 2 * 2;
+        let after = |side: u32, whole: u32| (side + MARGIN).next_multiple_of(2).min(whole);
+        let at = [before(left), before(top)];
+        let size = [
+            after(right, self.size[0]) - at[0],
+            after(bottom, self.size[1]) - at[1],
+        ];
+        let mut overlay = OverlayPictures::new(at, size)?;
+        let row = size[0] as usize * 4;
+        let mut canvas = vec![0; row * size[1] as usize];
+        for (start, drawing) in pictures {
+            canvas.fill(0);
+            if let Some(Drawing { area, rgba }) = drawing {
+                let line = (area[2] - area[0]) as usize * 4;
+                let x = (area[0] - at[0]) as usize * 4;
+                let y = (area[1] - at[1]) as usize;
+                for (to, from) in canvas
+                    .chunks_exact_mut(row)
+                    .skip(y)
+                    .zip(rgba.chunks_exact(line))
+                {
+                    to[x..x + line].copy_from_slice(from);
+                }
+            }
+            overlay.push(start, &canvas)?;
+        }
+        Ok(Some(overlay))
+    }
+
+    fn draw<'b>(
+        &'b self,
+        painter: &mut Painter<'b>,
+        cached: &mut Option<(usize, Vec<u8>)>,
+        frame: u32,
+        look: &Look,
+    ) -> Result<Option<Drawing>, String> {
+        let mut pixels = match &self.graphics {
+            Some(graphics) if !look.graphics.is_empty() => Some(graphics.frame(painter, frame)?),
+            _ => None,
+        };
+        if let (Some(captions), Some(index)) = (&self.captions, look.caption) {
+            if cached.as_ref().is_none_or(|(shown, _)| *shown != index) {
+                let text = captions.items[index].1.text();
+                *cached = Some((
+                    index,
+                    episode_caption_rgba(self.size[0], self.size[1], text)?,
+                ));
+            }
+            let caption = &cached.as_ref().expect("drawn caption").1;
+            match &mut pixels {
+                Some(pixels) => blend(pixels, caption),
+                None => pixels = Some(caption.clone()),
+            }
+        }
+        Ok(pixels.and_then(|pixels| crop(&pixels, self.size[0])))
+    }
+}
+
+/// Cuts the clear border off a picture.
+fn crop(rgba: &[u8], width: u32) -> Option<Drawing> {
+    let row = width as usize * 4;
+    let [mut left, mut top, mut right, mut bottom] = [width, u32::MAX, 0, 0];
+    for (y, line) in (0..).zip(rgba.chunks_exact(row)) {
+        let visible = |pixel: &[u8]| pixel[3] != 0;
+        let Some(first) = line.chunks_exact(4).position(visible) else {
+            continue;
+        };
+        let last = line.chunks_exact(4).rposition(visible).unwrap_or(first);
+        left = left.min(first as u32);
+        right = right.max(last as u32 + 1);
+        top = top.min(y);
+        bottom = y + 1;
+    }
+    (bottom > 0).then(|| Drawing {
+        area: [left, top, right, bottom],
+        rgba: rgba
+            .chunks_exact(row)
+            .take(bottom as usize)
+            .skip(top as usize)
+            .flat_map(|line| &line[left as usize * 4..right as usize * 4])
+            .copied()
+            .collect(),
+    })
 }
 
 fn approved_captions(doc: &Document) -> Result<Vec<PublicationCue>, String> {
     let publication = doc.preview_episode_publication()?;
     publication.validate_caption_delivery()?;
-    if publication.cues.is_empty() {
+    let mut cues = publication.cues;
+    cues.retain(|cue| !cue.repeats_a_graphic());
+    if cues.is_empty() {
         return Err("No approved captions can be burned into this episode".into());
     }
-    Ok(publication.cues)
+    Ok(cues)
 }
 
 struct Captions {
     items: Vec<(Range<u32>, PublicationCue)>,
-    size: [u32; 2],
-    cached: Option<(usize, Vec<u8>)>,
 }
 
 impl Captions {
-    fn new(cues: Vec<PublicationCue>, clock: RecordingRational, size: [u32; 2]) -> Self {
+    fn new(cues: Vec<PublicationCue>, clock: RecordingRational) -> Self {
         let frame_at_or_after = |us| crate::episode::frame_at_or_after(us, clock);
         let mut items: Vec<_> = cues
             .into_iter()
@@ -200,111 +273,14 @@ impl Captions {
             })
             .collect();
         items.sort_by_key(|(range, _)| range.start);
-        Self {
-            items,
-            size,
-            cached: None,
-        }
+        Self { items }
     }
 
-    fn has_frames(&self, frames: Range<u32>) -> bool {
-        self.items
-            .iter()
-            .take_while(|(cue, _)| cue.start < frames.end)
-            .any(|(cue, _)| cue.end > frames.start && !cue.is_empty())
-    }
-
-    fn pixels(&mut self, frame: u32) -> Result<Option<&[u8]>, String> {
+    fn at(&self, frame: u32) -> Option<usize> {
         let index = self
             .items
             .partition_point(|(range, _)| range.start <= frame);
-        let Some(index) = (0..index).rfind(|&index| self.items[index].0.contains(&frame)) else {
-            return Ok(None);
-        };
-        if self
-            .cached
-            .as_ref()
-            .is_none_or(|(previous, _)| *previous != index)
-        {
-            let text = self.items[index].1.text();
-            let pixels = episode_caption_rgba(self.size[0], self.size[1], text)?;
-            self.cached = Some((index, pixels));
-        }
-        Ok(self.cached.as_ref().map(|(_, pixels)| pixels.as_slice()))
-    }
-}
-
-struct LimitedWriter {
-    file: File,
-    left: u64,
-}
-
-impl Write for LimitedWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if buffer.len() as u64 > self.left {
-            return Err(io::Error::other(
-                "Episode overlay produced excess RGBA bytes",
-            ));
-        }
-        let written = self.file.write(buffer)?;
-        self.left -= written as u64;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
-    }
-}
-
-struct CancelWriter<'a> {
-    inner: &'a mut LimitedWriter,
-    cancelled: &'a mut dyn FnMut() -> bool,
-}
-
-impl Write for CancelWriter<'_> {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if (self.cancelled)() {
-            return Err(io::Error::other("Episode overlay cancelled"));
-        }
-        self.inner.write(buffer)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-struct CaptionWriter<'a> {
-    caption: &'a mut Captions,
-    inner: &'a mut LimitedWriter,
-    frame: u32,
-    pixels: Vec<u8>,
-    capacity: usize,
-    cancelled: &'a mut dyn FnMut() -> bool,
-}
-
-impl Write for CaptionWriter<'_> {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let mut rest = buffer;
-        while !rest.is_empty() {
-            if (self.cancelled)() {
-                return Err(io::Error::other("Episode overlay cancelled"));
-            }
-            let count = rest.len().min(self.capacity - self.pixels.len());
-            self.pixels.extend_from_slice(&rest[..count]);
-            rest = &rest[count..];
-            if self.pixels.len() == self.capacity {
-                if let Some(caption) = self.caption.pixels(self.frame).map_err(io::Error::other)? {
-                    blend(&mut self.pixels, caption);
-                }
-                self.inner.write_all(&self.pixels)?;
-                self.pixels.clear();
-                self.frame += 1;
-            }
-        }
-        Ok(buffer.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
+        (0..index).rfind(|&index| self.items[index].0.contains(&frame))
     }
 }
 
@@ -326,6 +302,22 @@ fn blend(destination: &mut [u8], source: &[u8]) {
     }
 }
 
-fn io_error(error: io::Error) -> String {
-    format!("Episode overlay I/O: {error}")
+#[cfg(test)]
+mod tests {
+    use super::crop;
+
+    #[test]
+    fn a_picture_loses_its_clear_border_only() {
+        let mut rgba = vec![0; 6 * 5 * 4];
+        assert!(crop(&rgba, 6).is_none());
+        for (x, y) in [(2, 1), (4, 3)] {
+            let at = (y * 6 + x) * 4;
+            rgba[at..at + 4].copy_from_slice(&[x as u8, y as u8, 9, 200]);
+        }
+        let drawing = crop(&rgba, 6).unwrap();
+        assert_eq!(drawing.area, [2, 1, 5, 4]);
+        assert_eq!(drawing.rgba.len(), 3 * 3 * 4);
+        assert_eq!(drawing.rgba[..4], [2, 1, 9, 200]);
+        assert_eq!(drawing.rgba[8 * 4..], [4, 3, 9, 200]);
+    }
 }

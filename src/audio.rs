@@ -1,7 +1,7 @@
 mod aiff;
 mod bwf;
 pub use aiff::AIFF_IMPORT_MAX_BYTES;
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,15 +16,19 @@ pub fn audition_sample(bytes: &[u8]) -> Result<(serde_json::Value, Vec<u8>), Str
             "channels":format.channels,"sample_rate":format.sample_rate,"frames":format.frames,
             "seconds":f64::from(format.frames)/f64::from(format.sample_rate),"depth":format.depth,
         }),
-        std::sync::Arc::unwrap_or_clone(placement.wave.bytes),
+        placement.wave.bytes.into_vec(),
     ))
 }
 
 use bwf::Bwf;
+pub mod analysis;
 pub(crate) mod clip_gain;
 pub mod consolidate;
 pub(crate) mod episode_bed;
 pub(crate) mod fade;
+mod fft;
+pub(crate) mod mastering;
+use mastering::Master;
 mod fir;
 mod flac;
 pub mod punch;
@@ -37,6 +41,7 @@ pub use mixer::{
     MIXER_MAX_RENDER_WORK, MIXER_MIN_LOW_PASS_HZ, mixer_effect_catalog,
 };
 mod linked;
+pub(crate) mod meter;
 mod pitch;
 pub(crate) use linked::ImportedAudio;
 pub(crate) use linked::{LinkedAudioEdit, ThroughAudio};
@@ -50,10 +55,11 @@ pub mod transients;
 use sequence::Sequence;
 pub(crate) use sequence::SequenceEdit;
 pub use sequence::{
-    BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, SEQUENCE_MAX_BARS,
-    SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES,
-    SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
-    SEQUENCE_TICKS_PER_QUARTER, SamplePlayback, TEMPO_MAX_POINTS,
+    BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, INSTRUMENT_MAX_LAYERS, SEQUENCE_MAX_BARS,
+    SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_INSTRUMENTS,
+    SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS,
+    SEQUENCE_TICKS_PER_BAR, SEQUENCE_TICKS_PER_QUARTER, SamplePlayback, TEMPO_MAX_POINTS,
+    VOICE_MAX_NAME_BYTES,
 };
 pub use sequence::{
     MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES,
@@ -78,14 +84,14 @@ pub use recording::{
 
 use fade::Fade;
 pub(crate) use fade::{FadeShape, FadeSide};
-pub(crate) use pool::{WavePool, WaveRecord};
+pub(crate) use pool::{WavePool, WaveRecord, WaveRecords};
 use pool::{digest, valid_digest};
 pub use wav::WavDepth;
 pub(crate) use wav::speech_wav_frames;
 use wav::{Format, Wave, header};
 
 /// Maximum input or normalized size of an imported WAV.
-pub const WAV_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const WAV_IMPORT_MAX_BYTES: usize = 1024 * 1024 * 1024;
 
 pub(crate) fn recording_pcm16_wav(
     sample_rate: u32,
@@ -106,8 +112,10 @@ pub(crate) fn recording_pcm16_wav(
     wav.extend_from_slice(pcm);
     Ok(wav)
 }
-/// Last exclusive sample index supported by a 32 MiB stereo PCM16 bounce.
-pub const AUDIO_MAX_END: u32 = WavDepth::Pcm16.max_frames();
+/// Last exclusive sample index of a session: 30 minutes at 48 kHz.
+pub const AUDIO_MAX_END: u32 = 30 * 60 * 48_000;
+/// Largest exported sound file. It holds a complete session at each depth.
+pub const AUDIO_EXPORT_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// Maximum number of clips in one document.
 pub const AUDIO_MAX_CLIPS: usize = 128;
 /// Minimum supported clip gain in decibels.
@@ -468,6 +476,29 @@ impl AudioContainer {
     }
 }
 
+/// Reads a sound file for measurement. The size limits of project assets do not apply to WAV.
+fn decode_sound(bytes: &[u8]) -> Result<(Format, Cow<'_, [u8]>), String> {
+    let wave = match AudioContainer::detect(bytes)? {
+        AudioContainer::Wav => {
+            let (format, samples) = wav::parse_sound(bytes)?;
+            return Ok((format, Cow::Borrowed(samples)));
+        }
+        AudioContainer::Aiff => aiff::normalize(bytes)?,
+        AudioContainer::Flac => flac::normalize(bytes)?,
+    };
+    let samples = wave.samples(0, wave.format.frames).to_vec();
+    Ok((wave.format, Cow::Owned(samples)))
+}
+/// File type of a mastered bounce.
+#[derive(Clone, Copy, Debug)]
+pub enum MasteredFile<'a> {
+    Wav,
+    Aiff,
+    Flac,
+    /// Broadcast Wave with the metadata of a clip.
+    Bwf(Option<&'a str>),
+}
+
 enum BounceContainer<'a> {
     Wav,
     Aiff,
@@ -476,6 +507,13 @@ enum BounceContainer<'a> {
 }
 
 /// Prepared audio placement normalized to a WAV clip.
+pub(crate) fn decode(data: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| "audio_data needs base64 of a WAV, AIFF or FLAC file. In liris audio apply, give path instead".into())
+}
+
 pub struct WavPlacement {
     clip: Clip,
     wave: Wave,
@@ -548,7 +586,41 @@ impl WavPlacement {
     }
 }
 
+impl WavPlacement {
+    /// Moves the clip to a time in seconds, on the clock of its own sound.
+    pub(crate) fn starting_at(mut self, seconds: f64) -> Result<Self, String> {
+        let start = (seconds * f64::from(self.wave.format.sample_rate)).round();
+        if !(0.0..f64::from(AUDIO_MAX_END)).contains(&start) {
+            return Err(format!("start {seconds} is outside the audio timeline"));
+        }
+        self.clip.start = start as u32;
+        self.clip.validate()?;
+        Ok(self)
+    }
+
+    /// Whether the document has this clip with the same sound at the same time.
+    pub(crate) fn is_in(&self, document: &Document) -> bool {
+        document.audio.as_ref().is_some_and(|audio| {
+            audio.clips.iter().any(|clip| {
+                clip.id == self.clip.id
+                    && clip.asset == self.clip.asset
+                    && clip.start == self.clip.start
+            })
+        })
+    }
+}
+
 impl Document {
+    pub(crate) fn audio_clip_ids(&self) -> Vec<String> {
+        let clips = self.audio.iter().flat_map(|audio| &audio.clips);
+        clips.map(|clip| clip.id.clone()).collect()
+    }
+
+    pub(crate) fn audio_clip_gain(&self, id: &str) -> Option<f64> {
+        let mut clips = self.audio.iter().flat_map(|audio| &audio.clips);
+        clips.find(|clip| clip.id == id).map(|clip| clip.gain_db)
+    }
+
     /// Creates an audio-only project with one clip at sample zero.
     pub fn from_wav(bytes: &[u8], id: &str) -> Result<Self, String> {
         Self::from_audio_placement(WavPlacement::new(bytes, id, 0)?)
@@ -608,10 +680,7 @@ impl Document {
 
     /// Returns normalized WAV bytes for an asset referenced by a current clip.
     pub fn asset_wav(&self, asset: &str) -> Option<&[u8]> {
-        self.audio_assets
-            .0
-            .get(asset)
-            .map(|wave| wave.bytes.as_slice())
+        self.audio_assets.0.get(asset).map(|wave| &*wave.bytes)
     }
 
     pub(crate) fn has_aaf_mixer_edits(&self) -> bool {
@@ -980,7 +1049,9 @@ impl Document {
         end: Option<u32>,
         depth: WavDepth,
     ) -> Result<Vec<u8>, String> {
-        self.bounce_audio_checked(start, end, depth, BounceContainer::Aiff, None, || Ok(()))
+        self.bounce_audio_checked(start, end, depth, BounceContainer::Aiff, None, None, || {
+            Ok(())
+        })
     }
 
     /// Mixes a half-open range into stereo PCM16 or PCM24 FLAC.
@@ -993,7 +1064,9 @@ impl Document {
         if depth == WavDepth::Float32 {
             return Err("FLAC output accepts only PCM16 or PCM24".into());
         }
-        self.bounce_audio_checked(start, end, depth, BounceContainer::Flac, None, || Ok(()))
+        self.bounce_audio_checked(start, end, depth, BounceContainer::Flac, None, None, || {
+            Ok(())
+        })
     }
 
     /// Mixes a half-open range into Broadcast Wave with opt-in clip metadata.
@@ -1010,8 +1083,31 @@ impl Document {
             depth,
             BounceContainer::Bwf(bwf_from),
             None,
+            None,
             || Ok(()),
         )
+    }
+
+    /// Mixes a range and multiplies it with the gain that `master_audio` found
+    /// for the same range.
+    pub fn bounce_mastered(
+        &self,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+        file: MasteredFile<'_>,
+        master: &Master,
+    ) -> Result<Vec<u8>, String> {
+        if matches!(file, MasteredFile::Flac) && depth == WavDepth::Float32 {
+            return Err("FLAC output accepts only PCM16 or PCM24".into());
+        }
+        let container = match file {
+            MasteredFile::Wav => BounceContainer::Wav,
+            MasteredFile::Aiff => BounceContainer::Aiff,
+            MasteredFile::Flac => BounceContainer::Flac,
+            MasteredFile::Bwf(source) => BounceContainer::Bwf(source),
+        };
+        self.bounce_audio_checked(start, end, depth, container, None, Some(master), || Ok(()))
     }
 
     pub(super) fn bounce_wav_checked(
@@ -1027,10 +1123,12 @@ impl Document {
             depth,
             BounceContainer::Wav,
             None,
+            None,
             check_cancelled,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bounce_audio_checked(
         &self,
         start: Option<u32>,
@@ -1038,6 +1136,7 @@ impl Document {
         depth: WavDepth,
         container: BounceContainer<'_>,
         source: Option<StemSource<'_>>,
+        master: Option<&Master>,
         mut check_cancelled: impl FnMut() -> Result<(), String>,
     ) -> Result<Vec<u8>, String> {
         let audio = self.audio.as_ref().ok_or("document has no audio session")?;
@@ -1061,6 +1160,9 @@ impl Document {
         } else {
             None
         };
+        if master.is_some_and(|master| master.gains.len() != frames as usize) {
+            return Err("the mastering gain belongs to a different range".into());
+        }
         let mut mixer = mixer::Render::new(self, audio, start, end, source)?;
         let render_start = mixer.as_ref().map_or(start, |render| render.start);
         let mut patterns = if mixer.is_some() || matches!(source, Some(StemSource::Clip(_))) {
@@ -1106,6 +1208,7 @@ impl Document {
             } else {
                 clip.effective_gain_db()
             };
+            wave.check()?;
             clips.push((clip, wave, 10_f64.powf(db / 20.0)));
         }
 
@@ -1164,7 +1267,14 @@ impl Document {
             if until <= start {
                 continue;
             }
-            let mix = &mix[start.saturating_sub(block) as usize..];
+            let first = block.max(start);
+            let mix = &mut mix[(first - block) as usize..];
+            if let Some(master) = master {
+                let gains = &master.gains[(first - start) as usize..];
+                for (frame, gain) in mix.iter_mut().zip(gains) {
+                    *frame = frame.map(|sample| sample * f64::from(*gain));
+                }
+            }
             if let Some(flac) = &mut flac {
                 flac.push(mix)?;
                 continue;
@@ -1453,7 +1563,7 @@ pub(crate) mod tests {
         assert!(doc.bounce_wav(Some(20), Some(20)).is_err());
         assert!(doc.bounce_wav(None, Some(AUDIO_MAX_END + 1)).is_err());
         assert!(WavPlacement::new(&tone_48, "over", AUDIO_MAX_END - 90).is_err());
-        assert_eq!(AUDIO_MAX_END, 8_388_597);
+        assert_eq!(AUDIO_MAX_END, 86_400_000);
     }
 
     #[test]
@@ -1825,10 +1935,7 @@ mod fade_tests {
         );
         assert!(doc.bounce_wav(None, None).is_ok());
         for depth in [WavDepth::Pcm24, WavDepth::Float32] {
-            assert!(
-                doc.bounce_wav_with_depth(None, Some(depth.max_frames() + 1), depth)
-                    .is_err()
-            );
+            assert!(depth.max_frames() > AUDIO_MAX_END);
             assert!(
                 doc.bounce_wav_with_depth(Some(AUDIO_MAX_END - 1), Some(AUDIO_MAX_END), depth)
                     .is_ok()
@@ -1856,5 +1963,5 @@ pub(crate) fn slide_wave(bytes: Vec<u8>, normalized: bool) -> Result<Vec<u8>, St
     {
         return Err("slide audio requires up to 120 seconds of 16-bit PCM WAV".into());
     }
-    Ok(std::sync::Arc::unwrap_or_clone(wave.bytes))
+    Ok(wave.bytes.into_vec())
 }

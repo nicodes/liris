@@ -1,4 +1,4 @@
-use crate::{Document, Layer, LevelLink, LevelProperty};
+use crate::{Document, LevelLink, LevelProperty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
@@ -252,24 +252,25 @@ impl LayerExpressions {
     pub(crate) fn evaluate(
         &self,
         document: &Document,
-        layer: &mut Layer,
+        id: &str,
+        [x, y, opacity]: [&mut f64; 3],
         frame: u32,
         fps: f64,
     ) -> Result<Option<f64>, String> {
         for (property, link) in &self.level_links {
             let value = link.value(document, frame);
             match property {
-                LevelProperty::X => layer.x = value,
-                LevelProperty::Y => layer.y = value,
-                LevelProperty::Opacity => layer.opacity = value,
+                LevelProperty::X => *x = value,
+                LevelProperty::Y => *y = value,
+                LevelProperty::Opacity => *opacity = value,
             }
         }
         let mut blur = self.blur;
         for (property, formula) in &self.bindings {
             let value = match property {
-                Property::X => layer.x,
-                Property::Y => layer.y,
-                Property::Opacity => layer.opacity,
+                Property::X => *x,
+                Property::Y => *y,
+                Property::Opacity => *opacity,
                 Property::Blur => blur.unwrap_or(0.0),
             };
             let input = Inputs {
@@ -280,11 +281,11 @@ impl LayerExpressions {
             let output = formula
                 .tree
                 .evaluate(input)
-                .map_err(|e| format!("{} at frame {frame}, {property:?}: {e}", layer.id))?;
+                .map_err(|e| format!("{} at frame {frame}, {property:?}: {e}", id))?;
             match property {
-                Property::X => layer.x = output,
-                Property::Y => layer.y = output,
-                Property::Opacity => layer.opacity = output.clamp(0.0, 1.0),
+                Property::X => *x = output,
+                Property::Y => *y = output,
+                Property::Opacity => *opacity = output.clamp(0.0, 1.0),
                 Property::Blur => blur = Some(output.clamp(0.0, 32.0)),
             }
         }
@@ -366,7 +367,8 @@ impl Document {
             | ExpressionEdit::Remove { layer, .. }
             | ExpressionEdit::Blur { layer, .. } => layer,
         };
-        self.unlocked_index(id)?;
+        self.require_picture(id, "expressions and blur")?;
+        crate::groups::Hierarchy::new(self)?.unlocked(self, id)?;
         let map = Arc::make_mut(&mut self.expressions);
         let effects = map.entry(id.clone()).or_default();
         match edit {
@@ -402,9 +404,10 @@ impl Document {
             ));
         }
         for (id, state) in self.expressions.iter() {
-            let layer = &self.layers[self.layer_index(id)?];
+            self.require_picture(id, "expressions and blur")?;
             for (property, link) in &state.level_links {
                 link.validate(self, *property)?;
+                let layer = &self.layers[self.layer_index(id)?];
                 if matches!(property, LevelProperty::X | LevelProperty::Y)
                     && layer.keyframes.iter().any(|key| key.motion_path.is_some())
                 {
@@ -413,7 +416,6 @@ impl Document {
                     );
                 }
             }
-            self.require_root_layer(id, "add expressions and blur to")?;
             if state.blur.is_some() && self.is_motion_matte_source(id) {
                 return Err(
                     "blur applies to visible picture layers; track matte sources cannot carry blur"

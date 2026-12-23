@@ -4,22 +4,25 @@
 
 Edit artwork, animate layers, mix audio, inspect 3D geometry and write documents in a local project from the shell or Studio.
 
-Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for recording, music patterns and WAV, BWF, AIFF and FLAC clips, `liris sculpt` for sketches and meshes and `liris docs` for text, spreadsheets and slides. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+Use `liris help` for a short start page and `liris find` to search the commands in plain words. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for recording, music patterns and WAV, BWF, AIFF and FLAC clips, `liris sculpt` for sketches and meshes and `liris docs` for text, spreadsheets and slides. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 [Quickstart](https://nicodes.github.io/liris/start/) · [Example projects](https://nicodes.github.io/liris/workspaces/) · [Task guides](https://nicodes.github.io/liris/guides/) · [Command reference](https://nicodes.github.io/liris/commands/)
 
 ## Find a command
 
-Use `liris commands` for the first 20 entries across the seven workspaces. Filter by workspace, search for words in workspace and verb names, or request the complete `describe` record for each result. Discovery reads no project.
+Describe the task in plain words. The best command comes first, with a summary, its syntax and an example. None of these commands reads a project.
 
 ```sh
-liris commands
-liris commands --query 'slide media' --workspace docs
-liris commands --workspace photo --query print --limit 3 --details
-liris commands --limit 10 --offset 10
+liris help                               # what Liris is and where to start
+liris find crop a photo                  # search the commands of all workspaces
+liris find fade out --workspace audio --limit 3
+liris photo help                         # an example and the commands of one workspace
+liris photo describe crop                # every argument, option and limit of one command
 ```
 
-Each command includes its workspace, verb, syntax and an example. The results are ordered by workspace and verb. All query terms must match. Whitespace, hyphens, underscores and dots separate terms. `total` counts all matches before paging and `count` tells you how many are on this page. Pass `next_offset` as `--offset` until it is null. Page size can range from 1 to 100.
+`find` returns 5 matches, or up to 25 with `--limit`. If several workspaces share a command, it appears once and `also_in` names the others. If you use a wrong verb, the error suggests the right command.
+
+For programs, `liris commands` lists every command as JSON, ordered by workspace and verb. Filter with `--workspace`, or add `--details` for the complete `describe` record of each command. Pass `next_offset` as `--offset` until it is null. The page size is 20 by default and 100 at most.
 
 In Studio, choose **Find command** or press **Ctrl+Shift+K** (**Command+Shift+K** on Mac). Type a few words such as `stack mode`, then use the arrow keys to inspect a match. Choose **Copy usage command** to get its `describe` command, or **Copy example** when available. Replace the sample paths and revision before running it. Linked results can open a control in the active workspace. For example, in Draw, search for `set pattern` and choose **Open Patterns and live effects**. Use **More results** for the next page. If a result needs a different workspace or an unavailable control, you can still copy its command. Searching and opening a control leave the project unchanged.
 
@@ -41,13 +44,15 @@ liris draw inspect lake.json
 liris draw export lake.json lake.svg --if-revision 5
 ```
 
-To work alongside another editor, use the `revision` returned by `inspect` or the last successful edit. Append `--if-revision N` to a project read, export or edit to require that snapshot. The example creates five revisions before exporting. If the saved revision has changed, the CLI reports a conflict before writing output. Inspect the latest state before retrying. A long export uses the snapshot it read at the start.
+A command that writes a file refuses to replace an existing one. Add `--overwrite true` to change, render and look again with the same name. The new file is complete before it replaces the old one. Liris never replaces a project or a file that the same command reads, and a sequence of frames needs a new directory. While a command changes a project, a `.liris-lock` file is beside it. The command removes that file at the end.
 
-Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris draw help` for commands and options.
+To work alongside another editor, use the `revision` returned by `inspect` or the last successful edit. Append `--if-revision N` to a project read, export or edit to require that snapshot. Without the option, a command works on the revision that the project has now. The example creates five revisions before exporting. If the saved revision has changed, the CLI reports a conflict before writing output. Inspect the latest state before retrying. A long export uses the snapshot it read at the start.
+
+Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris draw help` for the list of commands.
 
 Paths are stored as absolute M, L, Q, C and Z commands with local coordinates. `--d` accepts any SVG path data, and `--points` draws a smooth curve through places; see [Draw with points and ink](#draw-with-points-and-ink). Segment indices count every command from zero, including M and Z. Point indices count coordinate pairs within a segment from zero. The last pair is the anchor. Earlier pairs are control points. Set the fill and stroke separately using hex colors or `none`. Use `liris draw describe VERB` for structured command details.
 
-The [Liris documentation site](https://nicodes.github.io/liris/) includes editable projects and examples for all seven workspaces. To update the site, edit the generator and example sources in `docs-src/`. On Linux with Python 3.10 or later, run `python3 docs-src/build.py` after `mise run build`. Review the generated `docs/` directory and run `python3 docs-src/build.py --check` to verify it against a fresh build.
+The [Liris documentation site](https://nicodes.github.io/liris/) includes editable projects and examples for all seven workspaces. To change the site, edit the generator and example sources in `docs-src/`. On Linux with Python 3.10 or later, run `python3 docs-src/build.py` after `mise run build`. It builds and verifies the site in `.artifacts/site`. GitHub publishes the site after each change on `main`.
 
 ## Open Studio
 
@@ -61,7 +66,7 @@ Open the workspace menu in the top left and choose **Canvas** to add or reframe 
 
 Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 
-The project menu can create drawings, import SVG, JPEG, PNG, ORA, PSD, PSB, WAV, BWF, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
+The project menu can create drawings, import SVG, JPEG, PNG, ORA, PSD, PSB, WAV, BWF, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options and `liris studio api` for the HTTP routes.
 
 ### Open the desktop editor
 
@@ -286,7 +291,7 @@ Use `--scene ID` for zero-based local scene frames. A shift stops before an unse
 
 ### Shape the easing between position keys
 
-Select a Draw layer with at least two X or Y keys and choose **Edit position easing**. In the Video easing inspector choose **Curve points** and enter one to eight points. Each time must be strictly inside 0–1 and greater than the preceding time. Progress can range from −0.5 to 1.5. The curve joins the points with straight segments from the fixed start to the fixed end. A midpoint with progress 1.25 moves the object a quarter of the way beyond the destination before it returns to the end key.
+Select a Draw layer with at least two X or Y keys and choose **Edit position easing**. In the Video easing inspector choose **Curve points** and enter one to eight points. Each time must be strictly inside 0–1 and greater than the preceding time. Progress can range from −1 to 2. The curve joins the points with straight segments from the fixed start to the fixed end. A midpoint with progress 1.25 moves the object a quarter of the way beyond the destination before it returns to the end key.
 
 ```text
 liris draw set-key motion.json dot --frame 0 --easing '{"x":{"points":[[0.5,1.25],[0.875,1.02]]}}' --if-revision 4
@@ -1174,7 +1179,25 @@ Use the plan from the preview with the same files, placement IDs and saved revis
 
 In **Linked assets**, place a PNG or JPEG and give it a source ID. The project stores an embedded copy and a source fingerprint. Move the original and the project still opens. To point to an unchanged file under a different name, compare it and choose **Relink all copies**. To replace the pixels, review the selected file and refresh the link.
 
-This example creates two linked copies of one image and updates them together. Python 3 reads the fingerprint from the comparison. Check that comparison before applying it. A changed source or stale project revision invalidates the request.
+A linked picture is also a slot in a template. The slot is a box, and each new picture keeps its proportions in it. With `--fit contain` the whole picture shows. With `--fit cover` no part of the box stays empty: place the layer inside a shape to cut what is too large. `--anchor 0.5,1` puts the picture at the bottom of the box.
+
+```sh
+liris draw new wide.json --width 90 --height 40
+liris draw create wide.json rectangle field --x 0 --y 0 --width 90 --height 40 --fill '#5d8a66'
+liris draw render wide.json wide.png
+liris draw new tall.json --width 40 --height 90
+liris draw create tall.json ellipse tower --x 0 --y 0 --width 40 --height 90 --fill '#b5483a'
+liris draw render tall.json tall.png
+liris draw new card.json --width 200 --height 160
+liris draw create card.json rectangle paper --x 0 --y 0 --width 200 --height 160 --fill '#f4ead4'
+liris draw place-asset-link card.json picture wide.png --source-id hero --x 40 --y 30 --width 120 --height 100 --anchor 0.5,1
+liris draw refresh-asset-link card.json picture tall.png
+liris draw render card.json card.png
+```
+
+The answer to `refresh-asset-link` gives the new position and size. If you move or resize the layer, its new box is the slot. A picture that you stretch to other proportions stays stretched, until you give another `--fit`.
+
+The next example creates two linked copies of one image and updates them together. It compares the new file first, and Python 3 reads the fingerprint from the comparison. With `--source-sha256` a file that changed after the comparison is refused.
 
 ```sh
 liris draw new tile-art.json --width 60 --height 60
@@ -1349,6 +1372,19 @@ liris draw undo cover.json
 Use `--font-file -` to read the font from standard input. To reuse an embedded font by ID, pass the value of `typography.font` from `inspect` as `--font ID`. A batch edit can provide that same `font` ID or the file bytes as a standard base64 string in `font_data`. Use `add_text`, `set_text` and `outline_text` in `apply`.
 
 The position is the top-left of the logical text box. Size is in pixels (0.1 to 1,296, default 32). Set `--tracking` in thousandths of an em (−500 to 5,000, default 0). For multiple lines, separate lines with a newline. Use `--leading` to set the distance between baselines as a multiple of the size (0.5 to 10, default 1.2) and `--align left|center|right` to position shorter lines. Each line is shaped in one direction, with one font for the layer. Use separate layers for mixed styles or directions.
+
+To fill a box, give `--fit-width`, `--fit-height` or both in place of `--size`. Liris takes the largest size at which the letters fit, and `--x` and `--y` are the top left of the box. `--align` gives the horizontal place in the box, and `--vertical top|middle|bottom` the vertical place. `--max-size` keeps short words from becoming too large.
+
+```sh
+liris draw new banner.json --width 720 --height 360
+liris draw add-text banner.json title --text 'Night Ferry' --font-file lettering.ttf --x 60 --y 40 --fit-width 600 --fit-height 120 --align center
+liris draw set-text banner.json title --text 'The last ferry to the islands'
+liris draw render banner.json banner.png
+```
+
+The rule stays in the project, so `set-text` with other words gives a new size in the same box. If you move the layer, the box moves with it. `--size` ends the rule. Text on a path and timed titles do not fit a box.
+
+The answer to `add-text`, `set-text` and `apply` has a `text` list with the size and the `bounds` of the written letters. `inside` names the artboard that contains all letters. It is `null` if a letter is outside every artboard.
 
 Keep the Liris project for editable text. The layer uses vector outlines in `d` and stores the text and settings in `typography`. Use `set-text` to revise the lettering and `set` to change its fill, stroke or dimensions. **Outline text** converts it to an ordinary path for node editing. Undo restores the text layer. SVG exports the shapes of the letters. Opening the exported SVG gives you paths.
 
@@ -1637,7 +1673,56 @@ liris draw render returned-garden.json cloth.png --scale 2
 
 The swatch copies its artwork. Later edits to the original shapes leave it unchanged. To revise every bound fill, use **Place editable copy**, edit that copy, then use **Replace tile artwork**. Use `set-pattern` for tile spacing and `bind-pattern` with a six-number matrix for the placement on one shape. Use `clear-pattern` to restore its solid fill before removing a bound swatch.
 
-Under **Live effects**, add, reorder, bypass or remove drop shadows and Gaussian blur. Read `draw describe add-live-effect` for settings. Effects run in order. SVG export omits bypassed effects, so keep the project to restore them.
+## Add a shadow, a blur or an outline
+
+An effect works on everything that an object draws. The object can be a shape, live text, a picture, a symbol instance or a group. An effect on a group sees one silhouette, so an outline goes around the whole group and one shadow falls from it.
+
+```sh
+liris draw new badge.json --width 420 --height 220
+liris draw apply badge.json - <<'JSON'
+[
+  {"op":"create","kind":"rectangle","id":"sky","x":0,"y":0,"width":420,"height":220,"fill":"#3f7f8c"},
+  {"op":"create","kind":"ellipse","id":"left","x":70,"y":70,"width":120,"height":90,"fill":"#f4b860"},
+  {"op":"create","kind":"ellipse","id":"right","x":230,"y":60,"width":120,"height":100,"fill":"#e2725b"},
+  {"op":"create","kind":"path","id":"wire","points":"150,110@0 210,60@9 270,110@0","fill":"none","stroke":"#26343a"},
+  {"op":"group","id":"badge","members":["left","right","wire"]}
+]
+JSON
+liris draw add-live-effect badge.json badge --kind outline --width 8 --color '#fff6e0'
+liris draw add-live-effect badge.json badge --kind drop-shadow --x 0 --y 6 --blur 10 --opacity 0.45
+liris draw render badge.json badge.png
+```
+
+Effects run in order: here the shadow falls from the outlined group. The numbers use the pixels of the parent, so a scaled object keeps the width of its outline. Read `draw describe add-live-effect` for the settings. In Studio, open **Projects → Patterns and live effects** and choose **Live effects** to add, reorder, bypass or remove them. SVG export omits bypassed effects, so keep the project to restore them.
+
+## Place an object by name
+
+An object keeps the same place on the page when you move it in the paint order. Use the names of other objects:
+
+```sh
+liris draw new mug.json --width 320 --height 240
+liris draw create mug.json rectangle table --x 0 --y 170 --width 320 --height 70 --fill '#8a5a3b'
+liris draw create mug.json path cup --points '90,60* 210,60* 200,190 150,204 100,190 z' --fill '#e8dcc4' --stroke '#2b2320' --stroke-width 6
+liris draw create mug.json rectangle wall --x 0 --y 0 --width 320 --height 170 --fill '#c9d8d2' --to back
+liris draw create mug.json path shade --points '165,40* 230,40* 230,220* 140,220* 178,130' --fill '#b9a88a' --inside cup
+liris draw create mug.json path stripe --points '80,110 150,122 220,110' --fill none --stroke '#b5483a' --stroke-width 14 --inside cup
+liris draw create mug.json path handle --points '205,90@1 256,110@1.3 202,160@1' --fill none --stroke '#2b2320' --stroke-width 12 --below cup
+liris draw reorder mug.json stripe --below shade
+liris draw render mug.json mug.png
+```
+
+| Option | Place |
+| --- | --- |
+| `--above ID`, `--below ID` | Next to that object, in the same group. |
+| `--to front`, `--to back` | The end of its group. |
+| `--index N` | Behind it are N objects of its group. A group counts as one object. |
+| `--inside GROUP` | Into a group. Without another option it goes to the front. |
+| `--inside SHAPE` | Into a shape, which cuts it to its outline. |
+| `--inside page` | Out of all groups. |
+
+`reorder` takes them for a layer or a group. `create`, `add-text`, `text-on-path`, `duplicate` and `group` take them too, and so do the same operations in a batch, for example `"inside":"cup"`.
+
+A shape with content keeps its fill below the content and its stroke above it. There is one outline to change: edit the points of `cup` and the shade follows. Liris makes a group for the shape and its content, here `cup-inside`. Use that name to transform or hide them together. In the paint order, `cup` stands for the whole.
 
 ## Group, transform and clip
 
@@ -1822,9 +1907,22 @@ The command replaces two unlocked, visible top-level layers with a selected, edi
 
 Each path input can have up to 128 commands and 64 KiB of path data. A combination can have up to 16,384 edges after splitting at intersections. The resulting path can have up to 4,096 commands and 512 KiB of data. Unfilled paths must close their contours. Empty results, unsupported stroke transforms and geometry too small at the working precision return an error without saving the change.
 
-## Bend a shape with an envelope
+## Bend a shape, a word or a group
 
-Select a solid rectangle, ellipse or path in Draw. Choose **Make envelope** and turn on **Mesh controls**. Drag a point or enter its coordinates. A corner or edge handle changes the curvature. You can still edit the source path. SVG and PNG exports show the warped artwork.
+An envelope bends everything in it with one mesh: a shape, live text or a whole group. `--bend` makes an arch. The number is the height of the arch as a part of the width, and a negative number hangs the middle down.
+
+```sh
+liris draw new sign.json --width 520 --height 240
+liris draw create sign.json rectangle board --x 40 --y 130 --width 440 --height 70 --fill '#b5483a' --stroke '#2b2320' --stroke-width 5
+liris draw create sign.json path wave --points '70,165@2 150,145@7 260,185@7 370,145@7 450,165@2' --fill none --stroke '#f4ead4'
+liris draw group sign.json banner board wave
+liris draw make-envelope sign.json banner --bend 0.2
+liris draw render sign.json sign.png
+```
+
+The members stay editable. Change the words of a text in the group, and the new words fill the same arch. A stroke keeps its width. Effects on the group follow the bent artwork. Pictures, symbols, pattern fills and animated members cannot bend. To move a bent sign in time, animate its group.
+
+For another form, move the points of the mesh. In Studio, select a rectangle, ellipse, path or text in Draw. Choose **Make envelope** and turn on **Mesh controls**. Drag a point or enter its coordinates. A corner or edge handle changes the curvature. You can still edit the source path. SVG and PNG exports show the warped artwork.
 
 ```sh
 liris draw new ribbon.json --width 240 --height 180
@@ -1840,7 +1938,7 @@ liris draw undo ribbon.json --if-revision 6
 liris draw expand-envelope ribbon.json banner --if-revision 7
 ```
 
-Choose one to four rows and columns of patches. Points start at zero and run left to right, then top to bottom. Coordinates are in drawing units before layer and group transforms. Mesh edits that collapse or fold a patch are refused. **Release envelope** recovers the editable source. **Expand envelope** keeps the warped outline as a regular path. The feature requires static artwork without strokes, gradients or effects.
+Choose one to four rows and columns of patches. Points start at zero and run left to right, then top to bottom. Coordinates are in drawing units before layer and group transforms. Mesh edits that collapse or fold a patch are refused. **Release envelope** recovers the editable source. **Expand envelope** keeps the warped outline as a regular path. Studio shows bent groups, but only the commands edit the mesh of a group.
 
 ## Keep a compound editable in Draw
 
@@ -2680,7 +2778,7 @@ Import accepts one DTCG JSON collection up to 8 MiB. Use opaque sRGB values, `#R
 
 ## Render a PNG
 
-Draw, Canvas, Photo and Video use the same renderer. Choose a scale from 1 to 8 in whole numbers. Each raster dimension is rounded to the nearest pixel after scaling, with halves rounded up. For example, a 31.25 × 20.25 frame produces 31 × 20 pixels at scale 1 and 63 × 41 at scale 2. The outermost pixel can include artwork just beyond the fractional edge. Animated PNGs and frame sequences follow the same rule. The background is transparent unless you specify a solid hex color.
+Draw, Canvas, Photo and Video use the same renderer. Choose a scale from 0.1 to 8. A scale below 1 gives a small draft. Each raster dimension is rounded to the nearest pixel after scaling, with halves rounded up. For example, a 31.25 × 20.25 frame produces 31 × 20 pixels at scale 1 and 63 × 41 at scale 2. The outermost pixel can include artwork just beyond the fractional edge. Animated PNGs and frame sequences follow the same rule. The background is transparent unless you specify a solid hex color.
 
 ```sh
 liris draw render lake.json lake.png --scale 2
@@ -2691,7 +2789,7 @@ In Draw and Canvas, open the arrow next to **Export SVG**. In Photo, choose **Ex
 
 A solid rectangle that stays aligned to the pixel axes can be thinner than one output pixel. Its fill opacity accounts for how much of each pixel it covers. The original vector dimensions are preserved.
 
-The scaled raster can have up to 9,000,000 pixels, with neither dimension exceeding 16,384 pixels. The estimated raster surface budget is 128 MiB including isolated groups and masks. For hue, saturation, color and luminosity blends, extra compositing passes can cover up to 36 million pixels per frame, counting clipping separately. Encoded output is limited to 32 MiB. Use `liris draw describe render` to inspect the limits.
+The scaled raster can have up to 9,000,000 pixels, with neither dimension exceeding 16,384 pixels. The estimated raster surface budget is 1 GiB including isolated groups and masks. For hue, saturation, color and luminosity blends, extra compositing passes can cover up to 36 million pixels per frame, counting clipping separately. Encoded output is limited to 32 MiB. Use `liris draw describe render` to inspect the limits.
 
 ## Render a JPEG
 
@@ -2786,11 +2884,27 @@ liris photo export montage.json montage.svg
 
 For a JPEG file, use `liris photo import portrait.json photo.jpg` or `liris photo place montage.json portrait photo.jpeg --x 0 --y 0`. Liris recognizes `.jpg` and `.jpeg` regardless of case. For JPEG data on standard input, use `-` with `--format jpeg`. Both import and placement also accept `--format jpg`.
 
-Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It applies EXIF orientation, including mirrored orientations, before placing the pixels. It stores a normalized PNG and discards the original metadata. Use images prepared for sRGB. CMYK, YCCK and embedded ICC profiles are unsupported. To export edited pixels, choose PNG or JPEG, or use OpenRaster for editable layers.
+To build a page with many pictures, place them in one batch with shapes, groups and keys. `apply` takes the JSON array itself, a file or `-`. The order of the changes is the order of the layers.
 
-Use static 8-bit RGB or RGBA PNGs in sRGB. Liris treats untagged images as sRGB and rejects embedded ICC profiles, cICP tags and animation. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. Visible images together can use up to 36 million source pixels per render, counting each placement.
+```json
+[
+  {"op":"create","id":"ground","kind":"rectangle","x":0,"y":0,"width":1280,"height":720,"fill":"#1d2a38"},
+  {"op":"place_image","id":"badge","source":"badge.png","x":48,"y":36},
+  {"op":"place_image","id":"badge-small","source":"badge.png","x":900,"y":36,"width":120}
+]
+```
 
-Liris embeds each distinct normalized PNG once across the project and its history. The asset pool allows up to 128 ordinary images and 1,024 additional PNGs used only for footage, with a combined limit of 72 million source pixels. The project size limit still applies. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
+```text
+liris photo apply montage.json page.json
+```
+
+`source` is a PNG or JPEG file. A relative path starts at the folder where you run the command. Without `width` and `height` the picture keeps its native size. With one of them the other follows. `above`, `below`, `to` and `inside` place the picture among the other objects by name. Layers with the same file share its pixels in the project.
+
+Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It applies EXIF orientation, including mirrored orientations, before placing the pixels. It stores a normalized PNG and discards the original metadata. If the file has an ICC profile, Liris converts the colors to sRGB. CMYK and YCCK are unsupported. To export edited pixels, choose PNG or JPEG, or use OpenRaster for editable layers.
+
+Use any static PNG. Liris stores it as 8-bit RGBA in sRGB. If the file declares another color space, such as Display P3 or linear light, Liris converts the colors. Frames that FFmpeg writes from ordinary video keep their pixels. A picture with HDR color (PQ or HLG) is refused, because it needs a tone curve first. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. The images that one frame shows can have up to 360 million source pixels, counting each placement. Liris draws an image that is much smaller than its source from a reduced copy, and skips images outside the frame, so large cut-outs do not make a film slow.
+
+Liris embeds each distinct normalized PNG once across the project and its history. The asset pool allows up to 128 ordinary images and 1,024 additional PNGs used only for footage, with a combined limit of 312 million source pixels. The project size limit still applies. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
 
 ### Correct radial lens distortion
 
@@ -3431,7 +3545,7 @@ liris video undo scene.json
 
 At frame 9 the badge is at (56,36) with opacity 0.625. By default, each channel interpolates linearly between its own keys and holds the closest value beyond them. A channel without keys uses its base value. X and Y use the layer's local coordinates before its transform. The CLI accepts opacity from 0 to 1. Studio displays it as a percentage.
 
-Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key or an explicit layer range fails. Frame count and key indices stay fixed when changing only the rate.
+Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. The ID can also be a group. The whole group then moves, turns, scales and fades as one. Its `x` and `y` keys are offsets from its saved place, and its anchor is the centre of its members unless a key sets it. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key or an explicit layer range fails. Frame count and key indices stay fixed when changing only the rate.
 
 These timeline commands also work in Draw. Use `sample` and `render --frame` for an evaluated frame. Ordinary inspection, SVG export and PNG rendering without a frame use base artwork. Save the project file to keep the animation.
 
@@ -3566,7 +3680,7 @@ liris video render scene.json timed.png --format apng
 
 Use `--ease` for all values supplied by the same command. Use `--easing` instead for a map of specific channels. A map can also update an existing key without resending its value. Use the same `easing` object in a `set_key` batch edit. Omitting a curve preserves its current setting. Setting `linear` clears it. Removing a key removes its outgoing curve.
 
-Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]` between 0 and 1. The horizontal axis represents elapsed time and the vertical axis represents progress toward the next value.
+Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. `back-out` goes past the next value and comes back, `back-in` first moves away, and `back-in-out` does both. `spring` swings around the next value until it is still, and `bounce-out` bounces on it. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]`. The X values are elapsed time, from 0 to 1. The Y values are progress toward the next value, from −1 to 2. Below 0 and above 1 the value goes past its keys. Opacity stays from 0 to 1, and a scale that ends at 0 stops there. Shape tweens and motion paths need progress from 0 to 1.
 
 ### Paste selected Video animation keys
 
@@ -3864,11 +3978,11 @@ liris video render studio-rig.json mid-rig.png --frame 6
 liris video render studio-rig.json full-rig.png --format apng
 ```
 
-Mask coordinates are relative to the layer. A track matte uses a second picture layer’s alpha or luminance and can invert that value. Choose a different layer without its own matte. Use top-level picture layers outside symbols and multicamera groups. Key interpolation supports linear changes and holds. The camera is front-facing and the light is uniform. Use `read-motion` to inspect the stored settings and the values evaluated for a single frame.
+Mask coordinates are relative to the layer. A track matte uses a second picture layer’s alpha or luminance and can invert that value. Choose a different layer without its own matte. Each effect also works on a group, a symbol or a composition, at any depth, and treats it as one picture. Clip masks and multicamera layers have no effects of their own. Key interpolation supports linear changes and holds. The camera is front-facing and the light is uniform. Use `read-motion` to inspect the stored settings and the values evaluated for a single frame.
 
 ### Animate a formula and save a render job
 
-Open **Video → Expressions and renders** with a timeline. Choose a layer and set a formula for X, Y, opacity or blur. Set a blur radius before attaching a formula to it. Use `value` for the underlying property, `frame` for the frame number and `time` for seconds. Opacity runs from zero to one. Formulas use arithmetic, `pi`, `sin`, `cos`, `abs`, `min`, `max` and `clamp`.
+Open **Video → Expressions and renders** with a timeline. Choose a layer and set a formula for X, Y, opacity or blur. Set a blur radius before attaching a formula to it. Use `value` for the underlying property, `frame` for the frame number and `time` for seconds. Opacity runs from zero to one. A blur or a formula also works on a group or a composition as one picture. Formulas use arithmetic, `pi`, `sin`, `cos`, `abs`, `min`, `max` and `clamp`.
 
 ```sh
 liris video new blink.json --width 128 --height 72
@@ -3890,6 +4004,9 @@ liris video list-renders blink.json
 Choose **Export video** in Video or the arrow beside **Export SVG** in Draw to download a still PNG or JPEG, animated PNG (APNG), GIF or WebP. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
 
 ```sh
+liris video render scene.json movie.mp4
+liris video render scene.json draft.mp4 --scale 0.5 --step 2
+liris video render scene.json shot.png --format contact-sheet --from 0 --to 119
 liris video render scene.json frame-9.jpg --frame 9 --quality 95
 liris video render scene.json motion.png --format apng
 liris draw render scene.json badge.webp --from 6 --to 11 --direction ping-pong --loop 3
@@ -3906,7 +4023,13 @@ GIF stores one image per frame with a palette of up to 256 colors. A transparent
 
 GIF delays use hundredths of a second. Liris rounds the accumulated time at each frame boundary. Above 50 fps, GIF keeps every frame and plays at 50 fps, so the animation lasts longer. Use APNG for the original speed. GIF accepts a play count of 0 for continuous playback or 1 through 65,536 for a finite number of plays.
 
-A movie export accepts up to 1,024 frames. Other animated exports accept up to 600 frames. Both have limits of 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. GIF and APNG files are limited to 32 MiB each. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data and blend processing. Each additional pixel processed for hue, saturation, color or luminosity counts as one byte toward that budget. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo accepts JPEGs, static PNGs and layered OpenRaster files.
+MP4, ProRes and PNG sequence exports have no limit of length when you write to a file. Only the usual limits for one PNG frame apply. Motion JPEG MOV files, and any movie written to standard output or downloaded from Studio, are limited to 32 MiB. A render that takes longer than ten seconds reports its progress as JSON lines on standard error.
+
+Liris draws the frames of movies, sequences and contact sheets on several threads. The default is half of the processor cores. Use `--jobs N` to change it. The result does not depend on it.
+
+To check a draft faster, use a scale below 1, such as `--scale 0.5`. Add `--step N` to draw only each Nth frame of a movie or a sequence. A movie holds each drawn frame, so its length and its sound stay correct. For a look at a whole shot in one picture, use `--format contact-sheet` with a PNG or JPEG file. It shows 12 frames, evenly spread from the first to the last, with the frame number and the time under each. Use `--count` for 1 to 64 frames, and `--columns` or `--scale` for another layout.
+
+GIF, APNG, WebP, sprite sheet and Lottie exports keep all frames in memory. They accept up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. If a range is too long, the error names the last frame that fits. GIF and APNG files are limited to 32 MiB each. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data and blend processing. For movies and sequences this budget applies to each frame. Each additional pixel processed for hue, saturation, color or luminosity counts as one byte toward that budget. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo accepts JPEGs, static PNGs and layered OpenRaster files.
 
 ### Export a sprite sheet and frame map
 
@@ -3993,7 +4116,7 @@ liris video move-span edit.json closeup --start 7
 liris video sample edit.json --frame 7
 ```
 
-Use 2 to 1,024 same-size PNGs. Names must share a prefix and finish with consecutive numbers before the PNG extension. Frame numbers can start anywhere. The order is numeric, so `shot9.png` precedes `shot10.png`. The whole run must fit the timeline at one image per frame. The input files together and the unique normalized images each have a 16 MiB limit. The combined decoded area can be at most 72 million pixels, subject to the shared project asset limits.
+Use 2 to 1,024 same-size PNGs. Names must share a prefix and finish with consecutive numbers before the PNG extension. Frame numbers can start anywhere. The order is numeric, so `shot9.png` precedes `shot10.png`. The whole run must fit the timeline at one image per frame. The input files together and the unique normalized images each have a 16 MiB limit. The pictures together can have 240 million pixels, for example 260 pictures of 1280 × 720. For a longer film, use `place-recording`. It links the file and has no such limit.
 
 The project embeds its frames, so moving the source directory is safe after placement. Inspect `raster.sequence.frames` for the ordered image IDs and `raster.sequence.start` for the timeline position of the first source image. A trimmed sequence can move far enough left that its source starts before zero. Use `sample` to read the displayed image ID in `raster.frame_asset` at an active frame. The base artwork uses the first image.
 
@@ -4046,7 +4169,7 @@ The corner moves from (9, 13) to (34, 21). The final key offsets that movement b
 
 At 30 frames per second, a 900-frame image sequence lasts 30 seconds. For numbered PNGs in a folder called `beacon`, first make a timeline of that length, then use `liris video place-sequence project.json shot beacon`. Scrub to frame 899 in Studio or render it with `liris video render project.json last.png --frame 899`.
 
-Clip length and decoded pixel count are separate limits. A small 320 × 180 shot of 900 frames uses 51,840,000 decoded pixels. The same number of frames at 640 × 360 exceeds the 72 million pixel budget. The compressed size must also fit. Use smaller source images or split large material into separate projects.
+Clip length and decoded pixel count are separate limits. A 640 × 360 shot of 900 frames has 207,360,000 decoded pixels. The same number of frames at 1280 × 720 exceeds the limit of 240 million pixels. A slower speed repeats pictures and does not count them again. The compressed size must also fit. Use smaller source images or split large material into separate projects.
 
 ### Join a continuous footage cut
 
@@ -4101,13 +4224,13 @@ liris audio place scene.json voice source.wav --start 0
 
 Positions count sample frames from zero, including the start and excluding the end. Trimming preserves the source. Use `--locked true` with `set-clip` to protect a clip and `--locked false` alone to unlock it. Gain ranges from −144 to +36 dB. The stereo mix centers mono clips at −3 dB per channel. Bounce defaults to the start of the project through the end of the longest clip or pattern arrangement, including silence. Use `-` for WAV, BWF, AIFF or FLAC input on standard input or bounce output on standard output. GIFs and animated PNGs are silent.
 
-Use mono or stereo WAV, BWF, AIFF or FLAC files up to 16 MiB, all at the same rate of 44.1 or 48 kHz. You can mix signed 16-bit PCM, signed 24-bit PCM and 32-bit IEEE float clips. Float samples must be finite. Extensible WAV input requires matching valid and container bit counts and a standard mono or stereo channel mask or an unspecified mask.
+Use mono or stereo WAV, BWF, AIFF or FLAC files up to 1 GiB, all at the same rate of 44.1 or 48 kHz. You can mix signed 16-bit PCM, signed 24-bit PCM and 32-bit IEEE float clips. Float samples must be finite. Extensible WAV input requires matching valid and container bit counts and a standard mono or stereo channel mask or an unspecified mask.
 
-Projects embed audio and accept up to 128 clips within the 32 MiB project limit. The last clip or bounce must end by sample frame 8,388,597.
+A project accepts up to 128 clips. Up to 4 MiB of sound stays inside the project file. Larger sounds are WAV files in a folder next to it: `song.json` has the folder `song.json.liris-media`. Move or copy the two together. Liris removes a sound from the folder when no clip and no Undo step uses it. The last clip or bounce must end by sample frame 86,400,000, which is 30 minutes at 48 kHz.
 
 Liris detects the file format from its contents. It reads PCM from AIFF and accepts AIFF-C with a version chunk and these encodings. Use `NONE` for big-endian PCM, `sowt` for little-endian PCM, or `fl32` and `FL32` for float. Liris embeds the original sample values as WAV. Broadcast Wave metadata stays on the clip.
 
-Use native FLAC for lossless 16-bit or 24-bit integer audio. Liris checks frame integrity and the audio checksum when present. The decoded WAV asset must fit within 16 MiB. Ogg FLAC, cover art and tags are outside this import workflow. A mono 24-bit WAV may omit the final padding byte if its declared size and all samples are intact.
+Use native FLAC for lossless 16-bit or 24-bit integer audio. Liris checks frame integrity and the audio checksum when present. The decoded WAV asset must fit within 1 GiB. Ogg FLAC, cover art and tags are outside this import workflow. A mono 24-bit WAV may omit the final padding byte if its declared size and all samples are intact.
 
 ### Record a take
 
@@ -4283,13 +4406,7 @@ liris audio place session.json backing source.wav --start 2400
 liris audio bounce session.json - --format aiff --bit-depth 32f > stereo.aifc
 ```
 
-A stereo audio export can contain up to 32 MiB. FLAC uses the same sample frame limits as WAV at 16 or 24 bits. The encoded file must also fit within 32 MiB. Use WAV or AIFF-C for 32-bit float. If a mix exceeds the limit, select a shorter range or choose a lower bit depth.
-
-| Bit depth | CLI value | WAV sample frames | AIFF sample frames |
-| --- | --- | ---: | ---: |
-| 16-bit PCM | `16` | 8,388,597 | 8,388,594 |
-| 24-bit PCM | `24` | 5,592,398 | 5,592,396 |
-| 32-bit float | `32f` | 4,194,297 | 4,194,293 |
+A stereo audio export can hold a complete session of 30 minutes at each depth. The CLI values for the depth are `16`, `24` and `32f`. FLAC accepts 16 or 24 bits. Use WAV or AIFF-C for 32-bit float.
 
 ### Remove quiet sections without shifting the take
 
@@ -4382,6 +4499,55 @@ liris audio review-stereo-mix session.json --from 48000 --to 96000 --if-revision
 ```
 
 The range includes its first sample and excludes its end. The review uses the saved stereo master mix, including routing, processing and automation. A request covers up to eight seconds and reports windows of 50 to 1000 milliseconds. The mono signal is the arithmetic mean of the left and right samples. Correlation is a normalized zero-lag comparison and is unavailable in a window with a digitally silent channel. Sample peaks above full scale describe the rendered samples. Metering and audition leave the saved project untouched.
+
+### Measure a mix without hearing it
+
+`analyze` answers the questions that you normally answer by ear. Give it a project, or a WAV, AIFF or FLAC file. It changes nothing.
+
+```sh
+liris audio analyze song.json --png song.png
+liris audio analyze song.json --track beats:3 --from bar:5 --to bar:9
+liris audio analyze mix.wav --bpm 120
+liris audio analyze mix.wav --bpm 120 --since mix-before.wav
+```
+
+Read `warnings` first. It names problems in words: clipping, clicks, a cut end, silences, a track that other tracks hide, a written note that has no tone, sound that a phone speaker cannot play, and loss in mono. The rest is numbers:
+
+- `loudness` holds the integrated loudness, the loudness range, the loudest 3 seconds and 400 ms, and the true peak. They follow ITU-R BS.1770 and EBU R 128. `lufs` is null for a sound that is shorter than 400 ms.
+- `levels` has one row for each bar: loudness, the level below 200 Hz, up to 2 kHz and above, and the strongest pitches without their overtones. Without a tempo there is one row for each second. A long program joins 2, 4 or more bars, so there are at most 40 rows.
+- `hits` compares the starts that can be heard with the written notes and clips. `off_ms` lists starts that are more than 12 ms early (negative) or late. For a sound file with `--bpm`, it compares with the nearest sixteenth.
+- `tracks` has the level of each mixer channel after its fader, and before its bus and the master. `hidden_percent` counts the rows in which other tracks cover at least three quarters of its sound.
+- `changes` appears with `--since`. It says where the sound differs from an earlier project or file, how much louder it is, which rows changed, and which hits are new or lost.
+
+Times are seconds, `bar:9`, or `bar:9:2.5` for a beat in that bar. Bars and beats count from one. A pitch such as `A3+14c` is 14 cents sharp, and `C4` is MIDI key 60. A full-scale sine in both channels is 0 dB.
+
+`--track` measures one channel instead of the mix, with its own hits and pitches. `--full true` adds octave bands, the loudest track in each band, every hit, every bar and up to six pitches. `--png` draws one picture: pitch over time with bars, hits and clicks, then the level, then one lane for each track with a red line where it is hidden. It replaces an existing PNG at that path. A range can hold up to 30 minutes.
+
+The measurement of hidden tracks is an estimate. It compares the energy in thirds of an octave, and it counts a sound as covered when the other tracks are at least 6 dB stronger there.
+
+### Master a mix to a loudness
+
+Video sites and broadcasters play sound at a fixed loudness. Give `bounce` that number, and it finds the gain and limits the peaks.
+
+```sh
+liris audio bounce song.json song.wav --loudness -14 --true-peak -1
+liris audio export-stems song.json song-stems.zip --loudness -14 --true-peak -1
+liris audio analyze song.wav
+```
+
+`--loudness` is the integrated loudness in LUFS, as ITU-R BS.1770 defines it. Common targets are -14 for online video, -16 for speech and -23 for European broadcast. `--true-peak` is the ceiling in dB, and -1 is the default. Use one of the two options or both. With only `--true-peak`, the level stays and the limiter catches the peaks. The saved project does not change.
+
+The report has `mastering`, with values that are measured on the result: `lufs`, `true_peak_db`, the `gain_db` that was added, `limited_percent` of the time, and `largest_reduction_db`. Read its `warnings`. A reduction above 6 dB can be heard. Then lower the loudest sound in the mix, or choose a lower target. An M4A can add up to about 1 dB to the peaks, so use a ceiling of -2 for it.
+
+The limiter looks 5 ms ahead, and it moves both sides together. Stems get the same gain as the complete mix at each moment. If you add the stems, you get the mastered mix. Use `32f`, which is the default for stems.
+
+For one track or bus, use a compressor insert. It lowers the sound above its threshold: a ratio of 3 leaves a third of the excess. `output_db` brings the level back.
+
+```sh
+liris audio set-mix-track song.json beats:1 --inserts '[{"effect":{"kind":"compressor","threshold_db":-20,"ratio":4,"attack_ms":10,"release_ms":150,"output_db":4}}]'
+```
+
+A compressor reacts to the sum of its input, so stems with an active compressor do not add up. Bypass it before you export stems.
 
 ### Find transients in a saved clip
 
@@ -4528,7 +4694,7 @@ liris audio edit-arrangements session.json --spec "$edit" --if-revision 1
 liris audio edit-arrangements session.json --spec '{"action":"select","id":"main"}' --if-revision 2
 ```
 
-Each arrangement has its own placements, including trims, mutes and held-note splits. Patterns, tempo, instruments, mixer and recorded audio are shared. To change notes in just one arrangement, first use **Make pattern unique** on the placement. An empty active arrangement contributes no notes to playback or song MIDI. Explicitly exporting one pattern from the MIDI menu still works. The first arrangement edit preserves any first pattern that played implicitly by creating an equivalent placement in Main. You can keep up to eight arrangements and 512 placements in total. A pattern in use by any arrangement and the last arrangement cannot be deleted. This applies to Audio projects without a Video timeline or Episode.
+Each arrangement has its own placements, including trims, mutes and held-note splits. Patterns, tempo, instruments, mixer and recorded audio are shared. To change notes in just one arrangement, first use **Make pattern unique** on the placement. An empty active arrangement contributes no notes to playback or song MIDI. Explicitly exporting one pattern from the MIDI menu still works. The first arrangement edit preserves any first pattern that played implicitly by creating an equivalent placement in Main. You can keep up to eight arrangements and 4,096 placements in total. A pattern in use by any arrangement and the last arrangement cannot be deleted. This applies to Audio projects without a Video timeline or Episode.
 
 ### Split an authored pattern without interrupting held notes
 
@@ -4653,11 +4819,11 @@ liris audio bounce groove.json groove.wav
 
 Note and placement positions count ticks from zero. A quarter note lasts 96 ticks, a sixteenth lasts 24 and a bar of 4/4 lasts 384. The example produces four seconds at 120 BPM. Swing delays the second sixteenth of each pair by up to eight ticks. At 50% the hat moves from tick 24 to tick 28 in each bar. Only exact offbeats move. Notes must fit in their pattern before swing. A delayed note can ring across a placement boundary until the arrangement ends.
 
-Tempo accepts 10 to 522 BPM. CLI swing and velocity run from 0 to 1. Studio shows percentages. Pan ranges from −1 on the left to 1 on the right. Keys and bass use MIDI pitches 0 to 127, with 69 for A at 440 Hz. The three drum sounds have fixed timbres. All five voices are synthesized locally. Note IDs belong to their pattern. Inspect `audio.sequence` for the saved patterns, notes and placements.
+Tempo accepts 10 to 522 BPM. CLI swing and velocity run from 0 to 1. Studio shows percentages. Pan ranges from −1 on the left to 1 on the right. Keys and bass use MIDI pitches 0 to 127, with 69 for A at 440 Hz. The three drum sounds have fixed timbres. All five voices are synthesized locally. Define more voices with names of your own, as “Design an instrument and test one note” shows. Note IDs belong to their pattern. Inspect `audio.sequence` for the saved patterns, notes and placements.
 
 Without placements, the first pattern plays. Once you place a pattern, all unmuted placements play alongside recorded clips. Overlapping sounds mix together. Use `set-placement` to move or mute one occurrence. CLI tracks 0 through 15 correspond to tracks 1 through 16 in Studio. Remove placements before removing a pattern. A new sequence uses the existing project sample rate or starts at 48 kHz.
 
-A sequence holds up to 32 patterns of 1 to 16 bars each, 4,096 notes in total and 128 placements. Playback allows up to 65,536 sounding notes after repetition and 32 million sample frames summed over those notes. The project audio duration limit also applies. WAV, AIFF and QuickTime mixes include the sequence. OTIO and FCPXML exports reject projects containing patterns.
+A sequence holds up to 128 patterns of 1 to 16 bars each, 4,096 notes in total and 1,024 placements. Playback allows up to 65,536 sounding notes after repetition and 4 billion sample frames summed over those notes, which is 23 hours at 48 kHz. The project audio duration limit also applies. WAV, AIFF and QuickTime mixes include the sequence. OTIO and FCPXML exports reject projects containing patterns.
 
 ### Process a track in an external plug-in host
 
@@ -4806,7 +4972,27 @@ liris audio read-mixer automate.json
 liris audio bounce automate.json room-return.wav --end 48000 --bit-depth 24
 ```
 
-Set `--output` to `master`, `bus:room` or `none`. A pre-fader send taps the signal after the channel inserts and before gain, pan, filtering and echo. Mute silences the sends too. Each send list or insert list replaces the previous one. Pass `[]` to clear a list. The four built-in inserts adjust gain, invert polarity, delay samples or rectify the signal. Use linear processing when you need stems that add back up to the mix. Disconnect references before removing a bus.
+Set `--output` to `master`, `bus:room` or `none`. A pre-fader send taps the signal after the channel inserts and before gain, pan, filtering and echo. Mute silences the sends too. Each send list or insert list replaces the previous one. Pass `[]` to clear a list. The built-in inserts adjust gain, invert polarity, delay samples, rectify, compress or reverberate the signal. Use linear processing when you need stems that add back up to the mix. Disconnect references before removing a bus.
+
+### Put tracks in a room with a reverb
+
+A `reverb` insert goes on a bus. The tracks send to the bus, and each send level says how far away its track sounds.
+
+```sh
+liris audio add-mix-bus song.json hall --name Hall
+liris audio set-mix-track song.json bus:hall --inserts '[{"effect":{"kind":"reverb","t60":2.8,"pre_delay_ms":25,"damping_hz":5000,"wet_db":0}}]'
+liris audio set-mix-track song.json beats:1 --sends '[{"bus":"hall","gain_db":-10}]'
+liris audio analyze song.json --track bus:hall
+```
+
+- `t60` is the time in seconds in which the tail falls by 60 dB. A room has about 0.5, a hall 2 and a cathedral 6.
+- `damping_hz` is the frequency that falls in half of that time. A lower value sounds darker and further away.
+- `pre_delay_ms` is the silence before the reverb. 20 to 40 keeps a hit clear. `size` from 0.2 to 3 changes the distance between the echoes.
+- `low_cut_hz` keeps low drums and bass out of the reverb.
+- With `wet_db` 0, a steady sound comes back as loud as it goes in. A short hit comes back quieter.
+- `dry` is 0 on a bus. Set it to 1 if you put the reverb directly on a track.
+
+The same project always gives the same reverb, and nothing in it moves. So stems with a reverb still add up to the mix. A tail stops at the end of the program. Add an empty bar if you need it.
 
 ### Export MIDI or separate WAV stems
 
@@ -4825,13 +5011,57 @@ The default `--split voice` writes a type 1 file with a tempo track and a track 
 
 Stems cover the same sample range as the stereo bounce. Start is inclusive and end is exclusive. Each recorded clip has its own stereo WAV. Sequenced notes are grouped by instrument voice or, with `--group track`, by playlist track. Without placements the first pattern uses track 0. Track filenames use the one-based numbers shown in Studio. The ZIP includes `manifest.json` with the sample rate, depth, common range and filenames mapped to clip IDs, voice names or zero-based tracks.
 
-Line up all files at the same start. Muted sources contribute silence. Stems include gain, pan and fades. Use the default `32f` to preserve headroom when recombining. Integer stems at 16 or 24 bits round and clip independently. Each WAV can be up to 32 MiB, all WAVs together up to 128 MiB and the compressed ZIP up to 64 MiB. Shorten the range to export longer projects in parts. Use `-` for binary MIDI or ZIP on standard output.
+Line up all files at the same start. Muted sources contribute silence. Stems include gain, pan and fades. Use the default `32f` to preserve headroom when recombining. Integer stems at 16 or 24 bits round and clip independently. All WAVs together can have up to 2 GiB. Shorten the range to export longer projects in parts. Use `-` for binary MIDI or ZIP on standard output.
+
+### Design an instrument and test one note
+
+A note names its voice. `kick`, `snare`, `hat`, `bass` and `keys` always have a sound. Any other name works after you define its instrument, and a project can hold 64 of them. An instrument is one JSON value: up to 32 layers of waves and noise that share an envelope, a filter, a pitch fall and a vibrato.
+
+Save this bell as `bell.json`:
+
+```json
+{
+  "gain_db": -14,
+  "layers": [
+    {"wave": "sine", "ratio": 0.5, "db": -8, "t60": 7},
+    {"wave": "sine", "t60": 4},
+    {"wave": "sine", "ratio": 1.2, "db": -4, "t60": 2.6, "cents": 3},
+    {"wave": "sine", "ratio": 2, "db": -3, "t60": 1.8},
+    {"wave": "sine", "ratio": 2.7, "db": -9, "t60": 0.9},
+    {"wave": "noise", "db": -20, "t60": 0.03, "band_hz": [3000, 9000]}
+  ],
+  "amp": {"attack_ms": 0, "ring": true}
+}
+```
+
+Test one note before you write a song with it. Then give the instrument a name and play it.
+
+```sh
+liris audio test-instrument bell.json --key 69
+liris audio new chimes.json
+liris audio set-instrument chimes.json bell bell.json
+liris audio add-pattern chimes.json loop --bars 2
+liris audio add-note chimes.json loop first --voice bell --start 0 --key 69
+liris audio add-note chimes.json loop second --voice bell --start 192 --key 64 --velocity 0.5
+liris audio test-instrument chimes.json bell --key 64 --velocity 0.5 --wav bell.wav
+liris audio analyze chimes.json
+```
+
+`test-instrument` answers with the level, the time to half of the peak, the time of a 60 dB fall, the brightness in `center_hz`, the level of each octave, and up to 12 separate tones. Each tone has its pitch, its ratio to the note, its level and its fall. Change the JSON and test again until the numbers are right.
+
+- `t60`, `decay_ms` and `release_ms` are all the time of a 60 dB fall. A layer without `t60` holds its level.
+- `ratio` follows the note, and `hz` stays at one frequency. A struck bell or a metal plate has ratios that are not whole numbers.
+- `amp.ring` lets a note sound until its layers are silent, whatever its length. Without it, the note falls in `release_ms` after its end. Both can sound past the end of a placed pattern, up to the end of the arrangement. Add an empty bar for the last tail.
+- `pitch` starts the note higher and lets it fall, as a drum does. `filter.semitones` does the same with the cutoff.
+- `soft_db` on a layer and `soft_semitones` on the filter make soft notes dull. That sounds more natural than a change of level alone.
+
+A full-scale wave has 0 dB, so an instrument with many layers needs a negative `gain_db`. `liris audio describe set-instrument` lists every field with examples of a bell, a deep drum, strings and a pluck. The result is always the same for the same project. Noise depends on the note ID, so two hits with different IDs differ a little. Studio plays named voices and shows them in the piano roll. Edit their layers with the CLI. MIDI export gives each named voice its own track and leaves out its sound.
 
 ### Change tempo and instrument sounds
 
 In **Audio → Beats**, choose **Tempo map** to add stepped changes at song ticks. The original BPM applies up to the first point. Give each point a unique tick. In the CLI, list the points in increasing order. Pass `--points '[]'` to clear them. Use `read-beat-clock` to convert a tick to a sample frame at the project rate.
 
-**Instruments** lets you give each voice its own sound. This example reuses the previous mix as a pitched sample. A gate stops playback at note-off. A one-shot can play through note-off. Both stop at the end of the placed pattern.
+**Instruments** lets you give each voice its own sound. This example reuses the previous mix as a pitched sample. A gate fades the sample after note-off, in `--release-ms`. A one-shot plays through note-off, up to the end of the placed pattern.
 
 ```sh
 liris audio set-tempo-map groove.json --points '[{"tick":192,"bpm":90},{"tick":384,"bpm":134}]'
@@ -4842,7 +5072,44 @@ liris audio read-beat-instruments groove.json
 liris audio bounce groove.json variations.wav --bit-depth 32f
 ```
 
-Choose sine, triangle, saw or square for the oscillator. Load a local WAV, AIFF or FLAC file of up to 4 MiB and ten seconds at 44.1 or 48 kHz. The project embeds the sample. Use `set-beat-sample-controls` to retune it or change playback without the original file. MIDI carries note timing, pitches and stepped tempo. Export WAV or stems to share the sounds.
+Choose sine, triangle, saw or square for the oscillator. Load a local WAV, AIFF or FLAC file of up to 16 MiB and 60 seconds at 44.1 or 48 kHz. The project embeds the sample. Use `set-beat-sample-controls` to retune it or change playback without the original file. MIDI carries note timing, pitches and stepped tempo. Export WAV or stems to share the sounds.
+
+### Play a melody with samples
+
+A sample becomes an instrument if it is in tune, holds long notes and ends softly. These options do that:
+
+```sh
+liris audio set-beat-sample song.json horn horn-a3.wav --root-key 57 --tune-cents -12 --attack-ms 5 --release-ms 250 --loop-ms 400:1900
+liris audio set-beat-sample song.json horn horn-a4.wav --root-key 69 --keys 64:80 --release-ms 250
+liris audio set-beat-sample song.json drum soft.wav --playback one-shot
+liris audio set-beat-sample song.json drum hard.wav --playback one-shot --velocities 0.7:1
+liris audio add-note song.json loop call --voice horn --start 0 --length 192 --key 62 --cents 8 --brightness -0.3
+liris audio test-instrument song.json horn --key 62 --seconds 3
+```
+
+- `--root-key` and `--tune-cents` say which note the file has. `test-instrument` shows the pitch that comes out. Set the tuning until it reads as the key.
+- `--loop-ms FROM:TO` repeats a part of the file while the key is held. Choose a part with a whole number of waves, or you hear a click in each turn. `--start-ms` skips the beginning.
+- `--release-ms` is the time of a 60 dB fall after the note. The default is 5, which prevents a click.
+- `--keys` and `--velocities` make a zone. The file then plays only these keys or velocities. A file without them plays all other notes. A second file for the same zone replaces the first. A voice can hold 64 zones.
+
+Each note can have `cents` from -1200 to 1200, and `brightness` from -1 to 1. Brightness turns the sound above 2 kHz up or down by up to 24 dB. Use it to make quiet hits duller and loud hits brighter. Both work with every voice.
+
+### Build a song in one batch
+
+`liris audio apply` runs many operations as one revision and one undo step. If one operation is wrong, it changes nothing.
+
+```sh
+liris audio apply song.json '[
+  {"op":"place_clip","id":"rain","path":"rain.wav","start":0,"gain_db":-12},
+  {"op":"set_beat_sample","voice":"keys","path":"bell.wav"},
+  {"op":"add_pattern","id":"loop"},
+  {"op":"add_note","pattern":"loop","id":"n1","voice":"keys","start":0,"key":60}
+]'
+liris audio describe apply
+liris audio describe set_beat_synth
+```
+
+`describe apply` lists the operations for sound. `describe OPERATION` gives the fields of one operation, their types, which fields it needs and an example that you can copy. It works for the operations of every workspace. `place_clip` and `set_beat_sample` read a local file from `path`. A wrong operation name gives the three closest names.
 
 ### Open and add MIDI files
 
@@ -4862,7 +5129,7 @@ Placement adds a tick offset to all parts at 96 ticks per quarter note. Pick a u
 
 Liris reads Standard MIDI type 0 and 1 files up to 8 MiB with quarter-note timing, constant tempo from 10 to 522 BPM and 4/4 meter. Sustain extends note lengths. Channel 10 maps to kick, snare and hat. Track names can also select these drum voices. Bass programs select bass and other instruments use keys. Original key numbers remain editable. Pitch bends and many controllers are ignored. Review `midi-info` warnings before importing.
 
-Files may have up to 128 source tracks and 4,096 notes. The result must fit the project's 16 playlist tracks, 32 patterns and audio length limit. Individual notes can last up to 16 bars.
+Files may have up to 128 source tracks and 4,096 notes. The result must fit the project's 16 playlist tracks, 128 patterns and audio length limit. Individual notes can last up to 16 bars.
 
 ### Export audio by video frame
 
@@ -4884,7 +5151,7 @@ liris video render scene.json cut.mov --from 0 --to 2 --quality 90
 liris video render scene.json - --format mov --audio none --background '#183452' > silent.mov
 ```
 
-The first command saves three frames with the same audio range as `opening.wav`, encoded as 16-bit stereo PCM. The second streams the whole timeline without audio. Use a new filename for shell redirection, which can overwrite a file. The CLI protects existing files when you pass a destination directly.
+The first command saves three frames with the same audio range as `opening.wav`, encoded as 16-bit stereo PCM. The second streams the whole timeline without audio. Use a new filename for shell redirection, which can overwrite a file. The CLI protects existing files when you pass a destination directly. Add `--overwrite true` to replace the file.
 
 MOV stores each frame as a JPEG. Quality ranges from 1 to 100 and defaults to 90. Transparent areas use black unless you set a background color. Use `--scale` and `--board` to choose the output size and artboard. The animation work limits and WAV range limits apply. The entire movie must fit in 32 MiB.
 
@@ -4929,6 +5196,24 @@ liris video undo interview.json --if-revision 3
 ```
 
 Removing a link leaves the recording on disk. Leave out `--id` to generate a new identifier. A project can hold up to 256 links. Each path must stay under the media root. Symbolic links and movies with external data references are refused. The supported inputs are local MOV and MP4 files. Probing requires local FFmpeg and FFprobe, including support for seekable `fd:` input. Listing saved metadata works offline without the original. Checking the file reads the full contents in blocks and can take time on long recordings.
+
+### Put a recording on the timeline as a layer
+
+`place-recording` adds a shot of any length as one picture layer. The project saves the path, the digest and the used range. The pictures stay in the recording, so the project file stays small. Set the project clock first, and keep `intro.mp4` in the folder of the project or in the media root.
+
+```text
+liris video set-timeline interview.json --fps 60 --frames 600
+liris video place-recording interview.json shot intro.mp4 --start 60 --from 120 --frames 240
+liris video place-recording interview.json inset intro.mp4 --x 1240 --y 640 --width 640 --rate 50
+liris video apply interview.json '[{"op":"set_key","id":"shot","frame":60,"opacity":0},{"op":"set_key","id":"shot","frame":75,"opacity":1}]'
+liris video render interview.json film.mp4
+```
+
+`--start` and `--frames` count timeline frames. `--from` and `--to` count project frames in the recording at normal speed, also if the recording has a different frame rate. `--rate 50` plays at half speed, and `retime-clip` changes the speed later. `--reverse true` plays the range from its end to its start. Each project frame shows the last source picture at or before its time. Without a position and size, the picture fits inside the artboard. With only `--width` or `--height` it keeps its proportions. `--crop 420,0,1080,1080` uses only this part of the recording, given as X, Y, width and height in its pixels. `crop-recording` changes it later and keeps what stays visible in place.
+
+Draw above the layer, move and scale it with keys, and use blend modes, opacity and clip grades. To mask it, put it in a group with a shape and use `clip`. It also works inside a composition. `set-span`, `move-span`, `split-layer`, `slip`, `roll`, `slide` and `ripple` keep the unused parts of the recording. A batch can add many shots at once with the operation `place_recording`, which takes the ID of a linked recording. The sound of the recording is not placed.
+
+Every render command looks for the recording in `LIRIS_MEDIA_ROOT` and then in the folder of the project. Use `render --media-root DIR` for another folder. Liris compares the file with the saved digest, then reads it as a stream through FFmpeg. Rec. 709 SDR sources of up to 9 million pixels in one picture are supported. HDR sources are refused. In an SVG export or in Studio, a footage layer whose recording is absent shows a grey rectangle.
 
 ### Check a picture and its sound at the same source time
 
@@ -5131,6 +5416,20 @@ The existing cut remains approved while you work. Use **Discard replacement** to
 
 Open **Render episode** in Video. Choose a new MP4 filename beside the project. The queue uses the approved choices and the picture size, frame rate and original recordings from the saved project revision. Use even dimensions. Local FFmpeg and FFprobe must support seekable inputs, H.264 encoding and AAC audio.
 
+One command renders the film:
+
+```text
+liris video render-episode episode.json look.mp4 --draft true --from 12 --to 20 --media-root ./recordings
+liris video render-episode episode.json crossing.mp4 --media-root ./recordings
+```
+
+- `--draft true` gives half the width and height with fast compression. `--from` and `--to` are seconds of the film. Use them to look at your cut before you render all of it.
+- Liris makes several parts of the film at one time. `--jobs N` sets how many. The default is half of the processor cores, and the film does not depend on the number.
+- If a full render stops, give the same command again. It continues after the last finished part.
+- The answer to a full render names its job. `verify-episode-delivery` and `package-episode` need that name. A draft or a part leaves no job.
+
+Use a queue to render later, or to follow and stop a render from another terminal:
+
 ```text
 liris video queue-episode-render episode.json --filename crossing.mp4 --if-revision 6
 liris video list-episode-renders episode.json
@@ -5155,7 +5454,56 @@ liris video preview-episode-audio episode.json --from-sample 0 --duration-ms 150
 liris video set-episode-audio episode.json --spec '{"dialogue":{"noise":{"threshold_db":-45,"reduction_db":12},"fade_ms":12}}' --if-revision 6
 ```
 
-Episode time is measured in stereo sample frames at 48 kHz. Request 1 to 2,000 ms per preview. For music and sound effects, add tracks in Audio, read their IDs with `read-episode-audio` and assign them under **Mix**. Enable ducking to lower music during speech. The settings follow the approved program. Save them before queuing a new movie. Pass `--spec null` to `set-episode-audio` with the current revision to reset them.
+Episode time is measured in stereo sample frames at 48 kHz. Request 1 to 2,000 ms per preview. For music and sound effects, place the files in Audio. Each sound on the timeline is in the film at its own level. To change the level of a track or to duck it, read the track IDs with `read-episode-audio` and assign them under **Mix**. Enable ducking to lower music during speech. The settings follow the approved program. Save them before queuing a new movie. Pass `--spec null` to `set-episode-audio` with the current revision to reset them.
+
+### Build an episode from one file
+
+Write the full episode in one JSON file and run one command. Liris makes the project, links the recordings, cuts the clips, places graphics and sound, and writes the publication text.
+
+```json
+{
+  "width": 1920, "height": 1080, "fps": 30,
+  "media_root": "footage",
+  "recordings": {"harbor": "harbor.mp4"},
+  "clips": [
+    {"id": "dawn", "recording": "harbor", "start": 0, "end": 12.5, "chapter": "Dawn", "dissolve": 12},
+    {"id": "boats", "recording": "harbor", "start": 40, "end": 64, "speed": 2, "chapter": "The boats leave"},
+    {"id": "market", "recording": "harbor", "start": 90, "end": 104, "chapter": "The market"}
+  ],
+  "graphics": [
+    {"id": "title", "from": 0, "to": 2.5, "content": {"kind": "title", "title": "A harbor at work"}},
+    {"id": "place", "clip": "market", "from": 1, "to": 5, "content": {"kind": "lower_third", "name": "Ada", "role": "Fish market"}}
+  ],
+  "audio": [{"id": "music", "file": "music.wav", "start": 0, "gain_db": -6}],
+  "metadata": {"title": "A harbor at work", "description": "One morning in a small harbor."},
+  "captions_from_graphics": true
+}
+```
+
+```text
+liris video build-episode harbor.json harbor-plan.json
+```
+
+A graphic with `clip` shows from second `from` to second `to` of that clip and follows it. Without `clip`, the seconds count from the start of the film.
+
+Then look at the film with `liris video render-episode harbor.json look.mp4 --draft true`.
+
+Change the file and run the command again. Liris changes only what differs and lists it. If nothing differs, the project keeps its revision. A part that is absent from the plan stays as it is in the project. If a part is wrong, nothing is saved, and the error names the field, for example `clips[2]`. The commands for single changes work on the same project.
+
+### Put your own animated drawing over a film
+
+A graphic can be a Liris project. Draw a name tag, an arrow or a full title in Canvas or Video, animate it, and place it with the kind `scene`:
+
+```json
+{"id": "ada", "clip": "dawn", "from": 1, "to": 5,
+ "content": {"kind": "scene", "file": "name-tag.json", "text": {"name": "Ada"}, "hold_at": 20}}
+```
+
+- Transparent parts of the drawing show the film.
+- `text` gives new words to editable text layers, by layer ID. One name tag serves each name.
+- With `hold_at` the drawing waits on this frame. The frames after it play at the end of the graphic, so one animation fits each length. Without it the drawing stays on its last frame. `"playback": "loop"` repeats it.
+- The drawing fills the picture by default and keeps its proportions. Use `placement` for a smaller box.
+- Liris puts a copy of the drawing into the episode when you save the graphic. After a change to the drawing, save the graphic or run `build-episode` again.
 
 ### Review subtitles and publication text
 
@@ -5170,7 +5518,17 @@ liris video export-episode-captions episode.json crossing.vtt --format vtt --if-
 liris video export-episode-metadata episode.json publication.json --if-revision 8
 ```
 
-The title, description, chapters and show notes start with excerpts from approved speech and clip boundaries. Choose any additional public chapter markers explicitly. Check missing transcripts and revise the suggested copy before sharing. For example, use `{"action":"caption","id":"CUE_ID","text":"The lights come on."}` with the returned cue ID and current revision. Set the text to `null` to clear that correction. Changes to the edit or transcript can make corrections stale. Resolve any affected items before exporting. Files are written locally.
+The title, description and show notes start with excerpts from approved speech. A chapter starts at each timeline marker of the kind `chapter`, and at each clip with a chapter title. The chapter of a clip follows the clip when the cut changes. Use a marker of the kind `point` for a private note.
+
+```text
+liris video edit-episode-publication episode.json --spec '{"action":"chapter","id":"clip:harbor","text":"The harbor at dawn"}' --if-revision 8
+```
+
+`read-episode-publication` lists `chapter_problems`: video platforms want the first chapter at 0:00, at least three chapters, and at least 10 seconds each. If there is no problem, the exported description ends with the chapter lines.
+
+A film without speech can have subtitles too. `{"action":"captions_from_graphics","enabled":true}` makes cues from the words of titles, lower thirds and callouts, and they follow the cut. They go to SRT and WebVTT files and are not burned into the picture. For your own words, write a caption pass for a clip. It does not need a transcript.
+
+Check missing transcripts and revise the suggested copy before sharing. For example, use `{"action":"caption","id":"CUE_ID","text":"The lights come on."}` with the returned cue ID and current revision. Set the text to `null` to clear that correction. Changes to the edit or transcript can make corrections stale. Resolve any affected items before exporting. Files are written locally.
 
 ### Check the delivery copy
 
@@ -5207,10 +5565,11 @@ For an approved episode with at least 48 frames at revision 8, create a two-seco
 ```text
 liris video edit-episode-graphics episode.json --if-revision 8 --spec '{"action":"set","spec":{"id":"opening","anchor":{"kind":"output","start_frame":0,"end_frame":48},"content":{"kind":"title","title":"Last boat home"},"keys":[{"at":0,"opacity":0,"y":25},{"at":200,"opacity":1000},{"at":1000,"opacity":1000}]}}'
 liris video read-episode-graphics episode.json --if-revision 9
-liris video preview-episode-graphics episode.json --if-revision 9 --frame 12 --width 640 --height 360 > title.json
+liris video preview-episode-graphics episode.json --if-revision 9 --frame 12 --output title.png
+liris video preview-episode-graphics episode.json --if-revision 9 --frame 12 --source true --media-root recordings --output frame.png
 ```
 
-The preview returns a base64 PNG in `png`. The end frame is excluded. Animation time and opacity run from 0 to 1000. Placement and translation use thousandths of the picture dimensions. For diagrams, supply named nodes, optional reveal times and links by ID. Pin a graphic to keep the current output interval through a later edit. Read the resolved intervals after revising the cut, then queue a new render to include the changes.
+`--output` writes a new PNG file. Without it the preview returns a base64 PNG in `png`. With `--source true` you see the recording with the graphic over it, with the same frame, framing and pixel values as the exported movie. The preview has the size of the project unless you give an even `--width` and `--height`. The end frame is excluded. Animation time and opacity run from 0 to 1000. Placement and translation use thousandths of the picture dimensions. For diagrams, supply named nodes, optional reveal times and links by ID. Pin a graphic to keep the current output interval through a later edit. Read the resolved intervals after revising the cut, then queue a new render to include the changes.
 
 ### Use one channel style across projects
 
@@ -5266,7 +5625,7 @@ The default canvas is 1280 × 720. Focal positions run from 0 to 10000. A zoom o
 
 ### Capture a tagged SDR original
 
-When you use **Episode thumbnail**, supported tagged SDR originals are decoded to Photo-compatible sRGB at the native display size. The saved thumbnail retains the original recording digest and presentation timestamp. Changing the focal crop changes the composition while keeping the same captured raster.
+When you use **Episode thumbnail**, the frame is decoded at its native display size. It has the colors that a video player shows. HDR recordings are refused. The saved thumbnail retains the original recording digest and presentation timestamp. Changing the focal crop changes the composition while keeping the same captured raster.
 
 ```text
 liris photo preview-thumbnail cut.json --frame 7 --if-revision 5 --output original.png
@@ -5321,10 +5680,10 @@ In Video, open **Episode cut → Graphics**. Choose a title, lower third, diagra
 
 ```text
 liris video edit-episode-graphics episode.json --if-revision 5 --spec '{"action":"set","spec":{"id":"arrival","anchor":{"kind":"output","start_frame":2,"end_frame":20},"content":{"kind":"title","title":"At the marsh"}}}'
-liris video preview-episode-graphics episode.json --if-revision 6 --frame 7 --width 640 --height 360
+liris video preview-episode-graphics episode.json --if-revision 6 --frame 7 --output arrival.png
 ```
 
-The preview returns a transparent PNG in the JSON `png` field. If another edit advances the project revision, review the latest graphic and explicitly reapply your draft.
+The preview is a transparent PNG. Add `--source true` to see it over the recording. `preview-episode-caption` and `preview-episode-picture-hold` accept `--output` too. If another edit advances the project revision, review the latest graphic and explicitly reapply your draft.
 
 ### Reuse a channel kit through episode revisions
 
@@ -5362,7 +5721,7 @@ liris video import picture.json - --format mov < silent.mov
 
 The image layer defaults to `video`. For a movie on standard input, specify `--format mov`. Standard input otherwise expects SVG.
 
-Use a self-contained, fixed-rate QuickTime file with one Motion JPEG video track and optional stereo 16-bit little-endian PCM at 44.1 or 48 kHz. This built-in reader rejects edit lists, rotated footage and external media references. For H.264 and AAC see the optional media tools below. Import accepts 1 to 1,024 frames, 72 million decoded pixels in total and files up to 32 MiB. Unique normalized images and the WAV asset each have a 16 MiB limit. The saved project must also fit in 32 MiB. For larger projects, export a shorter range or use a smaller artboard.
+Use a self-contained, fixed-rate QuickTime file with one Motion JPEG video track and optional stereo 16-bit little-endian PCM at 44.1 or 48 kHz. This built-in reader rejects edit lists, rotated footage and external media references. For H.264 and AAC see the optional media tools below. Import accepts 1 to 1,024 frames, 240 million decoded pixels in total and files up to 32 MiB. Unique normalized images and the WAV asset each have a 16 MiB limit. The saved project must also fit in 32 MiB. For larger projects, export a shorter range or use a smaller artboard.
 
 ### Set the speed of a clip
 
@@ -5424,7 +5783,7 @@ When the tools are available, try a short excerpt from the scene above. These co
 
 In Video, **Open movie** creates a project. **Place movie** adds footage to an existing timeline. Use **Export video** to download an MP4. In Audio, choose **Open audio** or **Place audio** for M4A and **Bounce** for AAC export. Compressed media is decoded locally. Reopening the native project does not require the codec tools.
 
-Use self-contained, fixed-rate H.264 in MP4 or MOV, with 8-bit 4:2:0 SDR picture, square pixels and no rotation. Video import accepts up to 1,024 frames, 72 million pixels and 32 MiB. MP4 output needs even dimensions. Movie audio uses stereo AAC-LC at 44.1 or 48 kHz. M4A also accepts mono. To read compressed movie bytes on standard input, specify `--format mp4`. For native exchange without these tools use Motion JPEG MOV and PCM WAV.
+Use self-contained, fixed-rate H.264 in MP4 or MOV, with 8-bit 4:2:0 SDR picture, square pixels and no rotation. Video import accepts up to 1,024 frames, 240 million pixels and 32 MiB. MP4 output needs even dimensions. Movie audio uses stereo AAC-LC at 44.1 or 48 kHz. M4A also accepts mono. To read compressed movie bytes on standard input, specify `--format mp4`. For native exchange without these tools use Motion JPEG MOV and PCM WAV.
 
 ### Keep sound with the picture
 
@@ -6340,19 +6699,19 @@ The last three commands render the new position, undo the agent’s edit and ins
 
 ### Exchange an assembly as a binary glTF scene
 
-Choose **Export 3D model → Download scene GLB** for the visible assembly. The separate **Download GLB** action exports the active mesh. To bring a supported assembly back as a new project, choose **Open GLB scene as project…** in the project menu.
+Choose **Export 3D model → Download scene GLB** for the visible assembly. The separate **Download GLB** action exports the active mesh. To bring an assembly back as a new project, choose **Open OBJ or GLB as project…** in the project menu.
 
 ```sh
 liris sculpt new parcel.json
 liris sculpt edit-scene parcel.json '{"operations":[{"action":"create_primitive","id":"case","name":"Case","primitive":{"kind":"box","width":0.84,"height":0.42,"depth":0.56}},{"action":"create_primitive","id":"lid","name":"Lid","primitive":{"kind":"box","width":0.88,"height":0.09,"depth":0.6},"local":[[1,0,0,0],[0,1,0,0.255],[0,0,1,0]]},{"action":"reparent","id":"lid","parent":"case","keep_world":true}]}' --if-revision 0
 liris sculpt export-scene-glb parcel.json parcel.glb --if-revision 1
-liris sculpt import-scene-glb reopened-parcel.json parcel.glb
+liris sculpt import reopened-parcel.json parcel.glb
 liris sculpt read-scene reopened-parcel.json
 ```
 
 To export a single pose from an animated scene, pass `--frame N` or preview a frame before downloading. The file contains evaluated geometry, placements, composited color and supported packed roughness and metallic maps. Review the export summary for skipped hidden objects and omitted normal or occlusion maps.
 
-Keep the native project for cameras, lighting, editable texture layers, rigs and animation. Import accepts a single embedded static scene with up to 128 triangle mesh nodes. Files with external assets, transform-only nodes, skins, morphs or animation need preparation in the source application.
+Keep the native project for cameras, lighting, editable texture layers, rigs and animation. See [Open a binary glTF model](#open-a-binary-gltf-model) for what an import keeps.
 
 ### Render a mesh preview
 
@@ -6503,13 +6862,13 @@ liris sculpt export stripe.json painted.usdz --if-revision 3
 liris sculpt export stripe.json painted.usd --if-revision 3
 ```
 
-A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file.
+A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file, unless you add `--overwrite true`.
 
 For editable USD text choose **Download standalone USD** in Studio. Extract the ZIP and keep `model.usd` alongside its texture folder. In the CLI, use a new `.usd` or `.usda` path. Both select USDA text with Y-up geometry in metres. Companion textures go into a separate folder named for the destination. Move the scene and folder together. A standalone scene can include tangent-space normal and ambient occlusion maps. Streaming to `-` requires a scene with no texture files.
 
-These formats pack the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. Viewers can blend adjacent tile edges during filtering. The output includes base color, any saved roughness and metallic maps, positions, normals, triangle indices and texture coordinates. Keep the original project for editable strokes, assigned normal and occlusion maps, and history.
+These formats pack the color tiles for each material into a PNG atlas. Tiles use the largest assigned width and height for that material. Sculpt fills gaps and transparent areas with the material color, so exported surfaces are opaque. A material with a cutout keeps its holes. A material with a repeated texture keeps its texture coordinates. Viewers can blend adjacent tile edges during filtering. The output includes base color, any saved roughness and metallic maps, positions, normals, triangle indices and texture coordinates. Keep the original project for editable strokes, assigned normal and occlusion maps, and history.
 
-Each atlas is limited to 8,192 pixels per side, with 16,777,216 pixels total across atlases and 32 MiB for each exported file. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
+Each atlas is limited to 8,192 pixels per side, with 33,554,432 pixels total across atlases and 32 MiB for each exported file. Widely separated UV tiles can exceed these limits. If the coordinates lose precision and a triangle collapses at export, move the model closer to the origin or use OBJ.
 
 ### Open a binary glTF model
 
@@ -6524,9 +6883,11 @@ liris sculpt place gallery.json streamed.glb --if-revision 0
 liris sculpt undo gallery.json
 ```
 
-The CLI recognizes binary glTF from the file header, including on standard input. Use a self-contained GLB 2.0 file up to 32 MiB with one static mesh on a single node. Apply node transforms before export. Use triangle primitives with positions, normals and a first set of texture coordinates.
+The CLI recognizes binary glTF from the file header, including on standard input. Use a self-contained GLB 2.0 file up to 32 MiB. Each mesh in the file becomes one object, up to 128. Its id comes from its name in the file: `Front Door` becomes `front-door`. Parents stay. A node without a mesh only moves its children. **Place mesh** adds the objects to the scene, and an id that is already in use gets a number.
 
-Embedded base-color PNGs become editable textures on tile 1001, one atlas per material up to 4096 pixels per side. Liris keeps material colors and imports base-color tints. An embedded metallic-roughness PNG restores both scalar channels on the base layer, with material factors applied. Use UV0 and matching dimensions for color and material maps. A material map can also accompany a solid base color. Use 8-bit RGB or RGBA PNGs. A packed material atlas costs four times its pixel count against the project limit on import, including both channels, the color layer and the composite. A single square atlas with these maps fits up to 2048 × 2048. Standalone roughness and metallic factors without a map are omitted. Normal, occlusion and emissive maps are omitted. Use opaque materials with textured UVs inside the unit square. External resources, animated meshes and skeletal rigs are unsupported.
+Read the `report` in the answer of `import`. It lists the objects, their sizes, the materials and the clips in the file. `skipped` names each part of the file that Liris does not show, where it is, and what the effect is. Optional glTF extensions, cameras, lights, emission, vertex colors and custom attributes are skipped. The import refuses only what it cannot show correctly: external files, mesh compression, other extensions that the file marks as required, and meshes with a skeleton. The error names the part of the file and what to do.
+
+Embedded PNG and JPEG base-color textures become editable textures on tile 1001, up to 4096 pixels per side. A metallic-roughness texture restores both scalar channels on the base layer, resized to the color texture if necessary. Materials without a texture keep their color, roughness and metallic values. Texture repeats, single-sided materials and alpha cutouts also stay. A blended material becomes a cutout, because Sculpt has no partial transparency. Normal and occlusion textures are omitted. All textures together hold up to 33,554,432 pixels. Materials that share a picture without layers count it once. A packed material texture costs four times its pixel count.
 
 ### Stack color layers on a texture
 

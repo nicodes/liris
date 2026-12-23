@@ -54,7 +54,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         ),
         "preview-episode-picture-hold" => (
             true,
-            "Preview the selected still for a picture-only hold without saving the draft.",
+            "Preview the selected still for a picture-only hold without saving the draft. --output writes a new PNG file, or the PNG to stdout with -, in place of the base64 field.",
         ),
         "save-episode-draft" => (
             true,
@@ -91,6 +91,10 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     );
     if media_option {
         options.push(option("media-root", "local-directory", false));
+    }
+    let png_option = verb == "preview-episode-picture-hold";
+    if png_option {
+        options.push(option("output", "new-png-file-or-stdout", false));
     }
     let payload = if payload {
         " (--spec JSON|--input FILE|-)"
@@ -132,8 +136,13 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     } else {
         ""
     };
+    let png = if png_option {
+        " [--output FILE.png|-]"
+    } else {
+        ""
+    };
     let mut description = json!({
-        "verb":verb,"syntax":format!("liris video {verb} PROJECT{payload} {revision}{media}"),
+        "verb":verb,"syntax":format!("liris video {verb} PROJECT{payload} {revision}{media}{png}"),
         "arguments":[argument("project","project-file",true)],"options":options,"behavior":behavior,
         "examples":examples,
     });
@@ -179,6 +188,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let mut revision = None;
     let mut data = None;
     let mut media_root = None;
+    let mut output = None;
     for pair in flags.chunks_exact(2) {
         match pair[0].as_str() {
             "--if-revision" if revision.is_none() => {
@@ -192,6 +202,9 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                     ) =>
             {
                 media_root = Some(Path::new(&pair[1]));
+            }
+            "--output" if output.is_none() && verb == "preview-episode-picture-hold" => {
+                output = Some(pair[1].as_str());
             }
             "--spec" if data.is_none() => data = Some(pair[1].as_bytes().to_vec()),
             "--input" if data.is_none() => {
@@ -274,9 +287,9 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         },
         _ => return Err(invalid()),
     };
-    execute(&ProjectFile::new(path), revision, request, media_root)
-        .map(Some)
-        .map_err(|error| error.to_string())
+    let value = execute(&ProjectFile::new(path), revision, request, media_root)
+        .map_err(|error| error.to_string())?;
+    super::deliver_png(value, output)
 }
 
 pub(crate) fn execute(

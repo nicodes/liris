@@ -9,7 +9,10 @@ use crate::{
     raster::decode_texture_png,
     sculpt::{
         Bounds, Point, Uv,
-        bake::{TangentFrame, trace::Bvh},
+        bake::{
+            TangentFrame,
+            trace::{Bvh, Hit},
+        },
         cross, dot,
         glb::{linear_to_srgb, srgb_to_linear},
         lighting::{
@@ -130,6 +133,8 @@ struct MaterialTriangle {
     points: [u32; 3],
     slot: usize,
     base: Point,
+    /// Hidden where the ray meets this side: 1 for the front, -1 for the back.
+    hidden_side: f64,
 }
 
 struct Geometry {
@@ -140,6 +145,8 @@ struct Geometry {
     center: Point,
     radius: f64,
     materials: Sampler,
+    /// Some triangles are open to some rays.
+    has_openings: bool,
 }
 
 impl Geometry {
@@ -164,6 +171,7 @@ impl Geometry {
             center,
             radius,
             materials: Sampler::default(),
+            has_openings: false,
         };
         let mut offset = 0;
         for (object, mesh) in objects {
@@ -190,11 +198,68 @@ impl Geometry {
                     points: points.map(|i| i + start),
                     slot,
                     base,
+                    hidden_side: match (scene.materials.single_sided(slot), mesh.mirrored) {
+                        (false, _) => 0.0,
+                        (true, false) => -1.0,
+                        (true, true) => 1.0,
+                    },
                 });
             }
             offset += mesh.materials.len();
         }
+        scene.has_openings = scene.triangles.iter().any(|triangle| {
+            triangle.hidden_side != 0.0 || scene.materials.has_cutout(triangle.slot)
+        });
         Ok(scene)
+    }
+
+    /// Whether a ray passes through the triangle where it meets it.
+    fn is_open(&self, hit: &Hit, direction: Point) -> bool {
+        let triangle = &self.triangles[hit.triangle as usize];
+        if triangle.hidden_side != 0.0 {
+            let [a, b, c] = triangle.points.map(|i| self.positions[i as usize]);
+            // Positive where the ray meets the front.
+            let side = -dot(cross(sub(b, a), sub(c, a)), direction);
+            if side * triangle.hidden_side > 0.0 {
+                return true;
+            }
+        }
+        self.materials.has_cutout(triangle.slot)
+            && self
+                .materials
+                .is_hole(triangle.slot, self.hit_uv(triangle, hit))
+    }
+
+    /// The first surface that the ray does not pass through.
+    fn solid_hit(
+        &self,
+        bvh: &mut Bvh,
+        origin: Point,
+        direction: Point,
+        limit: f64,
+        ignored: u32,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Option<Hit>, String> {
+        let open = |hit: &Hit| self.has_openings && self.is_open(hit, direction);
+        bvh.surface_hit(origin, direction, limit, ignored, &open, cancelled)
+    }
+
+    fn occluded(
+        &self,
+        bvh: &mut Bvh,
+        origin: Point,
+        direction: Point,
+        limit: f64,
+        ignored: u32,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<bool, String> {
+        let open = |hit: &Hit| self.has_openings && self.is_open(hit, direction);
+        bvh.occluded(origin, direction, limit, ignored, &open, cancelled)
+    }
+
+    fn hit_uv(&self, triangle: &MaterialTriangle, hit: &Hit) -> Uv {
+        let uvs = triangle.points.map(|i| self.uvs[i as usize]);
+        std::array::from_fn(|axis| (0..3).map(|i| uvs[i][axis] * hit.weights[i]).sum())
     }
 
     fn position(&self, world: Point) -> Point {
@@ -501,9 +566,14 @@ impl<'a> Tracer<'a> {
         let mut radiance = [0.0; 3];
         let mut throughput = [1.0; 3];
         for depth in 0..=bounces {
-            let Some(hit) =
-                self.bvh
-                    .surface_hit(origin, direction, f64::INFINITY, previous, cancelled)?
+            let Some(hit) = self.geometry.solid_hit(
+                &mut self.bvh,
+                origin,
+                direction,
+                f64::INFINITY,
+                previous,
+                cancelled,
+            )?
             else {
                 if depth == 0 && (!self.setup.environment_background || self.sky.is_none()) {
                     return Ok(None);
@@ -537,8 +607,7 @@ impl<'a> Tracer<'a> {
             if dot(normal, geometric) < 0.0 {
                 normal = normal.map(|n| -n);
             }
-            let uv =
-                std::array::from_fn(|axis| (0..3).map(|i| uvs[i][axis] * hit.weights[i]).sum());
+            let uv = self.geometry.hit_uv(&triangle, &hit);
             let material = self
                 .geometry
                 .materials
@@ -572,7 +641,8 @@ impl<'a> Tracer<'a> {
                     continue;
                 }
                 if light.shadows
-                    && self.bvh.occluded(
+                    && self.geometry.occluded(
+                        &mut self.bvh,
                         shadow_origin,
                         direction,
                         distance,
