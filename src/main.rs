@@ -49,6 +49,7 @@ mod position_velocity_cli;
 mod preferences_cli;
 mod report_cli;
 mod revision_cli;
+mod revision_guard;
 mod scene_detection_cli;
 mod sculpt_cli;
 mod selection_cli;
@@ -306,6 +307,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     if let Some(verb) = command_verbs(workspace).find(|name| *name == verb) {
         description["summary"] = json!(discovery_cli::summary(workspace, verb).text);
         description["syntax"] = json!(discovery_cli::full_syntax(workspace, verb, &description));
+        revision_guard::describe_as_optional(&mut description);
     }
     Ok(description)
 }
@@ -6080,6 +6082,7 @@ fn run() -> Result<Option<Value>> {
         }
         _ => {}
     }
+    revision_guard::complete(workspace, &mut input);
     if matches!(workspace, Workspace::Draw | Workspace::Canvas)
         && artwork_views_cli::VERBS.contains(&input[0].as_str())
     {

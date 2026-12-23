@@ -6849,7 +6849,7 @@ fn sculpt_scene_primitives_are_guarded_editable_and_undoable() {
     assert_eq!(scene()["objects"], json!([]));
     assert_eq!(
         sculpt(&["describe", "edit-scene"])["options"][0]["required"],
-        true
+        false
     );
     let created = edit(
         "0",
@@ -7415,10 +7415,6 @@ fn sculpt_fit_camera_matches_raster_pixels_and_guarded_camera_history() {
     let workspace = Workspace::new();
     let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
     let fail = |args: &[&str]| workspace.workspace_fails("sculpt", args);
-    assert_eq!(
-        sculpt(&["describe", "fit-camera"])["requires_revision"],
-        true
-    );
     sculpt(&["new", PROJECT]);
     let edit = json!({"operations":[
         {"action":"create_primitive","id":"base","name":"Base","primitive":{"kind":"box","width":5,"height":0.8,"depth":2},"local":[[1,0,0,-1],[0,1,0,-2],[0,0,1,0]]},
@@ -7433,7 +7429,6 @@ fn sculpt_fit_camera_matches_raster_pixels_and_guarded_camera_history() {
         "0",
     ]);
     let before = fs::read(workspace.0.join(PROJECT)).unwrap();
-    fail(&["fit-camera", PROJECT]);
     fail(&["fit-camera", PROJECT, "--if-revision", "0"]);
     fail(&[
         "fit-camera",
@@ -18711,15 +18706,6 @@ fn canvas_prototype_booleans_branch_with_guarded_authoring_and_read_only_replay(
         {"op":"set_interaction","id":"return","board":"success","action":"back","trigger":"click"}
     ]"#,
     ]);
-    fails(&[
-        "set-prototype-boolean",
-        PROJECT,
-        "submitted",
-        "--name",
-        "Submitted",
-        "--initial",
-        "false",
-    ]);
     canvas(&[
         "set-prototype-boolean",
         PROJECT,
@@ -18759,7 +18745,6 @@ fn canvas_prototype_booleans_branch_with_guarded_authoring_and_read_only_replay(
         "--else",
         "retry",
     ];
-    fails(&branch);
     let guarded = [&branch[..], &["--if-revision", "3"]].concat();
     canvas(&guarded);
     let original = fs::read(workspace.0.join(PROJECT)).unwrap();
@@ -21011,7 +20996,7 @@ fn sculpt_texture_mask_transfer_is_exact_guarded_and_independently_editable() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|opt| opt["name"] == "--if-revision" && opt["required"] == true)
+            .any(|opt| opt["name"] == "--if-revision" && opt["required"] == false)
     );
     let revision = inspect()["revision"].to_string();
     let copy = [
@@ -21027,7 +21012,6 @@ fn sculpt_texture_mask_transfer_is_exact_guarded_and_independently_editable() {
         "paste",
     ];
     let before = fs::read(root.join(PROJECT)).unwrap();
-    workspace.workspace_fails("sculpt", &[&copy[..], &["--replace", "true"]].concat());
     workspace.workspace_fails(
         "sculpt",
         &[&copy[..], &["--if-revision", &revision]].concat(),
@@ -27365,9 +27349,8 @@ fn canvas_indd_preflights_bounded_native_metadata_and_guards_existing_projects()
             .as_array()
             .unwrap()
             .iter()
-            .any(|option| option["name"] == "--if-revision" && option["required"] == true)
+            .any(|option| option["name"] == "--if-revision" && option["required"] == false)
     );
-    fails(&["place-indd-preview", PROJECT, "native.indt", "reference"]);
     for source in ["truncated.indd", "big.indd"] {
         fails(&[
             "place-indd-preview",
@@ -27945,14 +27928,6 @@ fn material_exposed_controls_drive_maps_without_losing_authored_fallbacks() {
             ],
         );
     }
-    workspace.workspace_fails(
-        "sculpt",
-        &[
-            "edit-material-controls",
-            PROJECT,
-            r#"{"action":"set","id":"finish","value":0.6}"#,
-        ],
-    );
     assert_eq!(fs::read(&path).unwrap(), bytes);
 
     change(json!({"action":"set","id":"finish","value":0.6}));
@@ -29860,18 +29835,9 @@ fn docs_pdf_bookmarks_follow_pages_and_round_trip_through_ordinary_pdf() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|option| option["name"] == "--if-revision" && option["required"] == true)
+            .any(|option| option["name"] == "--if-revision" && option["required"] == false)
     );
     assert_eq!(read()["bookmarks"], json!([]));
-    fail(&[
-        "add-pdf-bookmark",
-        PROJECT,
-        "missing-guard",
-        "--page",
-        "page-6",
-        "--title",
-        "No guard",
-    ]);
     add("ridge", "page-6", "Ridge ✓", "0");
     add("arrival", "page-4", "Arrival", "1");
     let saved = fs::read(workspace.0.join(PROJECT)).unwrap();
@@ -31050,7 +31016,6 @@ fn canvas_penpot_round_trip_keeps_editable_sources_variants_tokens_layout_and_na
         "--if-revision",
         &revision,
     ]);
-    rejects(&["export-penpot", PROJECT, "design.penpot"]);
     rejects(&[
         "export-penpot",
         PROJECT,
@@ -31188,13 +31153,6 @@ fn canvas_penpot_round_trip_keeps_editable_sources_variants_tokens_layout_and_na
     ]);
     assert_eq!(preview["collisions"], json!([]));
     assert_eq!(preview["report"]["instances"], 0);
-    rejects(&[
-        "place-penpot",
-        "destination.json",
-        "design.penpot",
-        "--library-only",
-        "true",
-    ]);
     canvas(&[
         "place-penpot",
         "destination.json",
@@ -33351,16 +33309,13 @@ fn canvas_penpot_refresh_keeps_link_ids_and_local_overrides() {
     assert_eq!(preview["refresh"]["instances"], 1);
     assert_eq!(preview["refresh"]["retained"].as_array().unwrap().len(), 1);
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
-    for args in [
-        vec!["refresh-penpot-library", PROJECT, "next.penpot"],
-        vec![
-            "refresh-penpot-library",
-            PROJECT,
-            "next.penpot",
-            "--if-revision",
-            "0",
-        ],
-    ] {
+    for args in [vec![
+        "refresh-penpot-library",
+        PROJECT,
+        "next.penpot",
+        "--if-revision",
+        "0",
+    ]] {
         workspace.workspace_fails("canvas", &args);
     }
     canvas(&[
@@ -35128,12 +35083,11 @@ fn project_handoff_note_is_guarded_across_all_workspaces_and_preserves_artwork_h
             let help = ws.workspace_ok(mode, &["describe", verb]);
             assert_eq!(help["verb"], verb);
             assert_eq!(help["arguments"][0]["type"], "project-file");
-            assert_eq!(help["options"][0]["required"], verb != "read-handoff");
+            assert_eq!(help["options"][0]["required"], false);
         }
         assert_eq!(ws.workspace_ok(mode, &["read-handoff", PROJECT]), read());
     }
     let original = fs::read(ws.0.join(PROJECT)).unwrap();
-    ws.workspace_fails("docs", &["set-handoff", PROJECT, "Missing guard"]);
     ws.workspace_fails("photo", &["clear-handoff", PROJECT, "--if-revision", "0"]);
     ws.workspace_fails("photo", &["read-handoff", PROJECT, "--if-revision", "0"]);
     ws.workspace_fails(
@@ -37962,7 +37916,12 @@ fn cli_descriptions_cover_advertised_commands_in_every_workspace_without_project
             expected_arguments,
             "{namespace} {verb}"
         );
-        assert_eq!(flags.as_slice(), required_flags, "{namespace} {verb}");
+        let required_flags: Vec<_> = required_flags
+            .iter()
+            .copied()
+            .filter(|flag| *flag != "--if-revision")
+            .collect();
+        assert_eq!(flags, required_flags, "{namespace} {verb}");
         if verb == "process-plugin-bounce" {
             assert_eq!(
                 description["required_option_groups"],
@@ -38142,16 +38101,6 @@ fn docs_slide_web_links_round_trip_guard_text_and_remove() {
     ]);
     let rectangle = docs(&["describe", "add-slide-rectangle"]);
     assert!(rectangle["model"].as_str().unwrap().contains("rectangle"));
-    let unguarded = workspace
-        .workspace_command("docs", &["add-slide-rectangle", PROJECT, "pier", "map"])
-        .output()
-        .unwrap();
-    assert!(!unguarded.status.success());
-    let error: Value = serde_json::from_slice(&unguarded.stderr).unwrap();
-    assert_eq!(
-        error["error"],
-        "add-slide-rectangle requires --if-revision N"
-    );
     docs(&[
         "add-slide-rectangle",
         PROJECT,
@@ -39340,7 +39289,6 @@ fn named_versions_are_discoverable_in_every_workspace_and_guard_mutations() {
             json!([])
         );
     }
-    workspace.workspace_fails("photo", &["create-version", PROJECT, "proof", "Proof"]);
     let created = workspace.workspace_ok(
         "docs",
         &[
@@ -39626,10 +39574,6 @@ fn sketch_array_cli_edits_require_revision_and_are_undoable() {
     let spec = r#"{"block":"bore","layer":"drawing","at":[10,20],"pattern":{"kind":"rectangular","rows":1,"columns":3,"row_spacing":0,"column_spacing":8}}"#;
     workspace.workspace_fails(
         "sculpt",
-        &["set-sketch-array", "cad.json", "grid", "--spec", spec],
-    );
-    workspace.workspace_fails(
-        "sculpt",
         &[
             "set-sketch-array",
             "cad.json",
@@ -39656,10 +39600,6 @@ fn sketch_array_cli_edits_require_revision_and_are_undoable() {
     assert_eq!(
         saved["resolved_details"][0]["shapes"][2]["center"],
         json!([26.0, 20.0])
-    );
-    workspace.workspace_fails(
-        "sculpt",
-        &["remove-sketch-detail", "cad.json", "array", "grid"],
     );
     cad(&["undo", "cad.json", "--if-revision", "3"]);
     assert!(
@@ -39825,7 +39765,6 @@ fn path_simplification_cli_checks_transformed_error_revision_and_undo() {
     ]);
     assert_eq!(plan["simplification"]["maximum_error"], 0.8);
     assert_eq!(plan["simplification"]["after"], 2);
-    workspace.fails(&["simplify-path", PROJECT, "ink", "--tolerance", "0.9"]);
     workspace.fails(&[
         "simplify-path",
         PROJECT,
@@ -40001,15 +39940,6 @@ fn docs_pivot_controls_safely_drill_into_typed_groups_at_sheet_bounds() {
         "IV65532",
         "--into",
         "records",
-    ]);
-    rejects(&[
-        "show-pivot-details",
-        PROJECT,
-        "orders",
-        "report",
-        "IV65532",
-        "--into",
-        "records",
         "--if-revision",
         "2",
     ]);
@@ -40044,7 +39974,7 @@ fn docs_pivot_controls_safely_drill_into_typed_groups_at_sheet_bounds() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|option| option["name"] == "--if-revision" && option["required"] == true)
+            .any(|option| option["name"] == "--if-revision" && option["required"] == false)
     );
     docs(&[
         "show-pivot-details",
@@ -41454,12 +41384,6 @@ fn sculpt_sketch_corners_keep_exact_native_geometry_and_guard_edits() {
         PROJECT,
         "--spec",
         &forward.to_string(),
-    ]);
-    fails(&[
-        "apply-sketch-corner",
-        PROJECT,
-        "--spec",
-        &forward.to_string(),
         "--if-revision",
         "0",
     ]);
@@ -41568,7 +41492,7 @@ fn sculpt_sketch_parallel_discovery_and_edits_require_revision_guards() {
     assert!(
         options
             .iter()
-            .any(|option| option["name"] == "--if-revision" && option["required"] == true)
+            .any(|option| option["name"] == "--if-revision" && option["required"] == false)
     );
     assert!(
         options
@@ -41595,7 +41519,6 @@ fn sculpt_sketch_parallel_discovery_and_edits_require_revision_guards() {
         "--anchor",
         "end",
     ];
-    fails(&command);
     fails(&[&command[..], &["--if-revision", "0"]].concat());
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), base);
     sculpt(&[&command[..], &["--if-revision", "1"]].concat());
@@ -41672,7 +41595,7 @@ fn sculpt_sketch_offsets_keep_sources_editable_and_round_trip_exact_geometry() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|option| option["name"] == "--if-revision" && option["required"] == true)
+                .any(|option| option["name"] == "--if-revision" && option["required"] == false)
         );
     }
     let original = read();
@@ -41694,10 +41617,6 @@ fn sculpt_sketch_offsets_keep_sources_editable_and_round_trip_exact_geometry() {
                 ],
             )
         };
-        workspace.workspace_fails(
-            "sculpt",
-            &[verb, PROJECT, "--spec", &good_request.to_string()],
-        );
         fail(good_request.clone(), "0");
         fail(
             json!({"source":"guide","id":"upper","distance":0.5,"side":[7,10]}),
@@ -42826,12 +42745,6 @@ fn video_caption_merge_duplicate_and_undo_require_current_revision() {
     ]);
     let before = fs::read(ws.0.join(PROJECT)).unwrap();
     let help = run(&["describe", "merge-caption-with-next"]);
-    assert_eq!(help["requires_revision"], true);
-    assert_eq!(
-        run(&["describe", "duplicate-caption"])["requires_revision"],
-        true
-    );
-    ws.workspace_fails("video", &["merge-caption-with-next", PROJECT, "en", "one"]);
     ws.workspace_fails(
         "video",
         &[
@@ -42931,7 +42844,6 @@ fn docs_split_column_previews_literal_rows_and_keeps_guarded_history() {
         "--destination",
         "C1",
     ];
-    workspace.workspace_fails("docs", &args);
     workspace.workspace_fails("docs", &[args.as_slice(), &["--if-revision", "0"]].concat());
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), original);
     docs(&[args.as_slice(), &["--if-revision", "1"]].concat());
@@ -43134,7 +43046,6 @@ fn draw_key_shift_clamps_together_and_preserves_unselected_channels_and_curves()
         ])["plan"]["applied"],
         -2
     );
-    deny(&["shift-keys", PROJECT, &input(5)]);
     deny(&["shift-keys", PROJECT, &input(5), "--if-revision", "0"]);
     deny(&["shift-keys", PROJECT, &input(0), "--if-revision", "1"]);
     assert_eq!(fs::read(&project).unwrap(), original);
@@ -43643,7 +43554,6 @@ fn docs_pdf_extract_pages_preserves_order_without_writing_source_or_overwriting(
         "--pages",
         "page-6,page-4",
     ];
-    workspace.workspace_fails("docs", &base);
     workspace.workspace_fails("docs", &[base.as_slice(), &["--if-revision", "1"]].concat());
     assert!(!workspace.0.join("selected.pdf").exists());
     let saved = docs(&[base.as_slice(), &["--if-revision", "0"]].concat());
@@ -43713,7 +43623,6 @@ fn docs_place_text_requires_revision_and_supports_remove_and_undo() {
         "--text",
         "Reviewed Côte",
     ];
-    workspace.workspace_fails("docs", &set);
     workspace.workspace_fails("docs", &[set.as_slice(), &["--if-revision", "9"]].concat());
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), initial);
     docs(&[set.as_slice(), &["--if-revision", "0"]].concat());
@@ -46065,7 +45974,6 @@ fn canvas_component_override_transfer_is_scoped_and_revision_guarded() {
         preview["roles"][0]["instances"][2]["after"]["fill"],
         "#d07722"
     );
-    rejects(&["promote-component-overrides", PROJECT, "author"]);
     rejects(&[
         "promote-component-overrides",
         PROJECT,
@@ -46177,7 +46085,6 @@ fn photo_develop_variants_restore_settings_and_pixels_for_only_one_catalog_entry
     }
     let original = state();
     let raw = fs::read(workspace.0.join(PROJECT)).unwrap();
-    fail(&["save-develop-variant", PROJECT, "cedar", "warm", "Warm"]);
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), raw);
     photo(&[
         "develop",
@@ -46831,13 +46738,6 @@ fn material_node_bypass_requires_revision_and_can_be_undone_after_reopen() {
         "roughness",
         "--bypassed",
         "true",
-    ]);
-    reject(&[
-        "set-material-node-bypass",
-        PROJECT,
-        "roughness",
-        "--bypassed",
-        "true",
         "--if-revision",
         "1",
     ]);
@@ -47041,11 +46941,6 @@ fn report_sources_render_revisioned_citations_and_linked_bibliography() {
         {"action":"set-citation","id":"a","citation":{"paragraph":"survey","source":"log","locator":"p. 7"}},
         {"action":"set-bibliography","bibliography":{"title":"Field sources","after":"survey"}}
     ]).to_string();
-    for verb in ["preview-report-sources", "edit-report-sources"] {
-        let described = docs(&["describe", verb]);
-        assert_eq!(described["requires_revision"], true);
-        reject(&[verb, PROJECT, "--edits", &edits]);
-    }
     let preview = docs(&[
         "preview-report-sources",
         PROJECT,
@@ -47189,9 +47084,6 @@ fn slide_comments_preserve_anchors_and_keep_review_out_of_exports() {
     docs(&["export-slides", PROJECT, "plain.pdf"]);
     let initial = revision();
 
-    for verb in ["read-slide-comments", "edit-slide-comments"] {
-        assert_eq!(docs(&["describe", verb])["requires_revision"], true);
-    }
     let first = r#"{"action":"add","id":"roster","slide":"harbor","point":[320,140],"author":"Mira","text":"Verify the staffing note."}"#;
     let second = r#"{"action":"add","id":"tide","slide":"schedule","point":[88,70],"author":"Parker","text":"Use the tidal slot."}"#;
     let reply = r#"{"action":"reply","id":"roster","author":"Parker","text":"The evening roster confirms it."}"#;
@@ -47586,7 +47478,6 @@ fn video_source_frames_use_saved_ordinals_with_trim_reverse_and_distinct_manifes
         "--if-revision",
         &initial,
     ]);
-    reject(&["list-duplicate-frames", PROJECT]);
     assert_eq!(fs::read(workspace.0.join(PROJECT)).unwrap(), before);
 
     video(&[
@@ -47727,12 +47618,6 @@ fn video_caption_gestures_clamp_shared_delta_without_writing_no_op() {
     let saved = raw();
     let old = revision();
     let original = video(&["read-captions", PROJECT])["tracks"].clone();
-    for verb in ["preview-caption-gesture", "apply-caption-gesture"] {
-        assert_eq!(video(&["describe", verb])["requires_revision"], true);
-        reject(&[
-            verb, PROJECT, "en", "--cues", "a", "--action", "move", "--frames", "1",
-        ]);
-    }
     let preview = payload("preview-caption-gesture", "b,a", "move", "20");
     assert_eq!(preview["plan"]["requested_frames"], 20);
     assert_eq!(preview["plan"]["applied_frames"], 11);
