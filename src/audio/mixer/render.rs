@@ -264,7 +264,14 @@ impl<'a> Render<'a> {
             });
         if work * u64::from(end - from) + source_work > MIXER_MAX_RENDER_WORK {
             return Err(format!(
-                "audio mixer exceeds {MIXER_MAX_RENDER_WORK} work units for this range"
+                "this mix is too large for one render. Its {} channels and their effects allow about {} s from {}. Choose a shorter range, or bypass filters and reverbs",
+                groups.len() + order.len(),
+                MIXER_MAX_RENDER_WORK / (work + 1) / u64::from(rate),
+                if from < start {
+                    "the start of the project"
+                } else {
+                    "the start of the range"
+                },
             ));
         }
         if state > MAX_EFFECT_STATE_FRAMES {

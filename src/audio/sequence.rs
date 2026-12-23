@@ -48,11 +48,11 @@ use tempo::TempoPoint;
 
 pub const SEQUENCE_TICKS_PER_QUARTER: u32 = 96;
 pub const SEQUENCE_TICKS_PER_BAR: u32 = 384;
-pub const SEQUENCE_MAX_PATTERNS: usize = 32;
+pub const SEQUENCE_MAX_PATTERNS: usize = 128;
 pub const SEQUENCE_MAX_NOTES: usize = 4096;
-pub const SEQUENCE_MAX_PLACEMENTS: usize = 128;
+pub const SEQUENCE_MAX_PLACEMENTS: usize = 1024;
 pub const SEQUENCE_MAX_EXPANDED_EVENTS: usize = 65_536;
-pub const SEQUENCE_MAX_EVENT_FRAMES: u64 = 32_000_000;
+pub const SEQUENCE_MAX_EVENT_FRAMES: u64 = 4_000_000_000;
 pub const SEQUENCE_MAX_BARS: u32 = 16;
 pub const SEQUENCE_MAX_INSTRUMENTS: usize = 64;
 pub const SEQUENCE_MAX_NAME_BYTES: usize = 256;
@@ -73,6 +73,17 @@ struct Note {
     key: u8,
     velocity: f64,
     pan: f64,
+    #[serde(default, skip_serializing_if = "instrument::is_default")]
+    cents: f64,
+    #[serde(default, skip_serializing_if = "instrument::is_default")]
+    brightness: f64,
+}
+
+impl Note {
+    /// The key with its fine tuning.
+    fn pitch(&self) -> f64 {
+        f64::from(self.key) + self.cents / 100.0
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -278,6 +289,10 @@ pub(crate) enum SequenceEdit {
         velocity: Option<f64>,
         #[serde(default, deserialize_with = "present")]
         pan: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        cents: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        brightness: Option<f64>,
     },
     SetNote {
         pattern: String,
@@ -294,6 +309,10 @@ pub(crate) enum SequenceEdit {
         velocity: Option<f64>,
         #[serde(default, deserialize_with = "present")]
         pan: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        cents: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        brightness: Option<f64>,
     },
     RemoveNote {
         pattern: String,
@@ -483,12 +502,13 @@ impl Sequence {
                     .insert(voice, Instrument::Layers { layers: instrument });
             }
             SequenceEdit::SetBeatSampleControls { voice, options } => {
-                let Some(Instrument::Sample { source }) = self.instruments.get_mut(&voice) else {
+                let Some(Instrument::Sample { source, .. }) = self.instruments.get_mut(&voice)
+                else {
                     return Err(
                         "voice has no embedded sample; attach a local audio file first".into(),
                     );
                 };
-                source.set_controls(options);
+                source.set_controls(options)?;
             }
             SequenceEdit::ResetBeatInstrument { voice } => {
                 self.instruments.remove(&voice);
@@ -543,6 +563,8 @@ impl Sequence {
                 key,
                 velocity,
                 pan,
+                cents,
+                brightness,
             } => {
                 let index = self.pattern_index(&pattern)?;
                 self.patterns[index].notes.push(Note {
@@ -553,6 +575,8 @@ impl Sequence {
                     key: key.unwrap_or(60),
                     velocity: velocity.unwrap_or(0.78),
                     pan: pan.unwrap_or(0.0),
+                    cents: cents.unwrap_or(0.0),
+                    brightness: brightness.unwrap_or(0.0),
                 });
             }
             SequenceEdit::SetNote {
@@ -564,6 +588,8 @@ impl Sequence {
                 key,
                 velocity,
                 pan,
+                cents,
+                brightness,
             } => {
                 if voice.is_none()
                     && start.is_none()
@@ -571,6 +597,8 @@ impl Sequence {
                     && key.is_none()
                     && velocity.is_none()
                     && pan.is_none()
+                    && cents.is_none()
+                    && brightness.is_none()
                 {
                     return Err("set_note requires at least one note property".into());
                 }
@@ -597,6 +625,12 @@ impl Sequence {
                 }
                 if let Some(value) = pan {
                     note.pan = value;
+                }
+                if let Some(value) = cents {
+                    note.cents = value;
+                }
+                if let Some(value) = brightness {
+                    note.brightness = value;
                 }
             }
             SequenceEdit::NoteTool {
@@ -791,13 +825,13 @@ impl Sequence {
             key: test.key,
             velocity: test.velocity,
             pan: 0.0,
+            cents: test.cents,
+            brightness: test.brightness,
         };
         let gate = ((test.seconds * f64::from(rate)).round() as u32).max(1);
-        let stop = match instrument {
-            Some(Instrument::Sample { source }) => source.end(0, gate, u32::MAX, note.key, rate),
-            Some(Instrument::Layers { layers }) => layers.sounding_frames(gate, rate),
-            _ => gate,
-        };
+        let stop = instrument.map_or(gate, |instrument| {
+            instrument.end(0, gate, u32::MAX, &note, rate)
+        });
         Ok(PatternMixer::new(vec![Event::new(
             0, stop, gate, &note, rate, instrument, pool,
         )?]))
@@ -984,9 +1018,11 @@ impl Sequence {
                     || note.key > 127
                     || !(0.0..=1.0).contains(&note.velocity)
                     || !(-1.0..=1.0).contains(&note.pan)
+                    || !(-1_200.0..=1_200.0).contains(&note.cents)
+                    || !(-1.0..=1.0).contains(&note.brightness)
                 {
                     return Err(format!(
-                        "note {:?} has invalid timing, key, velocity or pan",
+                        "note {:?} has invalid timing, key, velocity, pan, cents or brightness",
                         note.id
                     ));
                 }
@@ -1033,6 +1069,7 @@ impl Sequence {
         })?;
         let mut events = 0;
         let mut work = 0;
+        let mut voices = BTreeMap::<Voice, u64>::new();
         self.visit_layout(layout, implicit, |pattern, span| {
             if span.muted {
                 return Ok(());
@@ -1040,11 +1077,25 @@ impl Sequence {
             self.pattern_notes(pattern, span, true, &mut |event| {
                 let (start, stop, _) = self.event_span(&event, end, rate);
                 events += 1;
-                work += u64::from(stop.saturating_sub(start));
-                if events > SEQUENCE_MAX_EXPANDED_EVENTS || work > SEQUENCE_MAX_EVENT_FRAMES {
-                    return Err(
-                        "pattern sequence exceeds the expanded note or sample work limit".into(),
-                    );
+                let frames = u64::from(stop.saturating_sub(start));
+                work += frames;
+                *voices.entry(event.note.voice).or_default() += frames;
+                if events > SEQUENCE_MAX_EXPANDED_EVENTS {
+                    return Err(format!(
+                        "the placed patterns play more than {SEQUENCE_MAX_EXPANDED_EVENTS} notes"
+                    ));
+                }
+                if work > SEQUENCE_MAX_EVENT_FRAMES {
+                    let (voice, frames) = voices
+                        .iter()
+                        .max_by_key(|(_, frames)| **frames)
+                        .expect("a voice has work");
+                    return Err(format!(
+                        "all notes together sound for more than {} s. Voice {:?} alone has {} s. Use shorter notes, samples or t60 values",
+                        SEQUENCE_MAX_EVENT_FRAMES / u64::from(rate),
+                        voice.name(),
+                        frames / u64::from(rate),
+                    ));
                 }
                 Ok(())
             })
@@ -1060,18 +1111,14 @@ impl Sequence {
     ) -> (u32, u32, u32) {
         let start = self.sample(event.start, rate);
         let gate = self.sample(event.start + event.length, rate);
-        let stop = match self.instruments.get(&event.note.voice) {
-            Some(Instrument::Sample { source }) => {
-                let clip = self.sample(event.clip_end, rate);
-                source.end(start, gate, clip, event.note.key, rate)
-            }
-            Some(Instrument::Synth { .. }) => gate.min(self.sample(event.clip_end, rate)),
-            Some(Instrument::Layers { layers }) => {
-                start.saturating_add(layers.sounding_frames(gate - start, rate))
-            }
-            None => gate,
-        }
-        .min(sequence_end);
+        let clip = self.sample(event.clip_end, rate);
+        let stop = self
+            .instruments
+            .get(&event.note.voice)
+            .map_or(gate, |instrument| {
+                instrument.end(start, gate, clip, event.note, rate)
+            })
+            .min(sequence_end);
         (start, stop, gate)
     }
 
@@ -1121,6 +1168,8 @@ mod tests_beats;
 
 #[cfg(test)]
 mod tests_layers;
+#[cfg(test)]
+mod tests_sampler;
 
 #[cfg(test)]
 mod tests {
@@ -1314,21 +1363,23 @@ mod tests {
     #[test]
     fn expanded_pattern_sample_budget_is_validated_before_playback() {
         let mut sequence = Sequence::default();
-        let notes = (0..360)
+        let notes = (0..2_700)
             .map(|index| Note {
                 id: format!("note-{index}"),
                 voice: Voice::Bass,
                 start: 0,
-                length: 384,
+                length: 6_144,
                 key: 60,
                 velocity: 1.0,
                 pan: 0.0,
+                cents: 0.0,
+                brightness: 0.0,
             })
             .collect();
         sequence.patterns.push(Pattern {
             id: "song".into(),
             name: "Song".into(),
-            bars: 1,
+            bars: 16,
             notes,
             take_ticks: None,
         });
@@ -1336,7 +1387,7 @@ mod tests {
             sequence
                 .end(48_000)
                 .unwrap_err()
-                .contains("sample work limit")
+                .contains("Voice \"bass\" alone has")
         );
     }
 }

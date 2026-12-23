@@ -13,9 +13,9 @@ use super::{
 use crate::bounded_output::LimitedOutput;
 
 /// Maximum encoded size of a stems ZIP.
-pub const STEMS_MAX_BYTES: usize = 64 * 1024 * 1024;
+pub const STEMS_MAX_BYTES: usize = 2 * 1024 * 1024 * 1024;
 /// Maximum combined byte size of WAV stems before ZIP compression.
-pub const STEMS_MAX_WAV_BYTES: usize = 128 * 1024 * 1024;
+pub const STEMS_MAX_WAV_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -173,7 +173,7 @@ impl Document {
         let one_wav = options.depth.header_bytes() as u64
             + u64::from(frames) * 2 * options.depth.sample_bytes() as u64;
         if one_wav * stems.len() as u64 > STEMS_MAX_WAV_BYTES as u64 {
-            return Err("stems export exceeds the 128 MiB aggregate WAV limit".into());
+            return Err("stems export exceeds the 2 GiB aggregate WAV limit. Export fewer seconds with --start and --end".into());
         }
         let master = (!options.target.is_none())
             .then(|| self.master_audio(Some(start), Some(end), options.target))
@@ -379,22 +379,22 @@ mod tests {
     fn stems_honor_explicit_depth_bounds_cancellation_and_audition_track() {
         let mut doc = project();
         let expanded = StemsOptions {
-            end: Some(WavDepth::Float32.max_frames()),
+            end: Some(super::super::AUDIO_MAX_END),
             ..Default::default()
         };
         assert!(
             doc.export_stems(expanded)
                 .unwrap_err()
-                .contains("128 MiB aggregate")
+                .contains("2 GiB aggregate")
         );
         let invalid = StemsOptions {
-            end: Some(WavDepth::Float32.max_frames() + 1),
+            end: Some(super::super::AUDIO_MAX_END + 1),
             ..Default::default()
         };
         assert!(
             doc.export_stems(invalid)
                 .unwrap_err()
-                .contains("frame output limit")
+                .contains("sample frames")
         );
         let mut count = 0;
         let options = StemsOptions {

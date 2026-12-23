@@ -112,8 +112,10 @@ pub(crate) fn recording_pcm16_wav(
     wav.extend_from_slice(pcm);
     Ok(wav)
 }
-/// Last exclusive sample index supported by a 32 MiB stereo PCM16 bounce.
-pub const AUDIO_MAX_END: u32 = WavDepth::Pcm16.max_frames();
+/// Last exclusive sample index of a session: 30 minutes at 48 kHz.
+pub const AUDIO_MAX_END: u32 = 30 * 60 * 48_000;
+/// Largest exported sound file. It holds a complete session at each depth.
+pub const AUDIO_EXPORT_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// Maximum number of clips in one document.
 pub const AUDIO_MAX_CLIPS: usize = 128;
 /// Minimum supported clip gain in decibels.
@@ -1522,7 +1524,7 @@ pub(crate) mod tests {
         assert!(doc.bounce_wav(Some(20), Some(20)).is_err());
         assert!(doc.bounce_wav(None, Some(AUDIO_MAX_END + 1)).is_err());
         assert!(WavPlacement::new(&tone_48, "over", AUDIO_MAX_END - 90).is_err());
-        assert_eq!(AUDIO_MAX_END, 8_388_597);
+        assert_eq!(AUDIO_MAX_END, 86_400_000);
     }
 
     #[test]
@@ -1894,10 +1896,7 @@ mod fade_tests {
         );
         assert!(doc.bounce_wav(None, None).is_ok());
         for depth in [WavDepth::Pcm24, WavDepth::Float32] {
-            assert!(
-                doc.bounce_wav_with_depth(None, Some(depth.max_frames() + 1), depth)
-                    .is_err()
-            );
+            assert!(depth.max_frames() > AUDIO_MAX_END);
             assert!(
                 doc.bounce_wav_with_depth(Some(AUDIO_MAX_END - 1), Some(AUDIO_MAX_END), depth)
                     .is_ok()

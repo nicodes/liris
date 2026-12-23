@@ -160,10 +160,11 @@ const BeatSettings = (() => {
             playback:element('playback').value,
           }
           if (!file && chosen().kind === 'sample') {
-            change = {op:'set_beat_sample_controls', voice, options}
+            const {asset, sample_rate, frames, ...saved} = chosen().source
+            change = {op:'set_beat_sample_controls', voice, options:{...saved, ...options}}
           } else {
-            if (!file?.size || file.size > 4 * 1024 * 1024) {
-              throw Error('Choose a nonempty WAV, AIFF or FLAC sample of at most 4 MiB.')
+            if (!file?.size || file.size > 16 * 1024 * 1024) {
+              throw Error('Choose a nonempty WAV, AIFF or FLAC sample of at most 16 MiB.')
             }
             const query = new URLSearchParams({revision:draft.revision, voice, ...options})
             await request(projectPrefix + '/beat-sample?' + query, {

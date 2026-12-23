@@ -5124,7 +5124,7 @@ fn audio_import_gain_move_trim_and_bounce_match_pcm16_samples() {
     );
     assert_eq!(
         audio(&["describe", "bounce"])["limits"]["maximum_endpoint"],
-        8_388_597
+        86_400_000
     );
 
     audio(&["import", PROJECT, "stereo.wav", "--id", "left"]);
@@ -5373,7 +5373,7 @@ fn invalid_audio_edits_reject_limits_conflicts_and_locked_clips_atomically() {
         &["place", PROJECT, "clip-1", "source.wav", "--start", "2400"][..],
         &["place", PROJECT, "new", "source.wav"][..],
         &["place", PROJECT, "new", "different.wav", "--start", "2400"][..],
-        &["place", PROJECT, "new", "source.wav", "--start", "8388597"][..],
+        &["place", PROJECT, "new", "source.wav", "--start", "86400001"][..],
         &["move-clip", PROJECT, "clip-1", "--start", "1.5"][..],
         &[
             "move-clip",
@@ -5397,7 +5397,7 @@ fn invalid_audio_edits_reject_limits_conflicts_and_locked_clips_atomically() {
         &["set-clip", PROJECT, "clip-1", "--gain-db", "-145"][..],
         &["set-clip", PROJECT, "clip-1", "--gain-db", "37"][..],
         &["set-clip", PROJECT, "clip-1", "--gain-db", "NaN"][..],
-        &["bounce", PROJECT, "invalid.wav", "--end", "8388598"][..],
+        &["bounce", PROJECT, "invalid.wav", "--end", "86400001"][..],
         &[
             "apply",
             PROJECT,
@@ -6047,9 +6047,9 @@ fn video_bounce_rejects_missing_tracks_invalid_ranges_and_existing_destinations(
         PROJECT,
         "invalid.wav",
         "--from",
-        "174",
+        "1800",
         "--to",
-        "174",
+        "1800",
     ]);
     assert!(!workspace.0.join("invalid.wav").exists());
     assert_eq!(fs::read(&project).unwrap(), saved);
@@ -16946,10 +16946,13 @@ fn audio_aiff_bounce_and_input_autodetection_roundtrip_pcm_and_float() {
     fs::write(workspace.0.join("tone.wav"), &wav).unwrap();
     audio(&["import", PROJECT, "tone.wav"]);
     let describe = audio(&["describe", "bounce"]);
-    assert_eq!(describe["aiff"]["maximum_output_bytes"], 32 * 1024 * 1024);
+    assert_eq!(
+        describe["aiff"]["maximum_output_bytes"],
+        liris::AUDIO_EXPORT_MAX_BYTES
+    );
     assert_eq!(
         describe["aiff"]["maximum_output_sample_frames_by_bit_depth"]["16"],
-        (32 * 1024 * 1024 - 54) / 4
+        (1024 * 1024 * 1024 - 54) / 4
     );
     let path = workspace.0.join(PROJECT);
     let before = fs::read(&path).unwrap();
@@ -17016,7 +17019,7 @@ fn audio_aiff_bounce_and_input_autodetection_roundtrip_pcm_and_float() {
             "--format",
             "wav",
         ],
-        &["bounce", PROJECT, "invalid.aiff", "--end", "8388597"],
+        &["bounce", PROJECT, "invalid.aiff", "--end", "86400001"],
     ] {
         workspace.workspace_fails("audio", args);
         assert_eq!(fs::read(&path).unwrap(), before);
@@ -17400,7 +17403,7 @@ fn audio_sequencer_edits_round_trip_and_bounce_without_sample_assets() {
     assert_eq!(sequencer["limits"]["maximum_expanded_events"], 65_536);
     assert_eq!(
         sequencer["limits"]["maximum_total_event_sample_frames"],
-        32_000_000
+        4_000_000_000_u64
     );
     let auditions = workspace
         .workspace_command("audio", &["bounce", PROJECT, "-"])
@@ -21779,7 +21782,7 @@ fn audio_flac_cli_roundtrips_samples_and_guards_placement() {
             "--bit-depth",
             "24",
             "--end",
-            "8388597",
+            "86400001",
         ],
     );
     assert!(!workspace.0.join("too-long.flac").exists());

@@ -20,6 +20,8 @@ const A4: NoteTest = NoteTest {
     key: 69,
     velocity: 1.0,
     seconds: 0.5,
+    cents: 0.0,
+    brightness: 0.0,
 };
 
 #[test]

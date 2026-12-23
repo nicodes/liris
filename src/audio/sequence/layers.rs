@@ -171,6 +171,13 @@ fn gain(db: f64) -> f64 {
     10.0_f64.powf(db / 20.0)
 }
 
+/// Level after the end of a note: a fall of 60 dB over `length` frames.
+pub(super) fn release(time: f64, length: f64) -> f64 {
+    // The straight line ends the last thousandth without a step.
+    let share = time / length.max(1.0);
+    (-FALL * share).exp() * (1.0 - share).max(0.0)
+}
+
 impl LayeredInstrument {
     pub(super) fn validate(&self) -> Result<(), String> {
         if !(1..=INSTRUMENT_MAX_LAYERS).contains(&self.layers.len()) {
@@ -351,8 +358,10 @@ pub(super) struct LayerVoice {
     amp: Amp,
     amp_fall: f64,
     decay: f64,
+    /// Level after the decay.
+    sustain: f64,
+    /// Frames of the release.
     release: f64,
-    release_step: f64,
     pitch: Option<PitchFall>,
     pitch_fall: f64,
     vibrato: Option<Vibrato>,
@@ -442,8 +451,8 @@ impl LayerVoice {
             rate,
             amp_fall: fall(instrument.amp.decay_ms / 1000.0),
             decay: 1.0,
-            release: 1.0,
-            release_step: fall(instrument.amp.release_ms / 1000.0),
+            sustain: gain(instrument.amp.sustain_db),
+            release: instrument.amp.release_ms / 1000.0 * rate,
             amp: instrument.amp.clone(),
             pitch_fall: instrument
                 .pitch
@@ -539,19 +548,14 @@ impl LayerVoice {
         let mut level = if f64::from(at) < attack {
             f64::from(at) / attack
         } else if self.amp.decay_ms > 0.0 {
-            let sustain = gain(self.amp.sustain_db);
-            let level = sustain + (1.0 - sustain) * self.decay;
+            let level = self.sustain + (1.0 - self.sustain) * self.decay;
             self.decay *= self.amp_fall;
             level
         } else {
-            gain(self.amp.sustain_db)
+            self.sustain
         };
         if at >= self.gate {
-            // The straight line ends the last thousandth without a step.
-            let left = 1.0
-                - f64::from(at - self.gate) / (self.amp.release_ms / 1000.0 * self.rate).max(1.0);
-            level *= self.release * left.max(0.0);
-            self.release *= self.release_step;
+            level *= release(f64::from(at - self.gate), self.release);
         }
         level
     }

@@ -421,7 +421,7 @@ pub(crate) fn aiff_help() -> Value {
         "input":"Import and place accept WAV or AIFF/AIFF-C by container signature. AIFF assets are normalized to embedded WAV in the project.",
         "maximum_input_bytes":AIFF_IMPORT_MAX_BYTES,
         "output":"Audio bounce chooses AIFF for .aif, .aiff or .aifc filenames, or use --format aiff. Stdout defaults to WAV. PCM16 and PCM24 use AIFF, and 32f uses AIFF-C.",
-        "maximum_output_bytes":liris::MAX_FILE_BYTES,
+        "maximum_output_bytes":liris::AUDIO_EXPORT_MAX_BYTES,
         "maximum_output_sample_frames_by_bit_depth":aiff_depth_frame_limits()
     })
 }
@@ -432,7 +432,7 @@ pub(crate) fn flac_help() -> Value {
         "maximum_input_bytes":FLAC_IMPORT_MAX_BYTES,
         "maximum_decoded_wav_bytes":WAV_IMPORT_MAX_BYTES,
         "output":"Audio bounce chooses FLAC for .flac filenames or --format flac. Output is stereo PCM16 by default; use --bit-depth 24 for PCM24.",
-        "maximum_output_bytes":liris::MAX_FILE_BYTES,
+        "maximum_output_bytes":liris::AUDIO_EXPORT_MAX_BYTES,
         "maximum_output_sample_frames_by_bit_depth":{
             "16":WavDepth::Pcm16.max_flac_frames(),
             "24":WavDepth::Pcm24.max_flac_frames()
@@ -458,7 +458,7 @@ pub(crate) fn bwf_help() -> Value {
         "output":"Use a .bwf filename or --format bwf for stereo Broadcast Wave. WAV exports omit Broadcast Wave metadata.",
         "metadata":"By default the fields are blank and time reference is the bounce start. Opt in with --bwf-from ID to copy metadata and rebase its sample clock to the bounce start.",
         "maximum_input_bytes":WAV_IMPORT_MAX_BYTES,
-        "maximum_output_bytes":liris::MAX_FILE_BYTES,
+        "maximum_output_bytes":liris::AUDIO_EXPORT_MAX_BYTES,
         "maximum_output_sample_frames_by_bit_depth":frame_limits
     })
 }
@@ -767,6 +767,8 @@ pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
             ("key", "midi-key-0-through-127", false), // gitleaks:allow MIDI note range
             ("velocity", "number-0-through-1", false),
             ("pan", "number-minus-1-through-1", false),
+            ("cents", "fine-tuning-minus-1200-through-1200", false),
+            ("brightness", "number-minus-1-dull-through-1-bright", false),
         ]
     };
     let placement_opts = |required| {
@@ -928,7 +930,7 @@ impl SequenceCommand {
                 "notes" | "tool" => {
                     serde_json::from_str(raw).map_err(|_| format!("--{flag} requires JSON"))?
                 }
-                "bpm" | "swing" | "velocity" | "pan" => {
+                "bpm" | "swing" | "velocity" | "pan" | "cents" | "brightness" => {
                     let value = raw
                         .parse::<f64>()
                         .ok()

@@ -1496,12 +1496,12 @@ mod tests {
             (None, Some(1_000_000)),
             (Some(u32::MAX), None),
             (None, None),
-            (Some(174), Some(174)),
+            (Some(1_800), Some(1_800)),
         ] {
             assert!(doc.video_audio_range(from, to).is_err());
         }
-        let last = doc.video_audio_range(Some(173), Some(173)).unwrap();
-        assert_eq!(last.end, 8_352_000);
+        let last = doc.video_audio_range(Some(1_799), Some(1_799)).unwrap();
+        assert_eq!(last.end, 86_400_000);
         doc.edit(&[json!({"op":"remove_clip","id":"tone"})])
             .unwrap();
         let wav = doc.bounce_wav(Some(last.start), Some(last.end)).unwrap();

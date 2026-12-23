@@ -59,12 +59,13 @@ pub(crate) fn describe() -> Value {
     json!({
         "verb":VERB,
         "behavior":"Play one note of an instrument alone and measure its level, length, tones and brightness.",
-        "syntax":"liris audio test-instrument INSTRUMENT_JSON|FILE|- | PROJECT VOICE [--key KEY] [--velocity N] [--seconds N] [--wav OUTPUT.wav]",
+        "syntax":"liris audio test-instrument INSTRUMENT_JSON|FILE|- | PROJECT VOICE [--key KEY] [--velocity N] [--seconds N] [--cents N] [--brightness N] [--wav OUTPUT.wav]",
         "arguments":[argument("source","instrument JSON, a file with it, - for standard input, or project-file",true),
             argument("voice","voice of the project",false)],
         "options":[
             option("key","midi-key, default 60",false), option("velocity","number-0-through-1, default 0.78",false),
-            option("seconds","time that the key is held, default 0.5",false), option("wav","new-or-existing-wav-file",false),
+            option("seconds","time that the key is held, default 0.5",false),
+            option("cents","fine tuning, default 0",false), option("brightness","-1 dull to 1 bright, default 0",false), option("wav","new-or-existing-wav-file",false),
         ],
         "examples":[
             "liris audio test-instrument bell.json --key 69",
@@ -103,6 +104,12 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
     }
     if let Some(value) = flags.remove("--seconds") {
         test.seconds = crate::finite_number(value, "--seconds")?;
+    }
+    if let Some(value) = flags.remove("--cents") {
+        test.cents = crate::finite_number(value, "--cents")?;
+    }
+    if let Some(value) = flags.remove("--brightness") {
+        test.brightness = crate::finite_number(value, "--brightness")?;
     }
     let wav = flags.remove("--wav");
     if let Some(unknown) = flags.keys().next() {

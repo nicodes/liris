@@ -40,7 +40,8 @@ impl WavDepth {
 
     /// Largest stereo bounce duration in sample frames at this depth.
     pub const fn max_frames(self) -> u32 {
-        ((crate::MAX_FILE_BYTES as usize - self.header_bytes()) / (2 * self.sample_bytes())) as u32
+        ((super::AUDIO_EXPORT_MAX_BYTES as usize - self.header_bytes()) / (2 * self.sample_bytes()))
+            as u32
     }
 
     pub(super) fn is_pcm16(&self) -> bool {

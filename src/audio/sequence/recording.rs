@@ -190,6 +190,8 @@ impl Document {
                     key: note.key,
                     velocity: f64::from(note.velocity) / 127.0,
                     pan: 0.0,
+                    cents: 0.0,
+                    brightness: 0.0,
                 }
             })
             .collect();

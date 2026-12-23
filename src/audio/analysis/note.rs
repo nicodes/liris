@@ -22,6 +22,8 @@ pub struct NoteTest {
     pub velocity: f64,
     /// How long the key is held.
     pub seconds: f64,
+    pub cents: f64,
+    pub brightness: f64,
 }
 
 impl Default for NoteTest {
@@ -30,6 +32,8 @@ impl Default for NoteTest {
             key: 60,
             velocity: 0.78,
             seconds: 0.5,
+            cents: 0.0,
+            brightness: 0.0,
         }
     }
 }

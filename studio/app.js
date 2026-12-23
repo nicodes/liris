@@ -17851,7 +17851,7 @@ async function removeVideoKey() {
   if (mode === 'video') { renderVideoKeys(); draw() }
 }
 
-const AUDIO_MAX_FRAME = 8_388_597
+const AUDIO_MAX_FRAME = 86_400_000
 const AUDIO_FILE_MAX_BYTES = 16 * 1024 * 1024
 const wavDepthLabels = {'16': '16-bit PCM', '24': '24-bit PCM', '32f': '32-bit float'}
 const wavSampleBytes = {'16': 2, '24': 3, '32f': 4}
@@ -20750,7 +20750,7 @@ async function loadAudioFile(event, place) {
 async function applyBrowserBeatSample(file, revision, voice, root) {
   if (busy || drag || importing || mode!=='audio') return false
   if (revision!==doc.revision) throw new Error('The project changed. Reopen Samples before placing.')
-  if (file.size>4*1024*1024) throw new Error('Sampler instruments accept files up to 4 MiB.')
+  if (file.size>16*1024*1024) throw new Error('Sampler instruments accept files up to 16 MiB.')
   busy=true
   try {
     const name=file.name.replace(/\.[^.]+$/,'').slice(0,40) || voice

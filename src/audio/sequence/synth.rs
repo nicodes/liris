@@ -1,15 +1,15 @@
 //! Procedural instrument voices. Oscillators and noise are indexed by absolute
 //! time within a note so mixing any excerpt yields the same source samples.
 
-use std::f64::consts::{FRAC_PI_4, TAU};
+use std::f64::consts::{FRAC_PI_4, SQRT_2, TAU};
 
-use super::super::{WavePool, wav::Wave};
+use super::super::WavePool;
 use super::{Instrument, Note, Voice, instrument, layers::LayerVoice};
 
 enum Sound {
     BuiltIn,
     Synth(instrument::Synth),
-    Sample { wave: Wave, step: f64 },
+    Sample(instrument::SampleVoice),
     Layers(Box<LayerVoice>),
 }
 
@@ -23,6 +23,53 @@ pub(super) struct Event {
     sample_period: f64,
     seed: u64,
     sound: Sound,
+    color: Option<Color>,
+}
+
+/// Makes one note brighter or duller with a high shelf.
+struct Color {
+    next: u32,
+    turns: [f64; 5],
+    past: [[f64; 2]; 2],
+}
+
+impl Color {
+    /// Middle of the slope. The full change is about two octaves above it.
+    const HZ: f64 = 2_000.0;
+    const RANGE_DB: f64 = 24.0;
+
+    fn new(brightness: f64, rate: u32) -> Self {
+        let a = 10.0_f64.powf(brightness * Self::RANGE_DB / 40.0);
+        let (sin, cos) = (TAU * Self::HZ / f64::from(rate)).sin_cos();
+        let bend = a.sqrt() * sin * SQRT_2;
+        let (up, down) = (a + 1.0, a - 1.0);
+        let scale = 1.0 / (up - down * cos + bend);
+        Self {
+            next: 0,
+            turns: [
+                a * (up + down * cos + bend) * scale,
+                -2.0 * a * (down + up * cos) * scale,
+                a * (up + down * cos - bend) * scale,
+                2.0 * (down - up * cos) * scale,
+                (up - down * cos - bend) * scale,
+            ],
+            past: [[0.0; 2]; 2],
+        }
+    }
+
+    fn frame(&mut self, input: [f64; 2]) -> [f64; 2] {
+        self.next += 1;
+        let [b0, b1, b2, a1, a2] = self.turns;
+        std::array::from_fn(|side| {
+            let past = &mut self.past[side];
+            let output = b0 * input[side] + past[0];
+            *past = [
+                b1 * input[side] - a1 * output + past[1],
+                b2 * input[side] - a2 * output,
+            ];
+            output
+        })
+    }
 }
 
 impl Event {
@@ -44,17 +91,19 @@ impl Event {
         let sound = match sound {
             None => Sound::BuiltIn,
             Some(Instrument::Synth { synth }) => Sound::Synth(*synth),
-            Some(Instrument::Sample { source }) => Sound::Sample {
-                wave: pool
-                    .0
-                    .get(&source.asset)
-                    .ok_or("missing embedded beat sample")?
-                    .clone(),
-                step: source.step(note.key, rate),
-            },
+            Some(Instrument::Sample { source, zones }) => {
+                let zone = instrument::zone(source, zones, note.key, note.velocity);
+                Sound::Sample(instrument::SampleVoice::new(
+                    zone,
+                    pool,
+                    note.pitch(),
+                    gate_end - start,
+                    rate,
+                )?)
+            }
             Some(Instrument::Layers { layers }) => Sound::Layers(Box::new(LayerVoice::new(
                 layers,
-                f64::from(note.key),
+                note.pitch(),
                 note.velocity,
                 gate_end - start,
                 seed,
@@ -70,15 +119,30 @@ impl Event {
                 end - start
             },
             voice: note.voice,
-            pitch: 440.0 * 2.0_f64.powf((f64::from(note.key) - 69.0) / 12.0),
+            pitch: 440.0 * 2.0_f64.powf((note.pitch() - 69.0) / 12.0),
             pan: [left * note.velocity, right * note.velocity],
             sample_period: f64::from(rate).recip(),
             seed,
             sound,
+            color: (note.brightness != 0.0).then(|| Color::new(note.brightness, rate)),
         })
     }
 
     fn sample(&mut self, index: u32) -> [f64; 2] {
+        let Some(mut color) = self.color.take() else {
+            return self.plain(index);
+        };
+        while color.next < index {
+            let early = self.plain(color.next);
+            color.frame(early);
+        }
+        let value = self.plain(index);
+        let value = color.frame(value);
+        self.color = Some(color);
+        value
+    }
+
+    fn plain(&mut self, index: u32) -> [f64; 2] {
         match &mut self.sound {
             Sound::BuiltIn => [self.built_in(index); 2],
             Sound::Synth(config) => {
@@ -91,7 +155,7 @@ impl Event {
                     remaining,
                 ); 2]
             }
-            Sound::Sample { wave, step } => instrument::sample(wave, f64::from(index) * *step),
+            Sound::Sample(voice) => voice.sample(index),
             Sound::Layers(voice) => voice.sample(index),
         }
     }
