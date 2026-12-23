@@ -44,7 +44,7 @@ liris draw inspect lake.json
 liris draw export lake.json lake.svg --if-revision 5
 ```
 
-To work alongside another editor, use the `revision` returned by `inspect` or the last successful edit. Append `--if-revision N` to a project read, export or edit to require that snapshot. The example creates five revisions before exporting. If the saved revision has changed, the CLI reports a conflict before writing output. Inspect the latest state before retrying. A long export uses the snapshot it read at the start.
+To work alongside another editor, use the `revision` returned by `inspect` or the last successful edit. Append `--if-revision N` to a project read, export or edit to require that snapshot. Without the option, a command works on the revision that the project has now. The example creates five revisions before exporting. If the saved revision has changed, the CLI reports a conflict before writing output. Inspect the latest state before retrying. A long export uses the snapshot it read at the start.
 
 Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris draw help` for the list of commands.
 
