@@ -364,7 +364,16 @@ pub(crate) fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
                 })
                 .count() as f64
                 / verb.len() as f64;
+            // The name of a control on the screen is an exact answer.
+            let label = &fields[index].label;
+            let named = !label.is_empty()
+                && label.len() == terms.len()
+                && label
+                    .iter()
+                    .zip(&terms)
+                    .all(|(word, term)| *word == term.stem);
             let score = score
+                * if named { 3.0 } else { 1.0 }
                 * (0.4 + 0.6 * covered / possible)
                 * (0.8 + 0.2 * explained)
                 * fields[index].preference(&terms);
