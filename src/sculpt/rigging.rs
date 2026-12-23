@@ -128,6 +128,13 @@ pub(super) struct Rig {
     clips: Vec<RigClip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clip: Option<RigClipTime>,
+    /// Only at a frame of the timeline: clips that still show through `clip`,
+    /// the newest first. The number is the part from 0 to 1 with which a clip
+    /// covers the older ones. `clip_part` is the part of `clip` itself.
+    #[serde(skip)]
+    older_clips: Vec<(RigClipTime, f64)>,
+    #[serde(skip)]
+    clip_part: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -773,6 +780,29 @@ impl Document {
     pub fn sculpt_clips(&self, object: &str) -> Result<(&[RigClip], Option<&RigClipTime>), String> {
         let rig = self.sculpt_rig(object)?;
         Ok((&rig.clips, rig.clip.as_ref()))
+    }
+
+    pub(super) fn sculpt_clip_seconds(&self, object: &str, clip: &str) -> Result<f64, String> {
+        Ok(self.sculpt_rig(object)?.saved_clip(clip)?.seconds)
+    }
+
+    /// Shows moments of clips, the newest first, each with the part from 0 to 1
+    /// with which it covers the older ones.
+    pub(super) fn show_sculpt_clips(
+        &mut self,
+        object: &str,
+        shown: Vec<(RigClipTime, f64)>,
+    ) -> Result<(), String> {
+        let state = self.sculpt_modifier_state_mut(object)?;
+        let rig = state.rig.as_mut().ok_or("The object has no rig")?;
+        let mut shown = shown.into_iter();
+        if let Some((clip, part)) = shown.next() {
+            let rig = Arc::make_mut(rig);
+            rig.clip = Some(clip);
+            rig.clip_part = part;
+            rig.older_clips = shown.collect();
+        }
+        Ok(())
     }
 
     /// The digest that a rig edit of this object expects.

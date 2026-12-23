@@ -32397,8 +32397,7 @@ sculptCamera.target = [0, 0, 0]
 sculptCamera.distance = sculptPerspectiveDistance
 const sculptDirections = {front:[0,0],back:[180,0],left:[-90,0],right:[90,0],top:[0,89],bottom:[0,-89]}
 let sculptCameraName = '', sculptCameraSession, sculptCameraError = '', sculptCameraProject
-const sculptNear = .05
-const sculptFar = 35
+const sculptNear = .01
 
 window.addEventListener('beforeunload', event => {
   if (!sculptDraft) return
@@ -32596,6 +32595,11 @@ function sculptCameraOptions() {
     return {view:sculptView,...sculptLightingOptions(),...animated,...camera}
   }
   const uv = sculptView === 'uv'
+  const {eye} = sculptCameraPose()
+  if (eye && !uv) {
+    return {...sculptLightingOptions(), ...animated, view: sculptView, projection: 'perspective',
+      from: eye.from.join(','), 'look-at': eye.look_at.join(','), fov: eye.fov}
+  }
   return {
     ...sculptLightingOptions(),
     ...animated,
@@ -32607,8 +32611,30 @@ function sculptCameraOptions() {
 }
 
 function sculptCameraPose() {
-  return {projection:sculptProjection,yaw:sculptCamera.azimuth*180/Math.PI,pitch:sculptCamera.elevation*180/Math.PI,
-    zoom:sculptCamera.zoom,target:[...sculptCamera.target],distance:sculptCamera.distance}
+  const {zoom,target,distance}=sculptCamera
+  const pose={projection:sculptProjection,yaw:sculptCamera.azimuth*180/Math.PI,pitch:sculptCamera.elevation*180/Math.PI,
+    zoom,target:[...target],distance}
+  // A camera with a place in the scene keeps it, also after an orbit. A view in radii cannot come this near.
+  const free=sculptSavedCamera(sculptCameraName)?.pose.eye || Math.hypot(...target)>1 ||
+    distance<2.1 || distance>32 || zoom<.25 || zoom>12
+  if(sculptProjection==='perspective' && sculptFrame && free) {
+    const place=point=>point.map((value,axis)=>value*sculptFrame.radius+sculptFrame.center[axis])
+    const toward=meshAxes()[2]
+    pose.eye={from:place(target.map((value,axis)=>value+toward[axis]*distance)),look_at:place(target),
+      fov:Math.atan(Math.tan(sculptHalfFov)/zoom)*360/Math.PI}
+  }
+  return pose
+}
+
+// The same view in radii of the mesh, for the viewport.
+function sculptRadiiPose(pose) {
+  if(!pose?.eye || !sculptFrame) return pose
+  const {from,look_at,fov}=pose.eye
+  const [x,y,z]=from.map((value,axis)=>value-look_at[axis]), level=Math.hypot(x,z)
+  return {projection:'perspective',yaw:Math.atan2(x,z)*180/Math.PI,pitch:Math.atan2(y,level)*180/Math.PI,
+    zoom:Math.tan(sculptHalfFov)/Math.tan(fov*Math.PI/360),
+    target:look_at.map((value,axis)=>(value-sculptFrame.center[axis])/sculptFrame.radius),
+    distance:Math.hypot(level,y)/sculptFrame.radius}
 }
 
 function sculptSavedCamera(name) {
@@ -32616,7 +32642,7 @@ function sculptSavedCamera(name) {
 }
 
 function sculptMatchesCamera(name) {
-  const pose=sculptSavedCamera(name)?.pose
+  const pose=sculptRadiiPose(sculptSavedCamera(name)?.pose)
   if(!pose) return false
   const current=sculptCameraPose(), near=(a,b)=>Math.abs(a-b)<1e-8
   return pose.projection===current.projection && ['yaw','pitch','zoom','distance'].every(key=>near(pose[key],current[key]))
@@ -32633,7 +32659,8 @@ function populateSculptCameras(select,selected,placeholder) {
   select.value=names.includes(selected)?selected:''
 }
 
-function aimSculptCamera(pose) {
+function aimSculptCamera(saved) {
+  const pose=sculptRadiiPose(saved)
   sculptProjection=pose.projection
   sculptCamera.azimuth=pose.yaw*Math.PI/180
   sculptCamera.elevation=pose.pitch*Math.PI/180
@@ -32705,7 +32732,7 @@ function setupSculptCameraControls() {
     if(!session || session.working || busy || sculptDraft || session.project!==projectPrefix || session.revision!==doc.revision) return
     const pose=sculptCameraPose(), frame=SculptAnimationStudio.frameOptions(), named=SculptAnimationStudio.cameraOptions()
     const {projection,yaw,pitch,distance,target}=pose
-    const camera=named.camera ? named : {projection,yaw,pitch,distance,target:target.join(',')}
+    const camera=named.camera ? named : pose.eye ? {projection,yaw,pitch} : {projection,yaw,pitch,distance,target:target.join(',')}
     const query=new URLSearchParams(new FormData(fit))
     for(const [key,value] of Object.entries({...camera,...frame,revision:session.revision})) query.set(key,value)
     const controller=new AbortController()
@@ -35227,6 +35254,12 @@ async function sculptAction(action, value) {
     syncSculptStage()
   } else if (action === 'sculpt-projection' && sculptView !== 'uv') {
     sculptProjection = sculptProjection === 'ortho' ? 'perspective' : 'ortho'
+    if (sculptProjection === 'ortho') {
+      const length = Math.hypot(...sculptCamera.target)
+      if (length > 1) sculptCamera.target = sculptCamera.target.map(value => value * .999999 / length)
+      sculptCamera.zoom = Math.min(12, Math.max(.25, sculptCamera.zoom))
+      sculptCamera.distance = Math.min(32, Math.max(2.1, sculptCamera.distance))
+    }
     syncSculptStage()
   } else if (action === 'sculpt-fit') fitSculpt()
   else if (action === 'sculpt-zoom') zoomSculpt(value === 'in' ? 1.2 : 1 / 1.2)
@@ -35757,6 +35790,7 @@ function drawSculptGL(gpu, width, height, axes, scale, atlas) {
   gl.uniform2f(loc.fit, scale * 2 / width, scale * 2 / height)
   gl.uniform3fv(loc.cameraTarget,sculptCamera.target)
   gl.uniform1f(loc.cameraDistance, sculptProjection === 'perspective' ? sculptCamera.distance : 0)
+  const sculptFar = Math.max(35, sculptCamera.distance + 2)
   gl.uniform2f(loc.depthProjection, (sculptFar + sculptNear) / (sculptFar - sculptNear), -2 * sculptFar * sculptNear / (sculptFar - sculptNear))
   gl.enable(gl.BLEND)
   gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)

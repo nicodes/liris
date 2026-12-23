@@ -1,6 +1,6 @@
 # Build and test a branch on demand, before its pull request is ready.
 #   gh workflow run try.yml --ref BRANCH -f tests='sculpt'
-#   gh workflow run try.yml --ref BRANCH -f tests=check    (compiler errors only)
+#   gh workflow run try.yml --ref BRANCH -f tests=check    (compiler errors and Clippy only)
 #   gh run download RUN_ID --name liris-linux
 name: try
 run-name: try ${{ github.ref_name }}${{ inputs.tests != '' && format(' ({0})', inputs.tests) || '' }}
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: Test name filter for cargo test, "all", "check" for compiler errors only, or empty for the program only
+        description: Test name filter for cargo test, "all", "check" for compiler errors and Clippy only, or empty for the program only
         type: string
 
 permissions: {}
@@ -41,7 +41,7 @@ jobs:
         with:
           cache: cargo
       - name: Check
-        run: mise exec -- cargo check --locked --workspace --all-targets --message-format short
+        run: mise exec -- cargo clippy --locked --workspace --all-targets --message-format short -- -D warnings
 
   program:
     name: Program

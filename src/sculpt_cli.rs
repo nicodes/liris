@@ -55,6 +55,8 @@ pub(super) const VERBS: &[&str] = &[
     "import-dense-mesh",
     "add-clips",
     "pose",
+    "play",
+    "render-frames",
     "attach",
     "read-rig",
     "preview-rig",
@@ -208,6 +210,7 @@ pub(super) const VERBS: &[&str] = &[
     "fit-camera",
     "add-camera",
     "set-camera",
+    "copy-camera",
     "rename-camera",
     "remove-camera",
     "export",
@@ -679,8 +682,9 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     Ok(Some(result))
 }
 
-pub(super) const CAMERA_POSE_SYNTAX: &str = "NAME [--projection ortho|perspective] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--target X,Y,Z] [--distance RADII]";
-pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv|material|ink|roughness|metallic] [--camera NAME | --projection ortho|perspective --yaw DEGREES --pitch DEGREES --zoom FACTOR --target X,Y,Z --distance RADII] [--width N] [--height N] [--background #RRGGBB|transparent] [--lighting SETUP] [--line-width PX] [--line-color #RRGGBB] [--shade-color #RRGGBB] [--bands N] [--crease DEGREES] [--light-yaw DEGREES] [--light-pitch DEGREES] [--frame N]";
+pub(super) const CAMERA_POSE_SYNTAX: &str = "NAME [--projection ortho|perspective] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--target X,Y,Z] [--distance RADII] | [--from X,Y,Z] [--look-at X,Y,Z] [--fov DEGREES]";
+pub(super) const SET_CAMERA_SYNTAX: &str = "NAME [--frame N] [--projection ortho|perspective] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--target X,Y,Z] [--distance RADII] | [--from X,Y,Z] [--look-at X,Y,Z] [--fov DEGREES]";
+pub(super) const RENDER_SYNTAX: &str = "OUTPUT.png|- [--view shaded|color|wire|uv|material|ink|roughness|metallic] [--camera NAME | --projection ortho|perspective --yaw DEGREES --pitch DEGREES --zoom FACTOR --target X,Y,Z --distance RADII | --from X,Y,Z --look-at X,Y,Z --fov DEGREES] [--width N] [--height N] [--background #RRGGBB|transparent] [--lighting SETUP] [--line-width PX] [--line-color #RRGGBB] [--shade-color #RRGGBB] [--bands N] [--crease DEGREES] [--light-yaw DEGREES] [--light-pitch DEGREES] [--frame N]";
 
 pub(super) fn camera_pose_options() -> Vec<Value> {
     let defaults = SculptRenderOptions::default();
@@ -691,14 +695,18 @@ pub(super) fn camera_pose_options() -> Vec<Value> {
         json!({"name":"--zoom","type":"number","required":false,"minimum":0.25,"maximum":12,"default":defaults.zoom}),
         json!({"name":"--target","type":"x,y,z","unit":"mesh-radii","required":false,"maximum_length":1,"default":"0,0,0"}),
         json!({"name":"--distance","type":"number","unit":"mesh-radii","required":false,"minimum":2.1,"maximum":32,"default":defaults.distance}),
+        json!({"name":"--from","type":"x,y,z","unit":"scene-units","required":false,"requires":"--look-at","description":"The place of a perspective camera in the scene. A GLB model counts in metres. The camera can stand between the objects."}),
+        json!({"name":"--look-at","type":"x,y,z","unit":"scene-units","required":false,"requires":"--from","description":"The place in the middle of the picture."}),
+        json!({"name":"--fov","type":"number","unit":"degrees","required":false,"minimum":1,"maximum":150,"default":40,"requires":"--from and --look-at","description":"The angle that the height of the picture covers."}),
     ]
 }
 
 pub(super) fn camera_help() -> Value {
     json!({
-        "commands":["read-cameras","fit-camera","add-camera","set-camera","rename-camera","remove-camera"],
+        "commands":["read-cameras","fit-camera","add-camera","set-camera","copy-camera","rename-camera","remove-camera"],
         "render":"Choose a saved pose with render --camera NAME. Use one 3D view and leave individual camera options unset.",
-        "coordinates":"Target is an offset from the mesh bounds center. Target and distance use the radius of the mesh bounds. Zoom controls framing in either projection.",
+        "coordinates":"Target is an offset from the mesh bounds center. Target and distance use the radius of the mesh bounds. Zoom controls framing in either projection. From, look-at and fov are the other way: they count in units of the scene, so the view stays when the scene grows, and another project can have the same view. A camera uses one of the two ways.",
+        "keys":"set-camera NAME --frame N makes a key on the timeline. The camera moves in a line from key to key. Render the frames with --camera NAME.",
         "batch":{"op":"sculpt_camera","edit":{"action":"add","name":"Side","fields":{"projection":"ortho","yaw":90,"pitch":0}}}
     })
 }
@@ -711,15 +719,26 @@ fn finite_number(name: &str, value: &str) -> Result<f64> {
         .ok_or_else(|| format!("Expected a finite number for {name}"))
 }
 
-fn camera_target(value: &str) -> Result<[f64; 3]> {
+/// A camera counts in radii of the mesh or in units of the scene, never in both.
+fn check_camera_kind(has: &dyn Fn(&str) -> bool, in_scene: bool) -> Result<()> {
+    let radii = ["yaw", "pitch", "zoom", "target", "distance"];
+    match radii.into_iter().find(|name| in_scene && has(name)) {
+        Some(name) => Err(format!(
+            "Use --{name} without --from, --look-at and --fov. They are two ways to place a camera."
+        )),
+        None => Ok(()),
+    }
+}
+
+fn camera_point(name: &str, value: &str) -> Result<[f64; 3]> {
     let mut coordinates = value.split(',');
     let [Some(x), Some(y), Some(z), None] = std::array::from_fn(|_| coordinates.next()) else {
-        return Err("Sculpt camera target requires x,y,z".into());
+        return Err(format!("Sculpt camera {name} requires x,y,z"));
     };
     Ok([
-        finite_number("target x", x)?,
-        finite_number("target y", y)?,
-        finite_number("target z", z)?,
+        finite_number(&format!("{name} x"), x)?,
+        finite_number(&format!("{name} y"), y)?,
+        finite_number(&format!("{name} z"), z)?,
     ])
 }
 
@@ -729,14 +748,33 @@ pub(super) fn edit_camera(verb: &str, args: &[String]) -> Result<Value> {
         ("rename-camera", [name, to]) => json!({"action":"rename","name":name,"to":to}),
         ("add-camera" | "set-camera", [name, args @ ..]) if args.len().is_multiple_of(2) => {
             let mut fields = json!({});
+            let mut frame = Value::Null;
             for flag in args.chunks_exact(2) {
                 let key = flag[0].strip_prefix("--").unwrap_or_default();
                 if fields.get(key).is_some() {
                     return Err(format!("Repeated Sculpt camera option {}", flag[0]));
                 }
+                if let "from" | "look-at" | "fov" = key {
+                    let key = key.replace('-', "_");
+                    if fields["eye"].get(&key).is_some() {
+                        return Err(format!("Repeated Sculpt camera option {}", flag[0]));
+                    }
+                    fields["eye"][&key] = match key.as_str() {
+                        "fov" => json!(finite_number(&key, &flag[1])?),
+                        _ => json!(camera_point(&key, &flag[1])?),
+                    };
+                    continue;
+                }
+                if key == "frame" && verb == "set-camera" && frame.is_null() {
+                    let number: u32 = flag[1]
+                        .parse()
+                        .map_err(|_| "Expected a zero-based Sculpt timeline frame")?;
+                    frame = json!(number);
+                    continue;
+                }
                 fields[key] = match key {
                     "yaw" | "pitch" | "zoom" | "distance" => json!(finite_number(key, &flag[1])?),
-                    "target" => json!(camera_target(&flag[1])?),
+                    "target" => json!(camera_point("target", &flag[1])?),
                     "projection" if matches!(flag[1].as_str(), "ortho" | "perspective") => {
                         json!(flag[1])
                     }
@@ -746,7 +784,16 @@ pub(super) fn edit_camera(verb: &str, args: &[String]) -> Result<Value> {
                     _ => return Err(format!("Unknown Sculpt camera option {}", flag[0])),
                 };
             }
-            json!({"action":if verb=="add-camera" {"add"} else {"set"},"name":name,"fields":fields})
+            check_camera_kind(
+                &|key| fields.get(key).is_some(),
+                fields.get("eye").is_some(),
+            )?;
+            let action = if verb == "add-camera" { "add" } else { "set" };
+            let mut edit = json!({"action":action,"name":name,"fields":fields});
+            if !frame.is_null() {
+                edit["frame"] = frame;
+            }
+            edit
         }
         _ => {
             return Err(format!(
@@ -809,6 +856,7 @@ pub(super) fn render_options<'a>(
     pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<SculptRenderOptions> {
     let mut options = SculptRenderOptions::default();
+    let (mut from, mut look_at, mut fov) = (None, None, None);
     let mut seen = HashSet::new();
     for (key, value) in pairs {
         if !seen.insert(key) {
@@ -831,7 +879,10 @@ pub(super) fn render_options<'a>(
             "pitch" => options.pitch = finite_number(key, value)?,
             "zoom" => options.zoom = finite_number(key, value)?,
             "distance" => options.distance = finite_number(key, value)?,
-            "target" => options.target = camera_target(value)?,
+            "target" => options.target = camera_point(key, value)?,
+            "from" => from = Some(camera_point(key, value)?),
+            "look-at" => look_at = Some(camera_point(key, value)?),
+            "fov" => fov = Some(finite_number(key, value)?),
             "camera" => options.camera = Some(value.into()),
             "lighting" => options.lighting = Some(value.into()),
             "frame" => {
@@ -858,10 +909,34 @@ pub(super) fn render_options<'a>(
             _ => return Err(format!("Unknown Sculpt render option {key}")),
         }
     }
+    if from.is_some() || look_at.is_some() || fov.is_some() {
+        check_camera_kind(&|key| seen.contains(key), true)?;
+        let (Some(from), Some(look_at)) = (from, look_at) else {
+            return Err("A camera in the scene needs both --from and --look-at".into());
+        };
+        let eye = json!({"from":from,"look_at":look_at});
+        let mut eye: liris::SculptEye =
+            serde_json::from_value(eye).map_err(|error| error.to_string())?;
+        eye.fov = fov.unwrap_or(eye.fov);
+        options.eye = Some(eye);
+        if !seen.contains("projection") {
+            options.projection = "perspective".into();
+        }
+    }
     if options.camera.is_some()
-        && ["projection", "yaw", "pitch", "zoom", "target", "distance"]
-            .into_iter()
-            .any(|flag| seen.contains(flag))
+        && [
+            "projection",
+            "yaw",
+            "pitch",
+            "zoom",
+            "target",
+            "distance",
+            "from",
+            "look-at",
+            "fov",
+        ]
+        .into_iter()
+        .any(|flag| seen.contains(flag))
     {
         return Err("Choose a saved Sculpt camera or individual camera options".into());
     }
@@ -876,7 +951,15 @@ pub(super) fn fit_option_help() -> Vec<Value> {
     options.retain(|option| {
         !matches!(
             option["name"].as_str(),
-            Some("--view" | "--lighting" | "--background" | "--zoom")
+            Some(
+                "--view"
+                    | "--lighting"
+                    | "--background"
+                    | "--zoom"
+                    | "--from"
+                    | "--look-at"
+                    | "--fov"
+            )
         )
     });
     options.extend([

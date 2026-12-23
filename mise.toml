@@ -27,12 +27,18 @@ run = ["mise install --locked", "mise exec -- cargo fetch --locked", "mise exec 
 description = "Compile and verify the native Liris executable"
 shell = "bash -euc"
 run = '''
-cargo build --locked --release --bin liris
+# CI sets "debug" where nobody uses the program, because the tests compile the same files.
+profile=${LIRIS_BUILD_PROFILE:-release}
+case $profile in
+  release) cargo build --locked --release --bin liris ;;
+  debug) cargo build --locked --bin liris ;;
+  *) echo "LIRIS_BUILD_PROFILE must be release or debug" >&2; exit 2 ;;
+esac
 suffix=""
-if [[ -f "$CARGO_TARGET_DIR/release/liris.exe" ]]; then suffix=.exe; fi
+if [[ -f "$CARGO_TARGET_DIR/$profile/liris.exe" ]]; then suffix=.exe; fi
 binary="liris$suffix"
 mkdir -p .artifacts/build
-cp "$CARGO_TARGET_DIR/release/$binary" ".artifacts/build/$binary"
+cp "$CARGO_TARGET_DIR/$profile/$binary" ".artifacts/build/$binary"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
 test -n "$version"
 test "$(".artifacts/build/$binary" --version | tr -d '\r')" = "liris $version"

@@ -1081,7 +1081,17 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             sculpt_cli::FIT_SYNTAX,
             "scene.json --if-revision 2 --width 1080 --height 1920 --margin 54 --camera 'Wing profile'".into(),
         ),
-        "add-camera" | "set-camera" if workspace == Workspace::Sculpt => (
+        "set-camera" if workspace == Workspace::Sculpt => {
+            let mut options = sculpt_cli::camera_pose_options();
+            options.push(option("frame", "zero-based-timeline-frame", false));
+            (
+                vec![argument("name", "exact-camera-name", true)],
+                options,
+                sculpt_cli::SET_CAMERA_SYNTAX,
+                "scene.json Close --from 0,1.6,2 --look-at 0,1.4,0 --fov 30".into(),
+            )
+        }
+        "add-camera" if workspace == Workspace::Sculpt => (
             vec![argument("name", "exact-camera-name", true)],
             sculpt_cli::camera_pose_options(),
             sculpt_cli::CAMERA_POSE_SYNTAX,

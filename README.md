@@ -5281,7 +5281,7 @@ liris video render interview.json film.mp4
 
 Draw above the layer, move and scale it with keys, and use blend modes, opacity and clip grades. To mask it, put it in a group with a shape and use `clip`. It also works inside a composition. `set-span`, `move-span`, `split-layer`, `slip`, `roll`, `slide` and `ripple` keep the unused parts of the recording. A batch can add many shots at once with the operation `place_recording`, which takes the ID of a linked recording. The sound of the recording is not placed.
 
-Every render command looks for the recording in `LIRIS_MEDIA_ROOT` and then in the folder of the project. Use `render --media-root DIR` for another folder. Liris compares the file with the saved digest, then reads it as a stream through FFmpeg. Rec. 709 SDR sources of up to 9 million pixels in one picture are supported. HDR sources are refused. In an SVG export or in Studio, a footage layer whose recording is absent shows a grey rectangle.
+Every render command looks for the recording in `LIRIS_MEDIA_ROOT` and then in the folder of the project. Use `render --media-root DIR` for another folder. Liris compares the file with the saved digest, then reads it as a stream through FFmpeg. Rec. 709 SDR sources of up to 9 million pixels in one picture are supported. Transparent parts of a source with alpha, such as ProRes 4444, show the layers below. HDR sources are refused. In an SVG export or in Studio, a footage layer whose recording is absent shows a grey rectangle.
 
 ### Check a picture and its sound at the same source time
 
@@ -6733,6 +6733,42 @@ The character gets its id from the name of its file, here `hero`. A second chara
 `attach` hangs an object on a bone. The object follows every pose, and its transform counts from the bone. If a model has several parts, such as blade and handle, `attach` with the name of its file moves all parts together. A mesh below a bone in the file, such as a sword in a hand, is attached already. Take an object off with the `reparent` action of `edit-scene` and a null parent.
 
 A skeleton can have up to 255 bones, and a character up to 256 clips. Four bones can move one vertex. Bones with a skew or a negative scale are refused. Each command makes one revision with Undo. Several characters in one scene need `--object ID`. A thing with its own skeleton that hangs from a character does not count.
+
+### Make a moving picture of a character
+
+Play clips on the timeline, render the frames with a transparent background, and put them into a film.
+
+```text
+liris sculpt play hero.json Slash
+liris sculpt play hero.json Idle --frame 24 --repeat --blend 0.2
+liris sculpt render-frames hero.json slash.mov --view ink --width 1080 --height 1080
+liris video new film.json --width 1920 --height 1080
+liris video set-timeline film.json --fps 30 --frames 90
+liris video place-recording film.json hero slash.mov
+liris video render film.json film.mp4
+```
+
+A clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with `--repeat`. `--from` starts inside the clip, and `--speed 0.5` is slow motion. `--blend 0.2` moves the character over from the clip before in 0.2 seconds, while both clips run. Without it, the character jumps if the two clips do not meet in the same pose. If the project has no timeline, `play` makes one of 30 frames per second that is as long as the clip. For more clips, make it longer with `set-timeline`. `--stop` takes all clips of the character off the timeline. The pose of the project itself does not change.
+
+`render-frames` takes the options of `render`, and `--first` and `--last` for a part of the timeline. A name that ends in `.mov` gives a ProRes 4444 movie with alpha, of any length. Any other name gives a new directory with one PNG for each frame. `place-recording` links the movie and shows what lies under its transparent parts. `place-sequence` stores the PNG files inside the project, so use it only for short clips. A camera with keys moves as in `render --frame`.
+
+### Film a character inside a set
+
+Place a camera in units of the scene, give the hero project the same view, and lay the two pictures on each other. A GLB model counts in metres.
+
+```text
+liris sculpt set-timeline set.json --fps 30 --frames 90
+liris sculpt add-camera set.json Close --from 1.5,1.6,2.4 --look-at 0,1.2,0 --fov 35
+liris sculpt set-camera set.json Close --frame 0
+liris sculpt set-camera set.json Close --frame 89 --from -1.5,1.6,2.4
+liris sculpt copy-camera hero.json set.json Close
+liris sculpt render-frames set.json set.mov --camera Close --view ink --width 1920 --height 1080
+liris sculpt render-frames hero.json hero.mov --camera Close --view ink --width 1920 --height 1080
+```
+
+`--from` is the place of the camera, `--look-at` is the place in the middle of the picture, and `--fov` is the angle that the height of the picture covers, 40 degrees without it. The camera can stand between the objects, and does not show what is behind it. `render` and `render-frames` take the three options too. `--yaw`, `--pitch`, `--zoom`, `--target` and `--distance` are the other way to place a camera: they count from the middle of the mesh in radii, so the view changes when the scene grows. A camera uses one of the two ways.
+
+`set-camera --frame` makes a key, and the camera moves in a straight line from key to key. `copy-camera` brings the camera and its keys, and also changes a perspective camera in radii into units of the scene. Run it again after a change: it replaces the camera with the same name. `fit-camera` works only with a camera in radii.
 
 ### Capture a sculpt brush stroke for review
 
