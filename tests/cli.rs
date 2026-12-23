@@ -906,7 +906,7 @@ fn episode_publication_retimes_approved_speech_and_flags_independent_copy_overri
         PROJECT,
         "private",
         "--kind",
-        "chapter",
+        "point",
         "--start",
         "4",
         "--name",
@@ -916,7 +916,7 @@ fn episode_publication_retimes_approved_speech_and_flags_independent_copy_overri
     ]);
     spec(
         "edit-episode-publication",
-        json!({"action":"public_markers","ids":["public"]}),
+        json!({"action":"chapter","id":"clip:earlier","text":"Build it"}),
     );
     let read = || {
         video(&[
@@ -936,7 +936,25 @@ fn episode_publication_retimes_approved_speech_and_flags_independent_copy_overri
     assert_eq!(cues[1]["start_us"], 600_000);
     assert_eq!(cues[1]["text"], "Assemble the picture");
     assert!(cues[1]["end_us"].as_u64() <= publication["duration_us"].as_u64());
-    assert_eq!(publication["chapters"][0]["title"]["text"], "Introduction");
+    let chapters = publication["chapters"].as_array().unwrap();
+    assert_eq!(chapters.len(), 2);
+    assert_eq!(chapters[0]["title"]["text"], "Introduction");
+    assert_eq!(chapters[1]["id"], "clip:earlier");
+    assert_eq!(chapters[1]["start_us"], 500_000);
+    assert_eq!(chapters[1]["title"]["text"], "Build it");
+    let problems = publication["chapter_problems"].to_string();
+    assert!(problems.contains("at least 3 chapters"), "{problems}");
+    workspace.workspace_fails(
+        "video",
+        &[
+            "edit-episode-publication",
+            PROJECT,
+            "--spec",
+            r#"{"action":"chapter","id":"clip:absent","text":"No"}"#,
+            "--if-revision",
+            &revision(),
+        ],
+    );
     for (format, name) in [("srt", "proof.srt"), ("vtt", "proof.vtt")] {
         video(&[
             "export-episode-captions",
@@ -1009,6 +1027,25 @@ fn episode_publication_retimes_approved_speech_and_flags_independent_copy_overri
         json!({"action":"metadata","field":"title","text":"The completed experiment"}),
     );
     assert_eq!(metadata()["copy"]["title"], "The completed experiment");
+
+    // Words on the screen become cues only where nobody speaks.
+    for (id, start, end) in [("hook", 32, 40), ("covered", 0, 12)] {
+        spec(
+            "edit-episode-graphics",
+            json!({"action":"set","spec":{"id":id,"anchor":{"kind":"output","start_frame":start,"end_frame":end},
+                "content":{"kind":"title","title":"A quiet start","subtitle":id}}}),
+        );
+    }
+    assert_eq!(read()["publication"]["cues"].as_array().unwrap().len(), 2);
+    let result = spec(
+        "edit-episode-publication",
+        json!({"action":"captions_from_graphics","enabled":true}),
+    );
+    let cues = result["publication"]["cues"].as_array().unwrap();
+    assert_eq!(cues.len(), 3);
+    assert_eq!(cues[2]["id"], "graphic:hook:0");
+    assert_eq!(cues[2]["text"], "A quiet start\nhook");
+    assert_eq!(cues[2]["end_us"], 1_666_666);
 }
 
 #[test]

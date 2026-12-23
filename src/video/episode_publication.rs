@@ -79,7 +79,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "edit-episode-publication" => (
             false,
             " --spec JSON",
-            "Save or clear a reviewed caption correction, copy override or public chapter choice.",
+            "Save or clear a caption correction, a title, description or show notes, or a chapter. Each timeline marker of the kind chapter is a chapter. A chapter for clip:ID starts at that clip and follows the cut.",
             r#"publication.json --spec '{"action":"metadata","field":"title","text":"A harbor at work"}' --if-revision 6"#,
         ),
         "export-episode-captions" => (
@@ -128,6 +128,15 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "timebase":if verb.ends_with("-caption-pass") {
                 "Cue times are integer microseconds relative to the approved clip's playable start. Ends are exclusive."
             } else { "Integer microseconds on the approved episode clock. Cue ends are exclusive." },
+            "edits":[
+                {"action":"metadata","field":"title|description|show_notes","text":"or null to restore the draft"},
+                {"action":"chapter","id":"clip:harbor","text":"The harbor at dawn, or null to remove it"},
+                {"action":"chapter","id":"marker:storm","text":"A title in place of the marker name, or null"},
+                {"action":"caption","id":"CUE_ID","text":"or null to clear the correction"},
+                {"action":"captions_from_graphics","enabled":true}
+            ],
+            "captions_from_graphics":"Makes cues from the words of titles, lower thirds and callouts, for a film without speech. Speech wins at the same time. These cues go to SRT and WebVTT, and are never burned into the picture.",
+            "chapters":"chapter_problems lists the rules of video platforms that the chapters break: the first at 0:00, at least three, at least 10 seconds each. If there are none, the exported description ends with the chapter lines.",
             "caption_pass":{"maximum_cues":512,"characters_per_line":42,"lines":2,"maximum_utf8_bytes_per_cue":400,
                 "coverage":"Coverage gaps block approval unless allow_uncovered is true. List the exact displayed acknowledge_corrections IDs to hide them until clear.",
                 "approval":{"action":"apply","pass":"same reviewed spec","review":"preview review token"}},

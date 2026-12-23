@@ -188,6 +188,22 @@ pub struct GraphicStatus {
     pub diagnostics: Vec<String>,
 }
 
+impl GraphicContent {
+    /// The words that a viewer reads, in reading order.
+    pub(super) fn words(&self) -> Vec<&str> {
+        match self {
+            Self::Title { title, subtitle } => [Some(title), subtitle.as_ref()].to_vec(),
+            Self::LowerThird { name, role } => [Some(name), role.as_ref()].to_vec(),
+            Self::Callout { label, .. } => vec![Some(label)],
+            Self::Diagram { .. } | Self::Product { .. } => Vec::new(),
+        }
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect()
+    }
+}
+
 impl GraphicSpec {
     fn box_at_creation(&self) -> GraphicBox {
         self.placement.unwrap_or(match self.content {
@@ -398,7 +414,7 @@ fn resolve(
     Ok(range)
 }
 
-fn inspect(
+pub(super) fn inspect(
     doc: &Document,
     program: &EpisodeResolution,
     item: &EpisodeGraphic,
@@ -506,6 +522,7 @@ impl Document {
                 preview
                     .cues
                     .into_iter()
+                    .filter(|cue| !cue.repeats_a_graphic())
                     .map(|cue| (cue.cue.start_us, cue.cue.end_us))
                     .collect::<Vec<_>>()
             },

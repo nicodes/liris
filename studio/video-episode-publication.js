@@ -46,6 +46,7 @@ const EpisodePublicationStudio = (() => {
           <button type="submit">Preview caption frame</button>
         </form>
         <img id="episode-publication-picture" alt="Approved source picture with optional caption" hidden>
+        <label><input id="episode-publication-from-graphics" type="checkbox"> Caption the words of graphics where nobody speaks</label>
         <div class="episode-actions">
           <button type="button" data-publication-download="srt">Download SRT</button>
           <button type="button" data-publication-download="vtt">Download WebVTT</button>
@@ -60,13 +61,10 @@ const EpisodePublicationStudio = (() => {
         <form id="episode-publication-chapter" class="episode-actions">
           <label>Chapter<select name="id" required></select></label>
           <label>Chapter title<input name="text" maxlength="160"></label>
-          <button type="submit" value="save">Save chapter title</button>
-          <button type="submit" value="clear">Use drafted title</button>
+          <button type="submit" value="save">Save chapter</button>
+          <button type="submit" value="clear">Clear chapter title</button>
         </form>
-        <form id="episode-publication-markers">
-          <fieldset><legend>Public chapter markers</legend><div id="episode-publication-marker-options"></div></fieldset>
-          <button type="submit">Set public markers</button>
-        </form>
+        <p>A chapter starts at each timeline marker of the kind chapter, and at each clip with a chapter title.</p>
         <button type="button" data-publication-download="metadata">Download publication JSON</button>
         <ul id="episode-publication-stale" aria-label="Publication drafts needing review"></ul>
       </section>
@@ -173,24 +171,19 @@ const EpisodePublicationStudio = (() => {
     if (!data) return
     options(el('pass-clip'),(activeProgram.clips || []).map(item=>item.clip || item).map(item=>[item.id,item.id]))
     options(el('cue').elements.id,data.cues.map(item=>[item.id,`${seconds(item.start_us)} · ${item.text.replaceAll('\n',' ')}`]))
-    options(el('chapter').elements.id,data.chapters.map(item=>[item.id,`${seconds(item.start_us)} · ${item.title.text}`]))
+    const clips=(activeProgram.clips || []).map(item=>item.clip || item)
+    options(el('chapter').elements.id,[
+      ...data.chapters.map(item=>[item.id,`${seconds(item.start_us)} · ${item.title.text}`]),
+      ...clips.filter(item=>!data.chapters.some(part=>part.id===`clip:${item.id}`)).map(item=>[`clip:${item.id}`,`New chapter at ${item.id}`])
+    ])
+    el('from-graphics').checked = data.captions_from_graphics
     el('frame').elements.frame.max = activeProgram.frame_count-1
-    const markers = (doc.timeline_markers||[]).filter(marker=>marker.kind==='chapter')
-    el('marker-options').replaceChildren(...markers.map(marker=>{
-      const label=document.createElement('label'), checkbox=document.createElement('input')
-      checkbox.type='checkbox'; checkbox.value=marker.id; checkbox.name='marker'
-      checkbox.checked=data.public_markers.includes(marker.id)
-      label.append(checkbox,` ${marker.name}`)
-      return label
-    }))
-    el('markers').hidden = !markers.length && !data.missing_markers.length
     const stale = el('stale')
     stale.replaceChildren()
     const messages = []
     for (const [name,field] of Object.entries(data.fields)) if(field.stale) messages.push(`Review ${name.replaceAll('_',' ')}.`)
     for (const item of data.cues) if(item.correction?.stale) messages.push(`Review the caption correction at ${seconds(item.start_us)}.`)
-    for (const item of data.chapters) if(item.title.stale) messages.push(`Review the chapter title at ${seconds(item.start_us)}.`)
-    for (const id of data.missing_markers) messages.push(`Public marker ${id} is absent from the approved cut.`)
+    messages.push(...data.chapter_problems)
     if (data.missing_transcripts.length) messages.push(`${data.missing_transcripts.length} approved recordings have no transcript.`)
     for (const message of [...new Set(messages)]) {
       const li=document.createElement('li'); li.textContent=message; stale.append(li)
@@ -352,11 +345,7 @@ const EpisodePublicationStudio = (() => {
         request({action:'edit',edit:{action,[key]:fields[key].value,text:event.submitter?.value==='clear'?null:fields.text.value}})
       }
     }
-    el('markers').onsubmit=event=>{
-      event.preventDefault()
-      const ids=[...event.currentTarget.querySelectorAll('input:checked')].map(input=>input.value)
-      request({action:'edit',edit:{action:'public_markers',ids}})
-    }
+    el('from-graphics').onchange=event=>request({action:'edit',edit:{action:'captions_from_graphics',enabled:event.currentTarget.checked}})
     el('frame').onsubmit=event=>{
       event.preventDefault()
       const fields=event.currentTarget.elements

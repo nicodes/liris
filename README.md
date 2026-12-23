@@ -5143,7 +5143,17 @@ liris video export-episode-captions episode.json crossing.vtt --format vtt --if-
 liris video export-episode-metadata episode.json publication.json --if-revision 8
 ```
 
-The title, description, chapters and show notes start with excerpts from approved speech and clip boundaries. Choose any additional public chapter markers explicitly. Check missing transcripts and revise the suggested copy before sharing. For example, use `{"action":"caption","id":"CUE_ID","text":"The lights come on."}` with the returned cue ID and current revision. Set the text to `null` to clear that correction. Changes to the edit or transcript can make corrections stale. Resolve any affected items before exporting. Files are written locally.
+The title, description and show notes start with excerpts from approved speech. A chapter starts at each timeline marker of the kind `chapter`, and at each clip with a chapter title. The chapter of a clip follows the clip when the cut changes. Use a marker of the kind `point` for a private note.
+
+```text
+liris video edit-episode-publication episode.json --spec '{"action":"chapter","id":"clip:harbor","text":"The harbor at dawn"}' --if-revision 8
+```
+
+`read-episode-publication` lists `chapter_problems`: video platforms want the first chapter at 0:00, at least three chapters, and at least 10 seconds each. If there is no problem, the exported description ends with the chapter lines.
+
+A film without speech can have subtitles too. `{"action":"captions_from_graphics","enabled":true}` makes cues from the words of titles, lower thirds and callouts, and they follow the cut. They go to SRT and WebVTT files and are not burned into the picture. For your own words, write a caption pass for a clip. It does not need a transcript.
+
+Check missing transcripts and revise the suggested copy before sharing. For example, use `{"action":"caption","id":"CUE_ID","text":"The lights come on."}` with the returned cue ID and current revision. Set the text to `null` to clear that correction. Changes to the edit or transcript can make corrections stale. Resolve any affected items before exporting. Files are written locally.
 
 ### Check the delivery copy
 
