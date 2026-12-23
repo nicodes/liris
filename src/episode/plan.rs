@@ -22,7 +22,7 @@ use super::{
     },
 };
 use crate::{
-    Change, Document, WAV_IMPORT_MAX_BYTES,
+    Change, Document, ProjectFile, WAV_IMPORT_MAX_BYTES,
     audio::WavPlacement,
     codecs::episode::{DissolvePicture, check_dissolve},
     recordings::{
