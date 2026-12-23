@@ -782,7 +782,8 @@ impl Document {
         Ok((&rig.clips, rig.clip.as_ref()))
     }
 
-    pub(super) fn sculpt_clip_seconds(&self, object: &str, clip: &str) -> Result<f64, String> {
+    /// The length of a clip. The error for an unknown clip lists the known ones.
+    pub fn sculpt_clip_seconds(&self, object: &str, clip: &str) -> Result<f64, String> {
         Ok(self.sculpt_rig(object)?.saved_clip(clip)?.seconds)
     }
 

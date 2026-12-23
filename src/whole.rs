@@ -8,6 +8,7 @@ use std::{
 
 use super::{
     Change, Document, Matrix,
+    batch::Step,
     bounds::node_extent,
     draw_appearance::effects::LiveEffect,
     groups::{Group, Hierarchy, Node},
@@ -118,6 +119,19 @@ impl Document {
     pub fn content_group_id(&self, shape: &str) -> Option<&str> {
         self.content_group(shape)
             .map(|index| self.groups[index].id.as_str())
+    }
+
+    /// Names the shape in an error about the group with its content, because the group has a name
+    /// that Liris gave. An operation that names the group itself keeps that name.
+    pub(crate) fn name_shape(&self, error: String, step: &Step) -> String {
+        self.groups
+            .iter()
+            .filter(|group| step.own().all(|id| id != group.id))
+            .find_map(|group| {
+                let rest = error.strip_prefix(&format!("group {:?}", group.id))?;
+                Some(format!("layer {:?}{rest}", group.outline()?))
+            })
+            .unwrap_or(error)
     }
 
     /// The list that has the live effects of an object. Effects see the whole silhouette, so the

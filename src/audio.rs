@@ -517,6 +517,21 @@ pub(crate) fn decode(data: &str) -> Result<Vec<u8>, String> {
 pub struct WavPlacement {
     clip: Clip,
     wave: Wave,
+    track: Option<String>,
+}
+
+/// What a new clip can have from the start. Times are sample frames.
+#[derive(Clone, Debug, Default)]
+pub struct ClipSettings {
+    /// The track that gets the clip. A track that does not exist is created.
+    pub track: Option<String>,
+    pub gain_db: Option<f64>,
+    pub muted: Option<bool>,
+    /// The part of the file that the clip plays.
+    pub from: Option<u32>,
+    pub to: Option<u32>,
+    pub fade_in: Option<u32>,
+    pub fade_out: Option<u32>,
 }
 
 impl WavPlacement {
@@ -582,7 +597,48 @@ impl WavPlacement {
             fade_out: None,
         };
         clip.validate()?;
-        Ok(Self { clip, wave })
+        Ok(Self {
+            clip,
+            wave,
+            track: None,
+        })
+    }
+
+    pub(crate) fn with_settings(mut self, settings: ClipSettings) -> Result<Self, String> {
+        let clip = &mut self.clip;
+        let frames = clip.source_frames;
+        let (from, to) = (settings.from.unwrap_or(0), settings.to.unwrap_or(frames));
+        if to > frames {
+            return Err(format!(
+                "to: {to} is past the end of the file, which has {frames} sample frames"
+            ));
+        }
+        if from >= to {
+            return Err(format!(
+                "from: {from} is not before the end of the part, {to} (sample frames of the file)"
+            ));
+        }
+        (clip.offset, clip.length) = (from, to - from);
+        if let Some(gain) = settings.gain_db {
+            clip.gain_db = gain;
+        }
+        clip.muted = settings.muted.unwrap_or(false);
+        let fade = |name: &str, length: Option<u32>| match length {
+            Some(length) if length > to - from => Err(format!(
+                "{name}: {length} sample frames is longer than the clip, which has {}",
+                to - from
+            )),
+            length => Ok(length.filter(|length| *length > 0).map(|length| Fade {
+                length,
+                shape: FadeShape::default(),
+                phase: None,
+            })),
+        };
+        clip.fade_in = fade("fade_in", settings.fade_in)?;
+        clip.fade_out = fade("fade_out", settings.fade_out)?;
+        clip.validate()?;
+        self.track = settings.track;
+        Ok(self)
     }
 }
 
@@ -775,8 +831,32 @@ impl Document {
         self.audio = Some(Audio::new(sample_rate));
     }
 
+    /// Adds a clip, and gives it the named track or a new one. So the track does not depend
+    /// on whether an earlier edit saved the layout.
+    pub(crate) fn place_audio_clip(&mut self, mut placement: WavPlacement) -> Result<(), String> {
+        let track = placement.track.take();
+        let id = placement.clip.id.clone();
+        if track.is_some() {
+            self.keep_audio_tracks()?;
+        }
+        self.apply_wav(placement)?;
+        self.add_to_audio_track(&id, track.as_deref())
+    }
+
+    /// Where a clip is: its track, start and length in sample frames.
+    pub fn audio_clip_place(&self, id: &str) -> Result<serde_json::Value, String> {
+        let audio = self.audio.as_ref().ok_or("document has no audio session")?;
+        let clip = &audio.clips[audio.clip_index(id)?];
+        let routes = self.audio_mix_routes()?;
+        let track = routes.iter().find(|route| route.members.contains(&id));
+        Ok(
+            serde_json::json!({"clip":id,"track":track.map(|track| &track.id),
+            "start":clip.start,"length":clip.length}),
+        )
+    }
+
     pub(super) fn apply_wav(&mut self, placement: WavPlacement) -> Result<(), String> {
-        let WavPlacement { clip, wave } = placement;
+        let WavPlacement { clip, wave, .. } = placement;
         let audio = self
             .audio
             .get_or_insert_with(|| Audio::new(wave.format.sample_rate));
@@ -973,6 +1053,7 @@ impl Document {
                 fade_in: None,
                 fade_out: None,
             },
+            track: None,
             wave: wave.clone(),
         })?;
         source.bounce_wav_checked(Some(0), Some(format.frames), WavDepth::Pcm16, check)
