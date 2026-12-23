@@ -442,7 +442,7 @@ struct Probe {
     streams: Vec<Stream>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Stream {
     codec_type: String,
     codec_name: String,
@@ -498,7 +498,9 @@ impl Probe {
             || picture.color_transfer.as_deref() != Some("bt709")
             || picture.color_range.as_deref() != Some("tv")
         {
-            return Err("ProRes output does not match the requested profile, alpha, dimensions, or Rec. 709 tags".into());
+            return Err(format!(
+                "ProRes output does not match the requested profile, alpha, dimensions, or Rec. 709 tags. ffprobe reports {picture:?}"
+            ));
         }
         let picture_frames = units(
             picture.duration_ts,
