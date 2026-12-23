@@ -597,10 +597,9 @@ impl CodecTools {
             "-use_absolute_path", "0", "-threads", "1", "-show_streams", "-show_entries",
             "stream=codec_name,width,height,time_base,avg_frame_rate,start_pts,duration_ts,nb_frames,sample_rate,channels",
             "-of", "json", "-i", "fd:"]);
-        scratch.run_with_input(
+        scratch.probe(
             &mut command,
-            Some((&report, 128 * 1024)),
-            None,
+            (&report, 128 * 1024),
             File::open(file).map(Stdio::from).map_err(io_error)?,
             &mut || false,
         )?;
