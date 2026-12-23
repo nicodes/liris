@@ -17,6 +17,7 @@ use super::{EpisodeResolution, ResolvedEpisodeClip, SpeechSelection};
 use crate::{Document, recordings::RecordingRational, valid_hex_paint, valid_layer_id};
 
 const MAX_GRAPHICS: usize = 64;
+const MAX_GRAPHIC_KEYS: usize = 32;
 
 impl super::Episode {
     pub(crate) fn graphic_fonts(&self) -> impl Iterator<Item = &str> {
@@ -276,94 +277,261 @@ impl GraphicSpec {
         if let Some(brand) = &self.brand {
             brand.validate()?;
         }
-        let text = |text: &str, limit| {
-            !text.trim().is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
-        };
-        let placement = self.box_at_creation();
-        if !valid_layer_id(&self.id)
-            || self.id.len() > 96
-            || placement.width < 100
-            || placement.height < 70
-            || u32::from(placement.x) + u32::from(placement.width) > 1000
-            || u32::from(placement.y) + u32::from(placement.height) > 1000
-            || [
-                &self.style.foreground,
-                &self.style.background,
-                &self.style.accent,
-            ]
-            .iter()
-            .any(|color| color.len() != 7 || !valid_hex_paint(color))
-            || self.style.font.as_ref().is_some_and(|font| {
-                font.len() != 64 || !font.bytes().all(|digit| digit.is_ascii_hexdigit())
-            })
-            || self.keys.len() > 32
-            || self.keys.windows(2).any(|pair| pair[0].at >= pair[1].at)
-            || self.keys.iter().any(|key| {
-                key.at > 1000
-                    || key.opacity > 1000
-                    || key.x.unsigned_abs() > 1000
-                    || key.y.unsigned_abs() > 1000
-            })
-        {
-            return Err("Invalid graphic ID, placement, style or animation keys".into());
+        if !valid_layer_id(&self.id) || self.id.len() > 96 {
+            return Err(format!(
+                "id {:?} is not valid. {ID_RULE}, at most 96 characters",
+                self.id
+            ));
         }
-        let valid = match &self.content {
-            GraphicContent::Scene(scene) => {
-                scene.validate()?;
-                true
+        let placement = self.box_at_creation();
+        placement
+            .validate()
+            .map_err(|error| format!("placement: {error}"))?;
+        self.style
+            .validate()
+            .map_err(|error| format!("style.{error}"))?;
+        if self.keys.len() > MAX_GRAPHIC_KEYS {
+            return Err(format!(
+                "keys: a graphic has at most {MAX_GRAPHIC_KEYS} keys, not {}",
+                self.keys.len()
+            ));
+        }
+        for (index, key) in self.keys.iter().enumerate() {
+            key.validate()
+                .map_err(|error| format!("keys[{index}].{error}"))?;
+        }
+        if let Some(index) = self
+            .keys
+            .windows(2)
+            .position(|pair| pair[0].at >= pair[1].at)
+        {
+            return Err(format!(
+                "keys[{}].at is {}, and the key before it is at {}. Each key must be later than the one before",
+                index + 1,
+                self.keys[index + 1].at,
+                self.keys[index].at
+            ));
+        }
+        self.content
+            .validate()
+            .map_err(|error| format!("content.{error}"))?;
+        self.anchor
+            .validate()
+            .map_err(|error| format!("anchor.{error}"))
+    }
+}
+
+const ID_RULE: &str =
+    "An ID starts with a letter or _, and then has letters, digits, _, - or a dot";
+
+/// Checks one line of text: its field, its value and the most bytes that it can have.
+fn check_line(field: &str, value: &str, limit: usize) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("{field} is empty"));
+    }
+    if value.len() > limit {
+        return Err(format!(
+            "{field} has {} bytes, the limit is {limit}",
+            value.len()
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!(
+            "{field} {value:?} has a line break or another control character"
+        ));
+    }
+    Ok(())
+}
+
+fn check_id(field: &str, id: &str) -> Result<(), String> {
+    if valid_layer_id(id) {
+        Ok(())
+    } else {
+        Err(format!("{field} {id:?} is not valid. {ID_RULE}"))
+    }
+}
+
+fn check_range<T: PartialOrd + std::fmt::Display>(
+    field: &str,
+    value: T,
+    limits: std::ops::RangeInclusive<T>,
+) -> Result<(), String> {
+    if limits.contains(&value) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{field} is {value}, the limits are {} to {} (thousandths)",
+            limits.start(),
+            limits.end()
+        ))
+    }
+}
+
+impl GraphicBox {
+    fn validate(&self) -> Result<(), String> {
+        const UNIT: &str = "(thousandths of the picture)";
+        for (side, value, least) in [("width", self.width, 100), ("height", self.height, 70)] {
+            if value < least {
+                return Err(format!("{side} is {value}, the least is {least} {UNIT}"));
             }
-            GraphicContent::Product { insert } => insert.validate().is_ok(),
-            GraphicContent::Title { title, subtitle } => {
-                text(title, 180) && subtitle.as_deref().is_none_or(|value| text(value, 240))
+        }
+        for (start, side, from, length) in [
+            ("x", "width", self.x, self.width),
+            ("y", "height", self.y, self.height),
+        ] {
+            let end = u32::from(from) + u32::from(length);
+            if end > 1000 {
+                return Err(format!(
+                    "{start} + {side} is {end}, the limit is 1000 {UNIT}"
+                ));
             }
-            GraphicContent::LowerThird { name, role } => {
-                text(name, 180) && role.as_deref().is_none_or(|value| text(value, 240))
+        }
+        Ok(())
+    }
+}
+
+impl GraphicStyle {
+    fn validate(&self) -> Result<(), String> {
+        for (field, color) in [
+            ("foreground", &self.foreground),
+            ("background", &self.background),
+            ("accent", &self.accent),
+        ] {
+            if color.len() != 7 || !valid_hex_paint(color) {
+                return Err(format!("{field} {color:?} is not a color such as #1c2434"));
             }
-            GraphicContent::Callout {
+        }
+        match &self.font {
+            Some(font)
+                if font.len() != 64 || !font.bytes().all(|digit| digit.is_ascii_hexdigit()) =>
+            {
+                Err(format!(
+                    "font {font:?} is not the ID of an embedded font, which has 64 hexadecimal digits"
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl GraphicKey {
+    fn validate(&self) -> Result<(), String> {
+        check_range("at", self.at, 0..=1000)?;
+        check_range("opacity", self.opacity, 0..=1000)?;
+        check_range("x", self.x, -1000..=1000)?;
+        check_range("y", self.y, -1000..=1000)
+    }
+}
+
+impl GraphicContent {
+    fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Scene(scene) => scene.validate(),
+            Self::Product { insert } => insert.validate(),
+            Self::Title { title, subtitle } => {
+                check_line("title", title, 180)?;
+                subtitle
+                    .as_deref()
+                    .map_or(Ok(()), |value| check_line("subtitle", value, 240))
+            }
+            Self::LowerThird { name, role } => {
+                check_line("name", name, 180)?;
+                role.as_deref()
+                    .map_or(Ok(()), |value| check_line("role", value, 240))
+            }
+            Self::Callout {
                 label,
                 target_x,
                 target_y,
-            } => text(label, 160) && *target_x <= 1000 && *target_y <= 1000,
-            GraphicContent::Diagram { nodes, links } => {
-                let mut ids = BTreeSet::new();
-                (1..=12).contains(&nodes.len())
-                    && nodes.iter().all(|node| {
-                        text(&node.label, 100)
-                            && node.id.len() <= 32
-                            && valid_layer_id(&node.id)
-                            && ids.insert(&node.id)
-                            && (130..=870).contains(&node.x)
-                            && (100..=900).contains(&node.y)
-                            && node.reveal <= 1000
-                    })
-                    && links.len() <= 24
-                    && links.iter().all(|link| {
-                        link.from != link.to && ids.contains(&link.from) && ids.contains(&link.to)
-                    })
+            } => {
+                check_line("label", label, 160)?;
+                check_range("target_x", *target_x, 0..=1000)?;
+                check_range("target_y", *target_y, 0..=1000)
+            }
+            Self::Diagram { nodes, links } => validate_diagram(nodes, links),
+        }
+    }
+}
+
+fn validate_diagram(nodes: &[DiagramNode], links: &[DiagramLink]) -> Result<(), String> {
+    if !(1..=12).contains(&nodes.len()) {
+        return Err(format!("nodes: a diagram has 1 to 12, not {}", nodes.len()));
+    }
+    let mut ids = BTreeSet::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let field = |name: &str| format!("nodes[{index}].{name}");
+        check_id(&field("id"), &node.id)?;
+        if node.id.len() > 32 {
+            return Err(format!("{} has more than 32 characters", field("id")));
+        }
+        if !ids.insert(&node.id) {
+            return Err(format!("{} {:?} is used twice", field("id"), node.id));
+        }
+        check_line(&field("label"), &node.label, 100)?;
+        check_range(&field("x"), node.x, 130..=870)?;
+        check_range(&field("y"), node.y, 100..=900)?;
+        check_range(&field("reveal"), node.reveal, 0..=1000)?;
+    }
+    if links.len() > 24 {
+        return Err(format!(
+            "links: a diagram has at most 24, not {}",
+            links.len()
+        ));
+    }
+    for (index, link) in links.iter().enumerate() {
+        for (end, id) in [("from", &link.from), ("to", &link.to)] {
+            if !ids.contains(id) {
+                return Err(format!("links[{index}].{end} {id:?} is not a node"));
+            }
+        }
+        if link.from == link.to {
+            return Err(format!("links[{index}] joins {:?} to itself", link.from));
+        }
+    }
+    Ok(())
+}
+
+impl GraphicAnchor {
+    fn validate(&self) -> Result<(), String> {
+        let ordered = |names: [&str; 2], start: u64, end: u64| {
+            if start < end {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{} is {start} and {} is {end}. The end must be after the start",
+                    names[0], names[1]
+                ))
             }
         };
-        if !valid {
-            return Err("Invalid graphic text, callout or diagram layout".into());
-        }
-        let anchor_valid = match &self.anchor {
-            GraphicAnchor::Output {
+        match self {
+            Self::Output {
                 start_frame,
                 end_frame,
-            } => start_frame < end_frame,
-            GraphicAnchor::Clip {
+            } => ordered(
+                ["start_frame", "end_frame"],
+                (*start_frame).into(),
+                (*end_frame).into(),
+            ),
+            Self::Clip {
                 clip,
                 start_us,
                 end_us,
-            } => valid_layer_id(clip) && start_us < end_us,
-            GraphicAnchor::Speech { clip, selection } => {
-                valid_layer_id(clip) && valid_layer_id(&selection.recording)
+            } => {
+                check_id("clip", clip)?;
+                ordered(["start_us", "end_us"], *start_us, *end_us)
             }
-            GraphicAnchor::Marker { marker, frames } => valid_layer_id(marker) && *frames > 0,
-        };
-        if !anchor_valid {
-            return Err("Invalid graphic source or output anchor".into());
+            Self::Speech { clip, selection } => {
+                check_id("clip", clip)?;
+                check_id("selection.recording", &selection.recording)
+            }
+            Self::Marker { marker, frames } => {
+                check_id("marker", marker)?;
+                if *frames == 0 {
+                    return Err("frames is 0. A graphic needs 1 frame or more".into());
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 }
 
@@ -626,11 +794,17 @@ impl Document {
             for font in item.spec.local_fonts() {
                 self.font_assets.require_font(font)?;
             }
-            if item.original_range.start_frame >= item.original_range.end_frame
-                || item.pin.is_some_and(|pin| pin.start_frame >= pin.end_frame)
-                || !ids.insert(&item.spec.id)
-            {
-                return Err("Invalid saved graphic range or duplicate ID".into());
+            let id = &item.spec.id;
+            for (name, range) in [("range", Some(item.original_range)), ("pin", item.pin)] {
+                if let Some(range) = range.filter(|range| range.start_frame >= range.end_frame) {
+                    return Err(format!(
+                        "Graphic {id:?}: the saved {name} starts at frame {} and ends at frame {}",
+                        range.start_frame, range.end_frame
+                    ));
+                }
+            }
+            if !ids.insert(id) {
+                return Err(format!("Two graphics have the ID {id:?}"));
             }
         }
         Ok(())

@@ -62,7 +62,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             [key, value] if key == "--proof" && !applying && proof.is_none() => {
                 proof = Some(value.as_str())
             }
-            _ => return Err("Unexpected, repeated or invalid attribute paste option".into()),
+            _ => return Err(super::refused_option(verb, flags, &item[0])),
         }
     }
     let revision = revision.ok_or("Supply --if-revision")?;

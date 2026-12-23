@@ -289,7 +289,7 @@ use artboards::BoardPatch;
 pub use audio::{
     AIFF_IMPORT_MAX_BYTES, AUDIO_EXPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
     AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions,
-    FLAC_IMPORT_MAX_BYTES, INSTRUMENT_MAX_LAYERS, MAX_MIX_BUSES, MAX_MIX_SENDS,
+    ClipSettings, FLAC_IMPORT_MAX_BYTES, INSTRUMENT_MAX_LAYERS, MAX_MIX_BUSES, MAX_MIX_SENDS,
     MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES,
     MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ, MIXER_MAX_RENDER_WORK,
     MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport, MidiImportGroup, MidiImportSummary,
@@ -514,6 +514,8 @@ pub struct Document {
     tracks: Option<Arc<SavedTracks>>,
     captions: Option<Arc<CaptionTracks>>,
     recordings: Arc<[recordings::RecordingSource]>,
+    /// The folder of the recordings, relative to the project file.
+    media_root: Option<String>,
     episode: Option<Arc<episode::Episode>>,
     multicam: Option<Arc<timeline::multicam::Multicam>>,
     multicam_frame: Option<timeline::multicam::RenderedFrame>,
@@ -614,6 +616,8 @@ struct DocumentData {
     captions: Option<CaptionTracks>,
     #[serde(default)]
     recordings: Vec<recordings::RecordingSource>,
+    #[serde(default, deserialize_with = "present")]
+    media_root: Option<String>,
     #[serde(default)]
     recording_transcripts: std::collections::BTreeMap<String, String>,
     #[serde(default, deserialize_with = "present")]
@@ -893,6 +897,7 @@ impl DocumentData {
             tracks: data.tracks.map(Arc::new),
             captions: data.captions.map(Arc::new),
             recordings: data.recordings.into(),
+            media_root: data.media_root,
             episode: data.episode.map(Arc::new),
             multicam: data.multicam.map(Arc::new),
             multicam_frame: None,
@@ -1006,6 +1011,8 @@ struct DocumentView<'a> {
     captions: Option<&'a CaptionTracks>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     recordings: Vec<recordings::RecordingSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media_root: Option<&'a str>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     recording_transcripts: std::collections::BTreeMap<&'a str, &'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1619,6 +1626,16 @@ enum Change {
         gain_db: Option<f64>,
         #[serde(default, deserialize_with = "present")]
         muted: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        track: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        from: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        to: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        fade_in: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        fade_out: Option<u32>,
     },
     /// Loads a sound file into a sequencer voice.
     SetBeatSample {
@@ -2794,6 +2811,7 @@ impl Document {
             tracks: None,
             captions: None,
             recordings: Vec::new(),
+            media_root: None,
             recording_transcripts: Default::default(),
             episode: None,
             multicam: None,
@@ -3302,6 +3320,7 @@ impl Document {
             tracks: self.tracks.as_deref(),
             captions: self.captions.as_deref(),
             recordings: self.recordings.to_vec(),
+            media_root: self.media_root.as_deref(),
             recording_transcripts: Default::default(),
             episode: self.episode.as_deref().map(|episode| episode.view(false)),
             multicam: self.multicam.as_deref(),
@@ -4053,15 +4072,23 @@ impl Document {
                 audio_data,
                 gain_db,
                 muted,
+                track,
+                from,
+                to,
+                fade_in,
+                fade_out,
             } => {
-                self.apply_wav(audio::WavPlacement::detect(
-                    &audio::decode(&audio_data)?,
-                    &id,
-                    start,
-                )?)?;
-                if gain_db.is_some() || muted.is_some() {
-                    self.set_audio_clip(&id, gain_db, muted, None)?;
-                }
+                let settings = audio::ClipSettings {
+                    track,
+                    gain_db,
+                    muted,
+                    from,
+                    to,
+                    fade_in,
+                    fade_out,
+                };
+                let clip = audio::WavPlacement::detect(&audio::decode(&audio_data)?, &id, start)?;
+                self.place_audio_clip(clip.with_settings(settings)?)?;
             }
             Change::SetBeatSample {
                 voice,
@@ -4641,6 +4668,9 @@ impl Document {
     fn validate_document(&self, check_tracks: bool) -> Result<(), String> {
         self.validate_arrangement_workspace()?;
         recordings::validate(&self.recordings)?;
+        if let Some(folder) = &self.media_root {
+            recordings::validate_media_root(folder)?;
+        }
         self.validate_episode()?;
         if !valid_dimension(self.width) || !valid_dimension(self.height) {
             return Err(format!(

@@ -676,6 +676,7 @@
     "title": "Edit audio clips",
     "workspace": "audio",
     "sections": [
+      "Place a clip on a track",
       "Remove quiet sections without shifting the take",
       "Split clips and create fades",
       "Heal a continuous Audio cut",

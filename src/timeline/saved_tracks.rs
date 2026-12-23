@@ -649,6 +649,90 @@ impl Document {
         self.validate_saved_tracks()
     }
 
+    /// Saves the automatic tracks if nobody did it before. The tracks stay the same.
+    pub(crate) fn keep_audio_tracks(&mut self) -> Result<(), String> {
+        if self.tracks.is_none() {
+            self.save_audio_tracks()?;
+        }
+        Ok(())
+    }
+
+    /// Gives a new clip the named audio track, or a new track of its own.
+    pub(crate) fn add_to_audio_track(
+        &mut self,
+        clip: &str,
+        track: Option<&str>,
+    ) -> Result<(), String> {
+        // The mixer calls the same track audio:ID.
+        let track = track.map(|id| id.strip_prefix("audio:").unwrap_or(id));
+        // On a timeline the automatic layout packs clips too, as the saved layout does.
+        if self.tracks.is_none() || (track.is_none() && self.timeline.is_some()) {
+            return Ok(());
+        }
+        let tracks = self.saved_tracks_mut()?;
+        let index = match track.map(|id| (id, tracks.position(id))) {
+            Some((id, Some((TrackKind::Audio, index)))) => {
+                if tracks.audio[index].locked {
+                    return Err(format!(
+                        "track: {id:?} is locked. Unlock it, or name another"
+                    ));
+                }
+                index
+            }
+            Some((id, Some(_))) => {
+                return Err(format!(
+                    "track: {id:?} is a video track. Name an audio track"
+                ));
+            }
+            Some((id, None)) => {
+                self.add_video_track(AddTrack {
+                    id: id.to_owned(),
+                    name: id.chars().take(VIDEO_TRACK_MAX_NAME_CHARS).collect(),
+                    kind: TrackKind::Audio,
+                    position: None,
+                    locked: false,
+                    sync_lock: true,
+                })
+                .map_err(|error| format!("track: {error}"))?;
+                self.saved_tracks_mut()?.audio.len() - 1
+            }
+            None => {
+                tracks.append_default(TrackKind::Audio).map_err(|error| {
+                    format!("{error}. Name one of them for the clip, or remove an empty track")
+                })?;
+                tracks.audio.len() - 1
+            }
+        };
+        self.saved_tracks_mut()?.audio[index]
+            .members
+            .push(clip.to_owned());
+        let tracks = self.tracks.as_ref().expect("saved tracks");
+        let members = &tracks.audio[index].members;
+        let members = members.iter().map(String::as_str).collect::<HashSet<_>>();
+        let clips = self.sound_track_clips()?;
+        let own = clips.iter().find(|other| other.id == clip);
+        let Some(own) = own.map(|own| own.span) else {
+            return Err(format!("unknown audio clip {clip:?}"));
+        };
+        if let Some(other) = clips.iter().find(|other| {
+            other.id != clip
+                && members.contains(other.id)
+                && other.span.start < own.end
+                && own.start < other.span.end
+        }) {
+            return Err(format!(
+                "track: {:?} has clip {:?} from {} to {}, and clip {clip:?} is from {} to {}. Move it, or name another track",
+                track.unwrap_or_default(),
+                other.id,
+                other.span.start,
+                other.span.end,
+                own.start,
+                own.end
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn audio_mix_routes(&self) -> Result<Vec<Route<'_>>, String> {
         if let Some(tracks) = &self.tracks {
             return Ok(tracks

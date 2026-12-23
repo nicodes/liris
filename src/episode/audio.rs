@@ -168,12 +168,17 @@ impl EpisodeAudioSettings {
 
 impl DynamicsSettings {
     fn validate(&self) -> Result<(), String> {
-        if !(-72.0..=0.0).contains(&self.threshold_db)
-            || !(1.0..=20.0).contains(&self.ratio)
-            || !(0.1..=200.0).contains(&self.attack_ms)
-            || !(5.0..=2000.0).contains(&self.release_ms)
-        {
-            return Err("Dynamics needs threshold -72 to 0 dB, ratio 1 to 20, attack 0.1 to 200 ms and release 5 to 2000 ms".into());
+        for (field, value, least, most) in [
+            ("threshold_db", self.threshold_db, -72.0, 0.0),
+            ("ratio", self.ratio, 1.0, 20.0),
+            ("attack_ms", self.attack_ms, 0.1, 200.0),
+            ("release_ms", self.release_ms, 5.0, 2000.0),
+        ] {
+            if !(least..=most).contains(&value) {
+                return Err(format!(
+                    "{field} is {value}, the limits are {least} to {most}"
+                ));
+            }
         }
         Ok(())
     }

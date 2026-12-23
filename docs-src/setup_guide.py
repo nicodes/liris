@@ -11,6 +11,7 @@ TASKS = (
     ("build", "Build and verify the native CLI in .artifacts/build/."),
     ("test", "Run the repository checks."),
     ("test:lint", "Check configuration, workflows, shell scripts, formatting, and Rust diagnostics."),
+    ("lint:rust", "Run Clippy for this machine, or for the Rust targets in LIRIS_LINT_TARGETS."),
     ("test:unit", "Run Rust library, CLI, and Studio tests."),
     ("test:security", "Scan the source and audit the Cargo lockfile."),
     ("test:docs", "Check example script syntax and download bytes. On Linux with Python 3.10 or later, also verify the guides, CLI descriptions, example replays, and generated site using the existing build."),
@@ -117,7 +118,8 @@ def render() -> str:
             <li>Windows uses <code>%LOCALAPPDATA%&#92;Liris&#92;</code>.</li>
             </ul>
             <p>Set <code>LIRIS_MEDIA_ROOT</code> to the local folder for linked recordings. Supported CLI commands
-            also accept <code>--media-root DIR</code>. Restoring or moving the media folder only requires pointing
+            also accept <code>--media-root DIR</code>. A project made with <code>build-episode</code> keeps its own
+            media folder. Restoring or moving the media folder only requires pointing
             Liris at the new root when the relative paths and files still match. Set <code>LIRIS_PROXY_CACHE</code>
             to an existing separate directory for proxy copies. See
             {link('../guides/picture-media/#link-a-recording-in-place', 'linked media and proxies')}.</p>""",

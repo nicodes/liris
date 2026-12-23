@@ -159,7 +159,8 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
     fs::rename(&source, &moved).unwrap();
     let failed = workspace.ok(&["run-episode-render", project, id]);
     assert_eq!(failed["job"]["status"], "failed");
-    assert!(failed["job"]["error"].as_str().unwrap().contains("missing"));
+    let error = failed["job"]["error"].as_str().unwrap();
+    assert!(error.contains("(last.mov) is not in"), "{error}");
     let next = failed["next"].as_str().unwrap();
     assert!(
         next.contains(&format!("run-episode-render {project} {id}")),

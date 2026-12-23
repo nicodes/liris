@@ -5609,7 +5609,8 @@ fn mixes_stdin_mono_placement_and_preserves_artwork_and_video_keys() {
             ],
             &mono
         ),
-        serde_json::json!({"revision":3,"action":"place"})
+        serde_json::json!({"revision":3,"action":"place","clip":"voice","track":"audio-2",
+            "start":4800,"length":support::PULSE_FRAMES})
     );
     assert_eq!(audio(&["inspect", PROJECT, "badge"])["channels"], 2);
     assert_eq!(
@@ -38098,7 +38099,12 @@ fn audio_sample_browser_auditions_and_places_only_selected_local_audio() {
         "--if-revision",
         "0",
     ]);
-    assert_eq!(placed, json!({"revision":1,"clip":"kick","start":72}));
+    let length = &placed["length"];
+    assert!(length.as_u64().is_some_and(|length| length > 0));
+    assert_eq!(
+        placed,
+        json!({"revision":1,"clip":"kick","track":"audio-1","start":72,"length":length})
+    );
     ws.workspace_fails(
         "audio",
         &[
@@ -43895,6 +43901,7 @@ fn speech_retry_is_discovered_as_an_opt_in_native_transcription_flag() {
             .iter()
             .any(|example| !example.as_str().unwrap().contains("--retry-overhang"))
     );
+    workspace.create_project();
     for args in [
         vec![
             "transcribe-recording",

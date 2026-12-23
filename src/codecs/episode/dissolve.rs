@@ -22,35 +22,75 @@ pub(crate) fn dissolve_chunk_limit(size: [u32; 2]) -> u32 {
     (LEG_LIMIT / frame_bytes(size).max(1)).max(1) as u32
 }
 
-pub(crate) fn validate_dissolve_pair<'a>(
-    sources: &'a BTreeMap<String, EpisodeSource>,
+/// The color primaries and the transfer of the pictures of a dissolve.
+type Tags = (u16, u16);
+
+/// Checks a dissolve between two opened recordings.
+pub(crate) fn validate_dissolve_pair(
+    sources: &BTreeMap<String, EpisodeSource>,
     dissolve: &ResolvedEpisodeDissolve,
     clips: &[ResolvedEpisodeClip],
     clock: RecordingRational,
-) -> Result<&'a EpisodeSource, String> {
-    let left = &clips[dissolve.outgoing_index];
-    let right = &clips[dissolve.outgoing_index + 1];
-    let left_id = &left.clip.source.recording;
-    let right_id = &right.clip.source.recording;
-    let left_source = sources
-        .get(left_id)
-        .ok_or("Dissolve outgoing recording is missing")?;
-    let right_source = sources
-        .get(right_id)
-        .ok_or("Dissolve incoming recording is missing")?;
-    if left_id != right_id && !left_source.color.compatible_sdr(&right_source.color) {
-        return Err("A dissolve between different recordings requires matching tagged SDR color and square pixels".into());
+) -> Result<Tags, String> {
+    check_dissolve(
+        |id| sources.get(id).map(|source| &source.picture),
+        dissolve,
+        clips,
+        clock,
+    )
+    .map(|(tags, _)| tags)
+}
+
+/// Checks that two shots can dissolve. Gives the tags of the pictures, and the recordings
+/// that count as BT.709 because they have no color tag.
+pub(crate) fn check_dissolve<'a>(
+    picture: impl Fn(&str) -> Option<&'a DissolvePicture>,
+    dissolve: &ResolvedEpisodeDissolve,
+    clips: &'a [ResolvedEpisodeClip],
+    clock: RecordingRational,
+) -> Result<(Tags, Vec<&'a str>), String> {
+    let pair = [
+        &clips[dissolve.outgoing_index],
+        &clips[dissolve.outgoing_index + 1],
+    ];
+    let ids = pair.map(|clip| clip.clip.source.recording.as_str());
+    let get = |id| picture(id).ok_or_else(|| format!("Dissolve recording {id:?} is missing"));
+    let [left, right] = [get(ids[0])?, get(ids[1])?];
+    let mut assumed = Vec::new();
+    // A dissolve in one recording mixes its encoded values, so it can keep any color.
+    let tags = if ids[0] == ids[1] && dissolve.blend == DissolveBlend::Encoded {
+        left.color.normalized_tags()?
+    } else {
+        let name =
+            |id: &str, picture: &DissolvePicture| format!("Recording {id:?} ({})", picture.path);
+        for (id, picture) in [(ids[0], left), (ids[1], right)] {
+            if let Some((tag, value, need)) = picture.color.dissolve_problem() {
+                return Err(format!(
+                    "{} has the {tag} {value}. This dissolve needs {need}. Convert the recording, or leave out the dissolve",
+                    name(id, picture)
+                ));
+            }
+            if picture.color.untagged() && !assumed.contains(&id) {
+                assumed.push(id);
+            }
+        }
+        let [from, to] = [left, right].map(|picture| picture.color.or_bt709());
+        if from.transfer != to.transfer {
+            let shown = |color: RecordingColor| color.transfer.unwrap_or_default();
+            return Err(format!(
+                "{} has the color transfer {}, and {} has {}. This dissolve needs the same in both. A recording without a tag counts as bt709. Convert one of them, or leave out the dissolve",
+                name(ids[0], left),
+                shown(from),
+                name(ids[1], right),
+                shown(to)
+            ));
+        }
+        from.normalized_tags()?
+    };
+    for (clip, picture) in pair.into_iter().zip([left, right]) {
+        picture.check_handles(clip, clock, dissolve.start_frame..dissolve.end_frame)?;
     }
-    if dissolve.blend == DissolveBlend::LinearLight
-        && !left_source.color.compatible_sdr(&right_source.color)
-    {
-        return Err("Linear-light dissolve needs matching tagged square-pixel SDR recordings with BT.709 primaries and sRGB or BT.709 transfer. Choose Encoded for compatible untagged footage from one recording, or normalize the inputs first.".into());
-    }
-    for (clip, source) in [(left, left_source), (right, right_source)] {
-        source.verify_dissolve_handle(clip, clock, dissolve.start_frame..dissolve.end_frame)?;
-    }
-    left_source.color.normalized_tags()?;
-    Ok(left_source)
+    Ok((tags, assumed))
 }
 
 impl CodecTools {
@@ -150,9 +190,7 @@ impl CodecTools {
         let left = &chunk.clips[dissolve.outgoing_index];
         let right = &chunk.clips[dissolve.outgoing_index + 1];
         let (primaries, transfer) =
-            validate_dissolve_pair(sources, dissolve, chunk.clips, chunk.clock)?
-                .color
-                .normalized_tags()?;
+            validate_dissolve_pair(sources, dissolve, chunk.clips, chunk.clock)?;
         let paths = [scratch.path("outgoing.yuv"), scratch.path("incoming.yuv")];
         for (clip, path) in [(left, &paths[0]), (right, &paths[1])] {
             let source = sources

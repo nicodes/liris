@@ -1,5 +1,6 @@
 //! Local recording links. Loading a project only validates its saved metadata.
 mod container;
+mod folder;
 mod preview;
 pub mod proxy;
 mod root;
@@ -7,6 +8,7 @@ pub mod slate;
 pub mod transcript;
 pub mod transcript_review;
 
+pub(crate) use folder::validate as validate_media_root;
 pub use preview::{
     RECORDING_PREVIEW_MAX_MS, RECORDING_PREVIEW_RATE, RecordingPicture, RecordingReader,
     RecordingSound, RecordingTime,
@@ -348,6 +350,15 @@ impl RecordingRoot {
         Ok(PreparedRecording(replacement))
     }
 
+    fn missing(&self, source: &RecordingSource) -> String {
+        format!(
+            "Recording {:?} ({}) is not in {}. Give its folder with --media-root DIR or LIRIS_MEDIA_ROOT",
+            source.id,
+            source.path,
+            self.selected().display()
+        )
+    }
+
     /// Verifies the file and returns the same seekable handle, rewound and ready to read.
     pub fn open_verified(&self, source: &RecordingSource) -> Result<File, String> {
         source.validate()?;
@@ -363,7 +374,7 @@ impl RecordingRoot {
         source.validate_media()?;
         let mut file = self.open_movie(&source.path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
-                "Linked recording file is missing".into()
+                self.missing(source)
             } else {
                 local_error(error)
             }
@@ -383,6 +394,22 @@ impl RecordingRoot {
         Ok((file, before))
     }
 
+    /// Opens the file of a link, and compares only its length.
+    pub(crate) fn open_linked(&self, source: &RecordingSource) -> Result<File, String> {
+        let mut file = self.open_movie(&source.path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                self.missing(source)
+            } else {
+                local_error(error)
+            }
+        })?;
+        if file.metadata().map_err(local_error)?.len() != source.byte_length {
+            return Err("Linked recording has changed".into());
+        }
+        container::check(&mut file)?;
+        Ok(file)
+    }
+
     /// Opens a verified recording one more time, for another thread. `identity`
     /// is the one from the verification.
     pub(crate) fn open_again(
@@ -399,6 +426,11 @@ impl RecordingRoot {
 }
 
 impl crate::Document {
+    /// The folder of the recordings, relative to the project file.
+    pub fn media_root(&self) -> Option<&str> {
+        self.media_root.as_deref()
+    }
+
     /// Saved metadata. This method never opens media files.
     pub fn recordings(&self) -> &[RecordingSource] {
         &self.recordings

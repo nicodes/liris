@@ -3,12 +3,15 @@
 //! Many commands need a revision to work. The caller does not have to know it: if
 //! the option is absent, the command works on the revision that the project has now.
 
-use std::{fs::File, io::BufReader};
+use std::{
+    fs::File,
+    io::{BufReader, ErrorKind},
+};
 
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{Workspace, describe_details};
+use crate::{Result, Workspace, describe_details};
 
 const FLAG: &str = "--if-revision";
 
@@ -17,10 +20,16 @@ struct Saved {
     revision: u64,
 }
 
-fn saved_revision(project: &str) -> Option<u64> {
-    let file = BufReader::new(File::open(project).ok()?);
-    let saved: Saved = serde_json::from_reader(file).ok()?;
-    Some(saved.revision)
+fn saved_revision(project: &str) -> Result<Option<u64>> {
+    let file = match File::open(project) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(format!("Cannot open {project}: {error}"));
+        }
+        Err(_) => return Ok(None),
+    };
+    let saved = serde_json::from_reader::<_, Saved>(BufReader::new(file));
+    Ok(saved.ok().map(|saved| saved.revision))
 }
 
 fn guard(description: &mut Value) -> Option<&mut Value> {
@@ -31,23 +40,25 @@ fn guard(description: &mut Value) -> Option<&mut Value> {
 }
 
 /// Adds the current revision for a command that needs one and has none. `input`
-/// is the verb, the project and the other arguments. A project that cannot be
+/// is the verb, the project and the other arguments. A project that is not there
+/// ends here: the command would only ask for a revision. A project that cannot be
 /// read stays the problem of the command, which explains it better.
-pub(crate) fn complete(workspace: Workspace, input: &mut Vec<String>) {
+pub(crate) fn complete(workspace: Workspace, input: &mut Vec<String>) -> Result<()> {
     let [verb, project, ..] = input.as_slice() else {
-        return;
+        return Ok(());
     };
-    if input.iter().any(|arg| arg == FLAG) {
-        return;
+    if project.starts_with('-') || input.iter().any(|arg| arg == FLAG) {
+        return Ok(());
     }
     let Ok(mut description) = describe_details(workspace, verb) else {
-        return;
+        return Ok(());
     };
     if guard(&mut description).is_some_and(|option| option["required"] == true)
-        && let Some(revision) = saved_revision(project)
+        && let Some(revision) = saved_revision(project)?
     {
         input.extend([FLAG.into(), revision.to_string()]);
     }
+    Ok(())
 }
 
 /// Shows the option as `complete` treats it.

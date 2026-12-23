@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use super::{Document, MAX_RASTER_EDIT_PIXELS, decode_rgba, encode_image};
+use super::{Document, batch_pixels, decode_rgba, encode_image};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -91,12 +91,8 @@ impl Document {
             };
             std::mem::replace(&mut raster.asset, original)
         } else {
-            let next_pixels = *processed_pixels + raster.pixels();
-            if next_pixels > MAX_RASTER_EDIT_PIXELS {
-                return Err(format!(
-                    "raster adjustments exceed the {MAX_RASTER_EDIT_PIXELS} pixel batch limit"
-                ));
-            }
+            let next_pixels =
+                batch_pixels("raster adjustment", *processed_pixels, raster.pixels())?;
 
             let source = self
                 .assets
@@ -121,7 +117,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::png_render::encode_png;
+    use crate::{png_render::encode_png, raster::MAX_RASTER_EDIT_PIXELS};
 
     const COLORS: [u8; 8] = [32, 92, 104, 137, 254, 130, 78, 0];
 

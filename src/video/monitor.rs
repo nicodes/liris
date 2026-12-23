@@ -83,7 +83,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 )
             }
             [name, value] if name == "--point" && xy.is_none() => xy = Some(point(value)?),
-            _ => return Err("Unexpected or repeated frame monitor option".into()),
+            _ => return Err(super::refused_option(verb, flags, &pair[0])),
         }
     }
     let frame = frame.ok_or("Supply --frame")?;

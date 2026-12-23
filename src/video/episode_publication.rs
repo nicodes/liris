@@ -4,7 +4,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::{
     CaptionFormat, ProjectEdit, ProjectError, ProjectFile, Snapshot,
     episode::{CaptionPassEdit, CaptionPassSpec, PublicationEdit},
-    recordings::RecordingRoot,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -303,11 +302,9 @@ pub(crate) fn execute(
     let invalid = ProjectError::InvalidEdit;
     let snapshot = guarded(file, revision)?;
     if let Request::Frame { frame, burn } = request {
-        let root = match root {
-            Some(path) => RecordingRoot::new(path),
-            None => RecordingRoot::from_env(),
-        }
-        .map_err(invalid)?;
+        let root = file
+            .recording_root(&snapshot.document, root)
+            .map_err(invalid)?;
         let result = snapshot
             .document
             .preview_episode_caption_frame(&root, frame, burn, cancelled)

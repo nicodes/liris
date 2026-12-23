@@ -7,7 +7,6 @@ use std::{
 use liris::{
     ProjectFile,
     episode::{EPISODE_PLAN_MAX_BYTES, EpisodePlan},
-    recordings::RecordingRoot,
 };
 use serde_json::{Value, json};
 
@@ -22,9 +21,9 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     Some(json!({
         "verb":verb,
         "syntax":"liris video build-episode PROJECT PLAN.json|- [--media-root DIR] [--if-revision N]",
-        "behavior":"Make an episode from one file, or change only what differs from the file. The plan is one edit: if a part is wrong, nothing is saved, and the error names the field. All clips of the plan are approved. The answer lists what changed, the length and the problems.",
+        "behavior":"Make an episode from one file, or change only what differs from the file. The plan is one edit: if a part is wrong, nothing is saved, and the error names the field. All clips of the plan are approved. The answer lists what changed, the length, the problems and the warnings.",
         "arguments":[argument("project","new-or-existing-project-file",true),argument("plan","json-file-or-stdin",true)],
-        "options":[option("media-root","local-directory (defaults to media_root in the plan, then LIRIS_MEDIA_ROOT)",false),
+        "options":[option("media-root","local-directory (defaults to media_root in the plan, then to LIRIS_MEDIA_ROOT or the folder of the plan)",false),
             option("if-revision","nonnegative-integer",false)],
         "examples":["liris video build-episode harbor.json harbor-plan.json"],
         "plan":{
@@ -50,7 +49,9 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "To put your own animated drawing over the film, use the content {\"kind\":\"scene\",\"file\":\"name-tag.json\",\"text\":{\"name\":\"Ada\"},\"hold_at\":20}. The file is a Liris project.",
             "clip, from and to say when a graphic shows: seconds of film from the start of that clip. The graphic follows the clip. Without clip, from and to are seconds of the film. Without to, it stays to the end.",
             "The other fields of a graphic, and anchor in place of clip, from and to, have the form of edit-episode-graphics. The field mix has the form of set-episode-audio. A track in mix can be the id of a sound of the plan.",
-            "Files are relative to the folder of the plan, recordings to the media root."
+            "Files are relative to the folder of the plan, recordings to the media root. media_root is relative to the folder of the plan too, and can start with `..`. Without it, that folder is the media root.",
+            "The project keeps the media root, relative to the project file. Each later command finds the recordings without an option.",
+            "A dissolve needs pictures of both recordings after the first shot and before the second one, for half of its frames each. A recording without a color tag counts as BT.709, and the answer warns about it."
         ],
     }))
 }
@@ -89,33 +90,33 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         Ok(()) => None,
         Err(_) => Some(file.read().map_err(|error| error.to_string())?),
     };
-    let root = root.or_else(|| {
-        plan.media_root().map(|root| {
-            let root = folder.join(root);
-            if root.as_os_str().is_empty() {
-                PathBuf::from(".")
-            } else {
-                root
-            }
-        })
-    });
+    let document = current.as_ref().map(|snapshot| &snapshot.document);
     plan.prepare(
-        current.as_ref().map(|snapshot| &snapshot.document),
-        || match root {
-            Some(root) => RecordingRoot::new(root),
-            None => RecordingRoot::from_env(),
-        },
+        document,
+        |plan| file.plan_recording_root(plan, document, root.as_deref(), folder),
         &mut |path, limit| read_file(&folder.join(path), limit),
     )?;
     let created = current.is_none();
+    let opened = plan.opened_media_root().map(Path::to_path_buf);
     let guard = revision.or(current.map(|snapshot| snapshot.revision));
     let (revision, report) = file
         .build_episode(guard, plan)
         .map_err(|error| error.to_string())?;
     let mut result = json!({"revision":revision,"created":created,"episode":report});
-    result["next"] = json!(format!(
-        "liris video render-episode {project} FILM.mp4 --draft true"
-    ));
+    let mut next = format!(
+        "liris video render-episode {} FILM.mp4 --draft true",
+        super::shell_word(project)
+    );
+    if let Some(root) = opened {
+        let document = file.read().map_err(|error| error.to_string())?.document;
+        result["media_root"] = json!(document.media_root().unwrap_or(&root.to_string_lossy()));
+        if document.media_root().is_none() {
+            // The project cannot name a folder on another drive.
+            next.push_str(" --media-root ");
+            next.push_str(&super::shell_word(&root.to_string_lossy()));
+        }
+    }
+    result["next"] = json!(next);
     Ok(Some(result))
 }
 

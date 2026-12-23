@@ -763,7 +763,7 @@ liris video apply-episode edit.json --if-revision 8
 liris video preview-episode-caption edit.json --if-revision 9 --frame 24 --burn false
 ```
 
-Encoded keeps the existing gradual mix of encoded picture values and reaches full incoming on the final included frame. Linear light uses the verified sRGB or BT.709 transfer and reaches full incoming at the exclusive end. Both use the same centered edit, timing and sound. Linear light requires matching tagged square-pixel SDR recordings with BT.709 primaries. For compatible untagged material from one recording, choose Encoded. You can also normalize and verify the source color tags before attaching new copies. Episode graphics keep their existing alpha compositing after the picture blend.
+Encoded keeps the existing gradual mix of encoded picture values and reaches full incoming on the final included frame. Linear light uses the verified sRGB or BT.709 transfer and reaches full incoming at the exclusive end. Both use the same centered edit, timing and sound. Linear light needs square pixels, BT.709 primaries and the same sRGB or BT.709 transfer in both recordings. A recording without a color tag counts as BT.709. For other material from one recording, choose Encoded, or convert the recording first. Episode graphics keep their existing alpha compositing after the picture blend.
 
 ### Open editable object motion from GLB
 
@@ -2979,7 +2979,7 @@ liris photo apply montage.json page.json
 
 Photo accepts 8-bit baseline or progressive grayscale, YCbCr and RGB JPEGs. It applies EXIF orientation, including mirrored orientations, before placing the pixels. It stores a normalized PNG and discards the original metadata. If the file has an ICC profile, Liris converts the colors to sRGB. CMYK and YCCK are unsupported. To export edited pixels, choose PNG or JPEG, or use OpenRaster for editable layers.
 
-Use any static PNG. Liris stores it as 8-bit RGBA in sRGB. If the file declares another color space, such as Display P3 or linear light, Liris converts the colors. Frames that FFmpeg writes from ordinary video keep their pixels. A picture with HDR color (PQ or HLG) is refused, because it needs a tone curve first. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. The images that one frame shows can have up to 360 million source pixels, counting each placement. Liris draws an image that is much smaller than its source from a reduced copy, and skips images outside the frame, so large cut-outs do not make a film slow.
+Use any static PNG. Liris stores it as 8-bit RGBA in sRGB. If the file declares another color space, such as Display P3 or linear light, Liris converts the colors. Frames that FFmpeg writes from ordinary video keep their pixels. A picture with HDR color (PQ or HLG) is refused, because it needs a tone curve first. The 16 MiB limit applies to both input and normalized PNG data. The same per-image dimensions and pixel limits apply as for rendering. The images that one frame shows can have up to 360 million source pixels, counting each placement. Liris draws an image that is much smaller than its source from a reduced copy, and skips images outside the frame, so a few large cut-outs do not make a film slow. Many of them on one frame do: a frame with 28 cut-outs of 1324 × 2320 pixels needs several seconds. Save them near the size at which the film shows them.
 
 Liris embeds each distinct normalized PNG once across the project and its history. The asset pool allows up to 128 ordinary images and 1,024 additional PNGs used only for footage, with a combined limit of 312 million source pixels. The project size limit still applies. Inspection returns the asset identifier and original dimensions. Bounds include transparent margins. SVG export embeds visible images. Keep the project file for editing because the SVG importer does not accept embedded images.
 
@@ -4309,6 +4309,21 @@ Liris detects the file format from its contents. It reads PCM from AIFF and acce
 
 Use native FLAC for lossless 16-bit or 24-bit integer audio. Liris checks frame integrity and the audio checksum when present. The decoded WAV asset must fit within 1 GiB. Ogg FLAC, cover art and tags are outside this import workflow. A mono 24-bit WAV may omit the final padding byte if its declared size and all samples are intact.
 
+### Place a clip on a track
+
+`place` puts a sound at a sample, and one command can give the clip its track, part, level and fades. The answer names the track.
+
+```sh
+liris audio new beat.json
+liris audio place beat.json low kick.wav --start 0 --track drums
+liris audio place beat.json low-2 kick.wav --start 24000 --track drums --to 9600 --gain-db -3 --fade-out 480
+liris audio set-mix-track beat.json audio:drums --gain-db -6
+```
+
+The first `place` answers `{"action":"place","clip":"low","length":12000,"revision":1,"start":0,"track":"drums"}`. If the track does not exist, `place` creates it. Two clips cannot overlap on one track. `--from` and `--to` choose the part of the file, in its sample frames.
+
+Without `--track`, each clip gets a new track: `audio-1`, `audio-2` and so on. An earlier edit of the mixer does not change this. In a project with a video timeline, the clip goes to the first track that is free at its time. In a batch, `place_clip` takes the same settings as `track`, `from`, `to`, `gain_db`, `fade_in`, `fade_out` and `muted`, and the answer lists the new clips in `clips`.
+
 ### Record a take
 
 In **Audio**, use **Record** to capture a microphone or MIDI input at the playhead. **Start recording** asks for device access. Stop to preview the take, save a separate WAV or MIDI event log, keep it as a single edit or discard it. The first press of **Review latest** after a concurrent save lets you check the new revision. **Keep take** saves to that revision.
@@ -4467,7 +4482,7 @@ liris audio bounce recording.json cue.bwf --bwf-from take --start 120 --bit-dept
 
 ### Choose the output format and bit depth
 
-In Audio, **Export audio** offers WAV, BWF, AIFF and FLAC mixes, MIDI and WAV stems. For the CLI, use `.bwf` for Broadcast Wave, an `.aif`, `.aiff` or `.aifc` extension for AIFF or `.flac` for FLAC. Other filenames and standard output default to WAV. Pass `--format wav`, `--format bwf`, `--format aiff` or `--format flac` to override this choice. AIFF exports use AIFF-C for float and standard AIFF for integer samples. Video audio export uses WAV.
+In Audio, **Export audio** offers WAV, BWF, AIFF and FLAC mixes, MIDI and WAV stems. For the CLI, use `.bwf` for Broadcast Wave, an `.aif`, `.aiff` or `.aifc` extension for AIFF or `.flac` for FLAC. A name without an ending and standard output give WAV. An ending that Liris does not know, such as `.mp3`, is an error. Pass `--format wav`, `--format bwf`, `--format aiff` or `--format flac` to override this choice. AIFF exports use AIFF-C for float and standard AIFF for integer samples. Video audio export uses WAV.
 
 Choose **Bit depth** in **Export audio** in Audio or **Export WAV** in Video. The CLI accepts the same choices with `--bit-depth`. The default is 16-bit PCM. The mixer keeps the source precision until export. Integer formats round and clip peaks at full scale without dithering. Choose float to preserve peaks above full scale for further editing.
 
@@ -5249,6 +5264,8 @@ Choose `proxy`, `lt`, `standard`, `hq`, `4444` or `4444xq`. The renderer supplie
 
 Keep long takes in a media folder. Choose a folder containing only footage you intend to make available. Set `LIRIS_MEDIA_ROOT` before starting Studio or pass `--media-root DIR` to individual CLI commands. A project stores a relative path, a stable recording ID, a SHA-256 digest and stream metadata. Moving the whole folder only requires updating the root on the machine.
 
+A project can keep its media folder, relative to the project file. `build-episode` saves it. Without `--media-root`, a command looks in the folder that the project keeps, in `LIRIS_MEDIA_ROOT` and in the folder of the project, and takes the one with the most recordings of the project. A media folder can contain `..`, but no symbolic link.
+
 In Video, open **Recordings**. Choose **Browse folder**, pick a movie and select **Probe file** to review it. **Source ID** lets you provide a name that another tool can reuse. Choose **Attach** to save the link. Use **Check file** to distinguish a missing file from changed content.
 
 With a self-contained `intro.mp4` in a dedicated media folder, use a shell like Bash to link it to a new project.
@@ -5290,7 +5307,7 @@ liris video render interview.json film.mp4
 
 Draw above the layer, move and scale it with keys, and use blend modes, opacity and clip grades. To mask it, put it in a group with a shape and use `clip`. It also works inside a composition. `set-span`, `move-span`, `split-layer`, `slip`, `roll`, `slide` and `ripple` keep the unused parts of the recording. A batch can add many shots at once with the operation `place_recording`, which takes the ID of a linked recording. The sound of the recording is not placed.
 
-Every render command looks for the recording in `LIRIS_MEDIA_ROOT` and then in the folder of the project. Use `render --media-root DIR` for another folder. Liris compares the file with the saved digest, then reads it as a stream through FFmpeg. Rec. 709 SDR sources of up to 9 million pixels in one picture are supported. Transparent parts of a source with alpha, such as ProRes 4444, show the layers below. HDR sources are refused. In an SVG export or in Studio, a footage layer whose recording is absent shows a grey rectangle.
+Every render command looks for the recording in the media folder that the project keeps, in `LIRIS_MEDIA_ROOT` and then in the folder of the project. Use `render --media-root DIR` for another folder. Liris compares the file with the saved digest, then reads it as a stream through FFmpeg. Rec. 709 SDR sources of up to 9 million pixels in one picture are supported. Transparent parts of a source with alpha, such as ProRes 4444, show the layers below. HDR sources are refused. In an SVG export or in Studio, a footage layer whose recording is absent shows a grey rectangle.
 
 ### Check a picture and its sound at the same source time
 
@@ -5496,9 +5513,11 @@ Open **Render episode** in Video. Choose a new MP4 filename beside the project. 
 One command renders the film:
 
 ```text
-liris video render-episode episode.json look.mp4 --draft true --from 12 --to 20 --media-root ./recordings
-liris video render-episode episode.json crossing.mp4 --media-root ./recordings
+liris video render-episode episode.json look.mp4 --draft true --from 12 --to 20
+liris video render-episode episode.json crossing.mp4
 ```
+
+If the project does not find its recordings, add `--media-root DIR` with their folder.
 
 - `--draft true` gives half the width and height with fast compression. `--from` and `--to` are seconds of the film. Use them to look at your cut before you render all of it.
 - Liris makes several parts of the film at one time. `--jobs N` sets how many. The default is half of the processor cores, and the film does not depend on the number.
@@ -5561,6 +5580,10 @@ Write the full episode in one JSON file and run one command. Liris makes the pro
 liris video build-episode harbor.json harbor-plan.json
 ```
 
+`media_root` is the folder of the recordings, relative to the plan. It can go up, as in `../footage`. Without it, recordings are relative to the plan, or to `LIRIS_MEDIA_ROOT` if you set it. The project keeps this folder, so the next commands find the recordings without an option.
+
+A dissolve takes pictures of both recordings: half of its frames after the first shot and half before the second one. If a recording does not have them, nothing is saved. The error names the shot, the recording, the missing frames and the times that work. A recording without a color tag, for example from a browser, counts as BT.709, and the answer says so under `warnings`.
+
 A graphic with `clip` shows from second `from` to second `to` of that clip and follows it. Without `clip`, the seconds count from the start of the film.
 
 Then look at the film with `liris video render-episode harbor.json look.mp4 --draft true`.
@@ -5577,6 +5600,7 @@ A graphic can be a Liris project. Draw a name tag, an arrow or a full title in C
 ```
 
 - Transparent parts of the drawing show the film.
+- The drawing cannot have a layer from `place-recording`. Use `place-sequence` for moving pictures in it.
 - `text` gives new words to editable text layers, by layer ID. One name tag serves each name.
 - With `hold_at` the drawing waits on this frame. The frames after it play at the end of the graphic, so one animation fits each length. Without it the drawing stays on its last frame. `"playback": "loop"` repeats it.
 - The drawing fills the picture by default and keeps its proportions. Use `placement` for a smaller box.
@@ -5775,7 +5799,7 @@ Existing projects with embedded assets reopen as before. The newer pooled projec
 
 ### Center a dissolve on an episode cut
 
-In Video, open **Episode cut → Review**. On an outgoing included shot, choose an even duration from 2 to 60 frames and save the dissolve to the next included shot. Both recordings need enough picture before and after the cut. Distinct recordings need matching tagged SDR color and square pixels.
+In Video, open **Episode cut → Review**. On an outgoing included shot, choose an even duration from 2 to 60 frames and save the dissolve to the next included shot. Both recordings need enough picture before and after the cut. Two different recordings need the same size, square pixels, BT.709 color primaries, and the same transfer: BT.709 or sRGB. A recording without a color tag counts as BT.709. For other recordings, the error names the value that must change: convert the recording first.
 
 ```text
 liris video edit-episode-choice episode.json --if-revision 7 --spec '{"action":"dissolve","id":"arrival","to":"room","frames":12}'
@@ -6757,7 +6781,7 @@ liris video place-recording film.json hero slash.mov
 liris video render film.json film.mp4
 ```
 
-A clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with `--repeat`. `--from` starts inside the clip, and `--speed 0.5` is slow motion. `--blend 0.2` moves the character over from the clip before in 0.2 seconds, while both clips run. Without it, the character jumps if the two clips do not meet in the same pose. If the project has no timeline, `play` makes one of 30 frames per second that is as long as the clip. For more clips, make it longer with `set-timeline`. `--stop` takes all clips of the character off the timeline. The pose of the project itself does not change.
+A clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with `--repeat`. `--from` starts inside the clip, and `--speed 0.5` is slow motion. `--blend 0.2` moves the character over from the clip before in 0.2 seconds, while both clips run. Without it, the character jumps if the two clips do not meet in the same pose. If the project has no timeline, `play` makes one of 30 frames per second that is as long as the clip. Each later clip makes it longer. If you give it another length with `set-timeline`, it keeps that length, and `play` refuses a `--frame` after its end. `--stop` takes all clips of the character off the timeline. The pose of the project itself does not change.
 
 `render-frames` takes the options of `render`, and `--first` and `--last` for a part of the timeline. A name that ends in `.mov` gives a ProRes 4444 movie with alpha, of any length. Any other name gives a new directory with one PNG for each frame. `place-recording` links the movie and shows what lies under its transparent parts. `place-sequence` stores the PNG files inside the project, so use it only for short clips. A camera with keys moves as in `render --frame`.
 

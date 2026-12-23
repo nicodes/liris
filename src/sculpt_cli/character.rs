@@ -75,7 +75,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 option("blend", "seconds-from-0-to-60", false),
                 revision(),
             ],
-            "Plays a clip on the timeline from a frame, 0 without --frame. The clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with --repeat. --speed 0.5 is slow motion. --blend 0.2 moves the character over from the clip before in 0.2 seconds, while both clips run. Without it, the character jumps if the clips do not meet in the same pose. A project without a timeline gets one of 30 frames per second that is as long as the clip. The answer says at which frame the clip ends. --stop removes all clips of the character from the timeline. Before the first clip, the character shows the first moment of that clip.",
+            "Plays a clip on the timeline from a frame, 0 without --frame. The clip goes on until the next clip of that character starts. At its end it keeps the last moment, or starts again with --repeat. --speed 0.5 is slow motion. --blend 0.2 moves the character over from the clip before in 0.2 seconds, while both clips run. Without it, the character jumps if the clips do not meet in the same pose. A project without a timeline gets one of 30 frames per second that is as long as the clip. Each later clip makes that timeline longer, until set-timeline gives it another length. The answer has clip_ends_at_frame and timeline_frames. --stop removes all clips of the character from the timeline. Before the first clip, the character shows the first moment of that clip.",
             json!([
                 "liris sculpt play hero.json Slash",
                 "liris sculpt play hero.json Idle --frame 24 --repeat --blend 0.2"
@@ -223,6 +223,27 @@ fn frame(flags: &Flags<'_>, name: &str) -> Result<Option<u32>> {
         .transpose()
 }
 
+/// The frame at which a clip that plays `seconds` of itself ends.
+fn clip_end(start: u32, seconds: f64, speed: f64, rate: f64) -> u32 {
+    start.saturating_add((seconds / speed.max(0.01) * rate).ceil() as u32)
+}
+
+/// The length that `play` gives a timeline for the clips that it has.
+fn clips_frames(document: &Document, rate: f64) -> Result<u32> {
+    let mut frames = 0;
+    let tracks = document
+        .sculpt_animation()
+        .map(|animation| &animation.clips);
+    for (object, keys) in tracks.into_iter().flatten() {
+        for key in keys {
+            let seconds = document.sculpt_clip_seconds(object, &key.clip)? - key.from;
+            let end = clip_end(key.frame, seconds, key.speed, rate);
+            frames = frames.max(end.saturating_add(1).max(2));
+        }
+    }
+    Ok(frames)
+}
+
 fn play(
     file: &ProjectFile,
     snapshot: &Snapshot,
@@ -249,28 +270,31 @@ fn play(
         Some(text) => crate::finite_number(text, "--blend")?,
         None => 0.0,
     };
-    let length = document
-        .sculpt_clips(&object)?
-        .0
-        .iter()
-        .find(|saved| saved.name == clip)
-        .map(|saved| saved.seconds);
-    // The edit itself refuses an unknown clip and lists the known ones.
-    let known = length.unwrap_or(0.0);
-    let from = match (flags.get("--from"), length) {
-        (Some(text), Some(length)) => moment(text, length)?,
-        _ => 0.0,
+    let length = document.sculpt_clip_seconds(&object, clip)?;
+    let from = match flags.get("--from") {
+        Some(text) => moment(text, length)?,
+        None => 0.0,
     };
-    let frames = |rate: f64| ((known - from) / speed.max(0.01) * rate).ceil() as u32;
     let mut operations = Vec::new();
-    let rate = match document.timeline_clock() {
-        Some(clock) => f64::from(clock.numerator) / f64::from(clock.denominator),
-        None => {
-            let frames = start.saturating_add(frames(30.0)).saturating_add(1);
-            operations.push(json!({"op":"set_timeline","fps":30,"frames":frames.max(2)}));
-            30.0
-        }
+    let rate = document.timeline_fps().unwrap_or(30.0);
+    let end = clip_end(start, length - from, speed, rate);
+    let needed = end.saturating_add(1).max(2);
+    // The timeline grows with the clips, until somebody chooses another length.
+    let current = document.timeline_frames();
+    let follows = match current {
+        Some(frames) => frames == clips_frames(document, rate)?,
+        None => true,
     };
+    if follows && current.is_none_or(|frames| frames < needed) {
+        operations.push(json!({"op":"set_timeline","fps":rate,"frames":needed}));
+    } else if let Some(frames) = current.filter(|frames| start >= *frames) {
+        return Err(format!(
+            "--frame {start} is after the last frame of the timeline, {}. To make it longer, use liris sculpt set-timeline {} {}",
+            frames - 1,
+            file.path().display(),
+            document.timeline_options(needed).unwrap_or_default()
+        ));
+    }
     operations.push(json!({"op":"sculpt_animation","edit":{"operations":[{
         "action":"set_clip_key","object":object,"key":{"frame":start,"clip":clip,
         "from":from,"speed":speed,"repeat":flags.has("--repeat"),"blend":blend}}]}}));
@@ -284,7 +308,7 @@ fn play(
         .and_then(|animation| animation.clips.get(&object));
     Ok(json!({
         "action":"play","object":object,"clips":clips,
-        "clip_ends_at_frame":start.saturating_add(frames(rate)),
+        "clip_ends_at_frame":end,
         "timeline_frames":saved.document.timeline_frames(),"clock":saved.document.timeline_clock(),"revision":saved.revision,
     }))
 }
@@ -387,7 +411,7 @@ fn render_frames(path: &str, args: &[String]) -> Result<Value> {
         "output":output,"first":first,"last":last,"frames":last - first + 1,
         "width":options.width,"height":options.height,"view":options.view,"bytes":bytes,
         "fps":[clock.numerator,clock.denominator],"revision":snapshot.revision,
-        "next":format!("liris video {place} FILM.json LAYER {output} --start 0"),
+        "next":format!("liris video {place} FILM.json LAYER {} --start 0", crate::video::shell_word(output)),
     }))
 }
 

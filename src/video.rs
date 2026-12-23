@@ -55,6 +55,37 @@ pub(crate) mod window_link;
 
 use std::path::Path;
 
+/// A word of a command as a person or an agent types it in a shell.
+pub(crate) fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:@%+=,".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// Says why a command does not take an option.
+pub(crate) fn refused_option(verb: &str, flags: &[String], option: &str) -> String {
+    let names = || flags.iter().step_by(2).filter(|name| *name == option);
+    let value = flags
+        .chunks(2)
+        .find(|pair| pair[0] == option)
+        .and_then(|pair| pair.get(1));
+    let reason = match value {
+        None => format!("{option} needs a value"),
+        Some(_) if names().count() > 1 => format!("Give {option} one time"),
+        Some(value) => {
+            let value: String = value.chars().take(60).collect();
+            format!("{verb} does not take {option} {value:?}")
+        }
+    };
+    format!("{reason}. Run liris video describe {verb}")
+}
+
+/// What `--media-root` is, and where a command looks without it.
+pub(crate) const MEDIA_ROOT: &str = "local-directory (defaults to the folder with the recordings: the one that the project keeps, LIRIS_MEDIA_ROOT, or the project folder)";
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use liris::Snapshot;
 use serde_json::{Value, json};
@@ -921,6 +952,7 @@ pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     let [target, flags @ ..] = args else {
         return Err("Expected liris video bounce PROJECT OUTPUT.wav|- [--from N] [--to N] [--bit-depth 16|24|32f]".into());
     };
+    crate::output_name::check(target, "wav", "bounce")?;
     let options = audio::bounce_options(flags, "--from", "--to", frame_number)?;
     let range = snapshot
         .document
