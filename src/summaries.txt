@@ -114,7 +114,7 @@ remove-key: Remove a keyframe or one property of it. | animation delete
 remove-symbol: Delete an unused symbol.
 remove-track: Delete an empty track. | lane
 rename-version: Rename a named version.
-render: Render an artboard to a PNG or JPEG file. | export image picture save bitmap screenshot output
+render: Render an artboard, or a part of it, to a PNG or JPEG file. | export image picture save bitmap screenshot output
 render-revision: Render an older revision as PNG. | history look
 render-symbol: Render one symbol as SVG.
 reorder: Change the stacking order of a layer. | front back above below z-order arrange raise lower
@@ -729,7 +729,7 @@ remove-live-effect: Remove a shadow or a blur from a layer. | effect
 remove-pattern: Delete a pattern.
 remove-scene-camera: Delete the stage camera or one of its keys.
 rename-selection: Rename a saved selection set.
-render: Render artwork as PNG, JPEG, GIF, WebP, APNG or a frame sequence. | export image picture save animation screenshot output bitmap
+render: Render artwork, or a part of it, as PNG, JPEG, GIF, WebP, APNG or a frame sequence. | export image picture save animation screenshot output bitmap
 replace-draw-animation: Replace the project with an animation file. | xfl
 replace-object-blend-spine: Make a blend follow a path.
 replace-pattern-art: Change the artwork of a pattern.

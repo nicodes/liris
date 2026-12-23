@@ -635,17 +635,21 @@ fn exports_replace_a_file_only_with_overwrite_and_never_a_project() {
     let workspace = Workspace::new();
     workspace.create_project();
     workspace.create_dot();
-    let output = workspace.0.join("poster.png");
+    let output = workspace.0.join("poster.svg");
     let export = |target: &str, flags: &[&str]| {
         workspace
             .workspace_command("draw", &[&["export", PROJECT, target], flags].concat())
             .output()
             .unwrap()
     };
-    assert!(export("poster.png", &[]).status.success());
+    let refused = export("poster.png", &[]);
+    assert!(!refused.status.success());
+    let error = String::from_utf8(refused.stderr).unwrap();
+    assert!(error.contains("liris draw render"), "{error}");
+    assert!(export("poster.svg", &[]).status.success());
     let picture = fs::read(&output).unwrap();
     fs::write(&output, "old").unwrap();
-    let refused = export("poster.png", &[]);
+    let refused = export("poster.svg", &[]);
     assert!(!refused.status.success());
     let error = String::from_utf8(refused.stderr).unwrap();
     assert!(
@@ -654,7 +658,7 @@ fn exports_replace_a_file_only_with_overwrite_and_never_a_project() {
     );
     assert_eq!(fs::read(&output).unwrap(), b"old");
     assert!(
-        export("poster.png", &["--overwrite", "true"])
+        export("poster.svg", &["--overwrite", "true"])
             .status
             .success()
     );

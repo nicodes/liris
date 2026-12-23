@@ -76,13 +76,40 @@ impl Summaries {
 
 /// One searchable command. `label` is another name that people see, such as a
 /// Studio control.
-pub(crate) struct Entry {
+pub(crate) struct Entry<'a> {
     pub workspace: &'static str,
     pub verb: &'static str,
     pub summary: Summary,
     pub label: &'static str,
     /// One of the commands to learn first.
     pub start: bool,
+    pub options: &'a [CommandOption],
+}
+
+/// An option of a command. Its name counts more than its explanation.
+pub(crate) struct CommandOption {
+    pub name: String,
+    pub text: String,
+    name_stems: Vec<String>,
+    text_stems: Vec<String>,
+}
+
+impl CommandOption {
+    /// `kind` is the type of the value. It is shown if there is no explanation, but not searched:
+    /// words such as `left|center|right` say nothing about the command.
+    pub fn new(name: &str, explanation: Option<&str>, kind: &str) -> Self {
+        Self {
+            name: name.into(),
+            text: explanation.unwrap_or(kind).into(),
+            name_stems: stems(name),
+            text_stems: stems(explanation.unwrap_or_default()),
+        }
+    }
+
+    fn word(&self, word: &str) -> f64 {
+        let name = contains(&self.name_stems, word) * OPTION;
+        name.max(contains(&self.text_stems, word) * OPTION_TEXT)
+    }
 }
 
 const VERB: f64 = 3.0;
@@ -90,6 +117,8 @@ const LABEL: f64 = 2.5;
 const SUMMARY: f64 = 2.0;
 const KEYWORD: f64 = 2.0;
 const WORKSPACE: f64 = 1.5;
+const OPTION: f64 = 1.4;
+const OPTION_TEXT: f64 = 0.9;
 /// A match on the start of a longer word, or on a word of the same meaning.
 const PREFIX: f64 = 0.7;
 const SYNONYM: f64 = 0.75;
@@ -243,7 +272,8 @@ fn contains(field: &[String], word: &str) -> f64 {
     }
 }
 
-struct Fields {
+struct Fields<'a> {
+    options: &'a [CommandOption],
     verb: Vec<String>,
     summary: Vec<String>,
     keywords: Vec<String>,
@@ -252,9 +282,10 @@ struct Fields {
     start: bool,
 }
 
-impl Fields {
-    fn new(entry: &Entry) -> Self {
+impl<'a> Fields<'a> {
+    fn new(entry: &Entry<'a>) -> Self {
         Self {
+            options: entry.options,
             verb: stems(entry.verb),
             summary: stems(entry.summary.text),
             keywords: stems(entry.summary.keywords),
@@ -294,7 +325,12 @@ impl Fields {
             .filter(|field| contains(field, &term.stem) == 1.0)
             .count()
             .saturating_sub(1);
-        direct.max(similar).max(workspace) + workspace * 0.3 + repeated as f64 * 0.25
+        let option = self
+            .options
+            .iter()
+            .map(|option| option.word(&term.stem))
+            .fold(0.0, f64::max);
+        direct.max(similar).max(workspace).max(option) + workspace * 0.3 + repeated as f64 * 0.25
     }
 
     /// Prefer common commands, the workspace that the query names, and the
@@ -390,6 +426,33 @@ pub(crate) fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
         .into_iter()
         .take_while(|item| item.1 >= best * CUTOFF)
         .map(|item| item.0)
+        .collect()
+}
+
+/// The options that answer words of the query which the name and the summary of the command do not
+/// have, best first.
+pub(crate) fn options<'a>(entry: &Entry<'a>, query: &str) -> Vec<&'a CommandOption> {
+    let fields = Fields::new(entry);
+    let terms: Vec<_> = terms(query)
+        .into_iter()
+        .filter(|term| fields.word(&term.stem) == 0.0)
+        .collect();
+    let mut found: Vec<_> = entry
+        .options
+        .iter()
+        .map(|option| {
+            let score: f64 = terms.iter().map(|term| option.word(&term.stem)).sum();
+            (score, option)
+        })
+        .filter(|(score, _)| *score >= OPTION * PREFIX)
+        .collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let best = found.first().map_or(0.0, |item| item.0);
+    found
+        .into_iter()
+        .take_while(|(score, _)| *score * 2.0 > best)
+        .map(|item| item.1)
+        .take(4)
         .collect()
 }
 

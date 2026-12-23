@@ -41,6 +41,7 @@ mod material_sbs_cli;
 mod material_transfer_cli;
 mod object_blend_cli;
 mod org_cli;
+mod output_name;
 mod paste_boards_cli;
 mod path_cli;
 mod pdf_cli;
@@ -2709,18 +2710,26 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                         json!({"name":"--prores-profile","type":"enum","values":liris::ProResProfile::VALUES,"required":false,"default":"hq","formats":["prores"]}),
                         json!({"name":"--alpha","type":"boolean","required":false,"default":false,"formats":["prores"],"profiles":["4444","4444xq"]}),
                     ]);
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.mov|OUTPUT.mp4|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|contact-sheet|lottie|mov|mp4|prores] [--quality N] [--from N] [--to N] [--step N] [--jobs N] [--count N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong] [--audio auto|none] [--burn-captions TRACK] [--prores-profile PROFILE] [--alpha BOOL] [--media-root DIR]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.mov|OUTPUT.mp4|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--area X,Y,W,H]... [--around ID]... [--margin N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|contact-sheet|lottie|mov|mp4|prores] [--quality N] [--from N] [--to N] [--step N] [--jobs N] [--count N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong] [--audio auto|none] [--burn-captions TRACK] [--prores-profile PROFILE] [--alpha BOOL] [--media-root DIR]"
                 } else {
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|contact-sheet|lottie] [--quality N] [--from N] [--to N] [--step N] [--jobs N] [--count N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--area X,Y,W,H]... [--around ID]... [--margin N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|contact-sheet|lottie] [--quality N] [--from N] [--to N] [--step N] [--jobs N] [--count N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong]"
                 }
             } else {
                 options.push(json!({"name":"--format","type":"enum","required":false,"values":["png","jpeg","jpg"]}));
-                "OUTPUT.png|OUTPUT.jpg|- [--board ID] [--scale N] [--background #RRGGBB] [--format png|jpeg|jpg] [--quality N]"
+                "OUTPUT.png|OUTPUT.jpg|- [--board ID] [--scale N] [--area X,Y,W,H]... [--around ID]... [--margin N] [--background #RRGGBB] [--format png|jpeg|jpg] [--quality N]"
             };
             let mut quality = jpeg_cli::quality_info();
             quality["name"] = json!("--quality");
             quality["required"] = json!(false);
             options.push(quality);
+            options.extend([
+                json!({"name":"--area","type":"x,y,width,height","required":false,"repeatable":true,"maximum":liris::RENDER_MAX_AREAS,
+                    "description":"Crops the output to this region of the picture, in document pixels. Several areas give one sheet, with their numbers."}),
+                json!({"name":"--around","type":"layer-or-group-id","required":false,"repeatable":true,
+                    "description":"Renders only the part around this object. IDs with commas between them make one part."}),
+                json!({"name":"--margin","type":"pixels","required":false,
+                    "description":"The space around each object of --around. The default is a tenth of its longer side."}),
+            ]);
             if workspace.supports_timeline() {
                 options.extend([
                     json!({"name":"--columns","type":"integer","minimum":1,"maximum":ANIMATION_MAX_FRAMES,"requires_format":["sprite-sheet","contact-sheet"],"required":false}),
@@ -5596,6 +5605,23 @@ fn report_progress(drawn: u32, frames: u32) {
     }
 }
 
+/// `X,Y,WIDTH,HEIGHT` in document pixels.
+fn render_area(value: &str) -> Result<liris::ViewBounds> {
+    let numbers: Vec<_> = value
+        .split(',')
+        .map(|part| finite_number(part.trim(), "--area"))
+        .collect::<Result<_>>()?;
+    let [x, y, width, height] = numbers[..] else {
+        return Err("--area needs X,Y,WIDTH,HEIGHT, such as 1800,600,1500,1000".into());
+    };
+    Ok(liris::ViewBounds {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
 fn render_image(
     workspace: Workspace,
     mut snapshot: Snapshot,
@@ -5637,11 +5663,16 @@ fn render_image(
     let mut lottie = false;
     let mut lottie_mode = None;
     let mut options = AnimationOptions::default();
+    let mut areas = Vec::new();
+    let mut margin = None;
     let animated = workspace.supports_timeline();
     for pair in flags.chunks_exact(2) {
         let value = pair[1].as_str();
         match pair[0].as_str() {
             "--board" if options.board.is_none() => options.board = Some(value),
+            "--area" => areas.push(liris::RenderArea::Rect(render_area(value)?)),
+            "--around" => areas.push(liris::RenderArea::Around(value)),
+            "--margin" if margin.is_none() => margin = Some(finite_number(value, "--margin")?),
             "--background" if options.background.is_none() => options.background = Some(value),
             "--scale" if scale.is_none() => {
                 scale = Some(render_scale(value)?);
@@ -5731,7 +5762,8 @@ fn render_image(
             flag @ ("--prores-profile" | "--alpha") if workspace == Workspace::Video => {
                 return Err(format!("Repeated render option {flag}"));
             }
-            flag @ ("--board" | "--scale" | "--background" | "--quality" | "--format") => {
+            flag @ ("--board" | "--scale" | "--background" | "--quality" | "--format"
+            | "--margin") => {
                 return Err(format!("Repeated render option {flag}"));
             }
             flag @ ("--frame" | "--from" | "--to" | "--loop" | "--columns" | "--padding"
@@ -5775,6 +5807,18 @@ fn render_image(
     options.progress = Some(report_progress);
     let movie = mov || mp4 || prores;
     let sequence = animation == Some(AnimationFormat::Sequence);
+    if !areas.is_empty()
+        && (movie || animation.is_some() || contact_sheet || lottie || sprite_sheet)
+    {
+        return Err("--area and --around need a still picture, as PNG or JPEG".into());
+    }
+    if margin.is_some()
+        && !areas
+            .iter()
+            .any(|area| matches!(area, liris::RenderArea::Around(_)))
+    {
+        return Err("--margin requires --around".into());
+    }
     if step.is_some() && !movie && !sequence {
         return Err("--step requires a movie or --format sequence".into());
     }
@@ -5927,6 +5971,30 @@ fn render_image(
     let (board, scale, background) = (options.board, options.scale, options.background);
     if let Some(board) = board {
         canvas::stories::warn_overset(&snapshot.document, board)?;
+    }
+    if !jpeg {
+        output_name::check(target, "png", "render")?;
+    }
+    if !areas.is_empty() {
+        let options = liris::AreaRenderOptions {
+            board,
+            scale,
+            background,
+            margin,
+            quality: jpeg.then_some(quality),
+        };
+        if target == "-" {
+            return write_binary_stdout(&snapshot.document.render_areas(&areas, options)?.0);
+        }
+        let (bytes, areas) = snapshot
+            .write_areas(Path::new(target), &areas, options)
+            .map_err(|error| error.to_string())?;
+        let mut result = json!({"revision":snapshot.revision,"output":target,"bytes":bytes,
+            "scale":scale_value(scale),"areas":areas});
+        if let Some(frame) = frame {
+            result["frame"] = json!(frame);
+        }
+        return Ok(Some(result));
     }
     if target == "-" {
         let data = if jpeg {

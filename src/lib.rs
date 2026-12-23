@@ -14,6 +14,8 @@ pub use aaf::{
 };
 pub use animation_import::{ANIMATION_IMPORT_MAX_BYTES, AnimationImport, AnimationImportFormat};
 mod animation_export;
+mod area_render;
+pub use area_render::{AreaRenderOptions, RENDER_MAX_AREAS, RenderArea, RenderedArea};
 mod draw_animation_import;
 pub use draw_animation_import::{
     DRAW_ANIMATION_MAX_BYTES, DrawAnimationFormat, PreparedDrawAnimation,
