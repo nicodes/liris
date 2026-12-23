@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use kurbo::{Affine, BezPath, PathEl, Point, Shape as _};
 
-use crate::{Layer, Shape, groups::Matrix};
+use crate::{Layer, PathData, Shape, groups::Matrix};
 
 impl Layer {
     pub(crate) fn stroke_geometry_matrix(&self, parent: Matrix) -> Result<Matrix, String> {
@@ -40,35 +40,7 @@ impl Layer {
                 ]))?,
                 kurbo::Ellipse::new(Point::ORIGIN, (1.0, 1.0), 0.0).to_path(1e-8),
             ),
-            Shape::Path => {
-                let mut path = BezPath::new();
-                let mut start = Point::ORIGIN;
-                let mut closed = false;
-                for segment in self.d.as_ref().expect("validated path").segments() {
-                    let p = |i: usize| {
-                        Point::new(
-                            segment.coordinates[i].value,
-                            segment.coordinates[i + 1].value,
-                        )
-                    };
-                    if closed && matches!(segment.command, b'L' | b'Q' | b'C') {
-                        path.move_to(start);
-                    }
-                    closed = segment.command == b'Z';
-                    match segment.command {
-                        b'M' => {
-                            start = p(0);
-                            path.move_to(start);
-                        }
-                        b'L' => path.line_to(p(0)),
-                        b'Q' => path.quad_to(p(0), p(2)),
-                        b'C' => path.curve_to(p(0), p(2), p(4)),
-                        b'Z' => path.close_path(),
-                        _ => unreachable!("validated SVG path command"),
-                    }
-                }
-                (world, path)
-            }
+            Shape::Path => (world, bez_path(self.d.as_ref().expect("validated path"))),
             Shape::Raster => unreachable!("raster layers cannot have fixed vector strokes"),
         };
         path.apply_affine(Affine::new(matrix.0));
@@ -142,6 +114,36 @@ impl Layer {
         output.push_str("/>\n");
         Ok(())
     }
+}
+
+pub(crate) fn bez_path(data: &PathData) -> BezPath {
+    let mut path = BezPath::new();
+    let mut start = Point::ORIGIN;
+    let mut closed = false;
+    for segment in data.segments() {
+        let p = |i: usize| {
+            Point::new(
+                segment.coordinates[i].value,
+                segment.coordinates[i + 1].value,
+            )
+        };
+        if closed && matches!(segment.command, b'L' | b'Q' | b'C') {
+            path.move_to(start);
+        }
+        closed = segment.command == b'Z';
+        match segment.command {
+            b'M' => {
+                start = p(0);
+                path.move_to(start);
+            }
+            b'L' => path.line_to(p(0)),
+            b'Q' => path.quad_to(p(0), p(2)),
+            b'C' => path.curve_to(p(0), p(2), p(4)),
+            b'Z' => path.close_path(),
+            _ => unreachable!("validated SVG path command"),
+        }
+    }
+    path
 }
 
 // Native SVG ultimately uses single-precision coordinates. Write their

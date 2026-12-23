@@ -15,6 +15,9 @@ use super::{
 };
 
 pub(super) fn model(document: &Document) -> Result<Layout, String> {
+    if document.has_ink() {
+        return model(&document.project_ink()?);
+    }
     let layout = document
         .publication
         .as_ref()

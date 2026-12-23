@@ -43,6 +43,7 @@ fn native_layer(layer: &Layer) -> bool {
         && layer.gradient.is_none()
         && layer.effects.is_empty()
         && layer.stroke_style.is_default()
+        && !layer.has_ink()
         && solid_color(&layer.fill)
         && solid_color(&layer.stroke)
         && (matches!(layer.kind, Shape::Rectangle | Shape::Ellipse)

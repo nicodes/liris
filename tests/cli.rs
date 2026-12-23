@@ -2352,8 +2352,9 @@ fn describes_draw_verbs_without_opening_a_project() {
     assert!(kinds.as_array().unwrap().contains(&Value::from("path")));
     let options = create["options"].as_array().unwrap();
     let option = |name| options.iter().find(|item| item["name"] == name).unwrap();
-    assert_eq!(option("--x")["required"], true);
-    assert_eq!(option("--d")["required_when"]["kind"], "path");
+    assert_eq!(option("--x")["required"], false);
+    assert!(create["geometry"].as_str().unwrap().contains("need --x"));
+    assert_eq!(option("--points")["required"], false);
     assert_eq!(option("--stroke-width")["type"], "positive-number");
 
     let apply = workspace.ok(&["describe", "apply"]);
@@ -2553,7 +2554,7 @@ fn describes_path_point_commands_and_batch_fields() {
             .find(|option| option["name"] == name)
             .unwrap();
         assert_eq!(option["type"], "nonnegative-integer");
-        assert_eq!(option["required"], true);
+        assert_eq!(option["required"], name == "--segment");
     }
     let apply = workspace.ok(&["describe", "apply"]);
     assert!(
@@ -16529,7 +16530,7 @@ fn motion_path_cli_sets_pinned_pivot_range_and_shared_animated_exports() {
             "--to",
             "10",
             "--d",
-            "m2 4 l10 4",
+            "M2 4 L10",
         ],
         &[
             "set-motion-path",

@@ -659,6 +659,7 @@ impl Raster {
             adjustment: None,
             clip_grade: None,
             d: None,
+            points: None,
             view_width: None,
             view_height: None,
             raster: Some(self),

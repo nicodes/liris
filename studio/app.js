@@ -36465,6 +36465,19 @@ function artwork(layer, attributes = {}, dashBudget) {
       transform:`translate(${x} ${y}) scale(${width/layer.view_width} ${height/layer.view_height})`})
       :svgEl('rect',{...common,x,y,width,height})
   if (fixed && dashBudget?.fixed) dashBudget.fixed.push({shape,layer})
+  // The server sends the filled shape of a stroke whose width changes.
+  const ink=doc?.ink?.[layer.id]
+  if (ink && common.stroke && common.stroke!=='none' && !Object.hasOwn(attributes,'stroke') &&
+      layers.get(layer.id)?.d===layer.d) {
+    const line=svgEl('path',{d:ink,fill:common.stroke,stroke:'none'})
+    if (layer.kind==='path') line.setAttribute('transform',shape.getAttribute('transform'))
+    shape.setAttribute('stroke','none')
+    shape.removeAttribute('opacity')
+    const drawing=svgEl('g',{opacity:common.opacity,'data-layer':layer.id})
+    if (itemLocked(layer)) drawing.setAttribute('data-locked','')
+    drawing.append(shape,line)
+    return drawing
+  }
   return shape
 }
 

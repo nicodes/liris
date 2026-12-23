@@ -248,6 +248,8 @@ pub use stencil::{
     StencilPrintProofSpec, StencilProduction, StencilTiles,
 };
 use stencil::{Stencil, StencilEdit};
+mod ink;
+pub use ink::MAX_PROFILE_STOPS;
 mod stroke_style;
 mod svg_import;
 pub use stroke_style::MAX_STROKE_DASHES;
@@ -303,6 +305,7 @@ pub use docs::{
 use docs::{Docs, GridInput, Marks, ParagraphStyle, Run};
 pub use docs::{PhotoContactSheetOptions, PhotoContactSheetPaper, PhotoContactSheetPlan};
 use groups::{Group, Matrix};
+use ink::points::PointPath;
 pub use jpeg_render::{JPEG_DEFAULT_QUALITY, JPEG_MAX_BYTES};
 use path::PathData;
 pub use path::{
@@ -1120,6 +1123,13 @@ struct Layer {
         skip_serializing_if = "Option::is_none"
     )]
     d: Option<PathData>,
+    /// The written form of `d`, while they agree.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    points: Option<PointPath>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -1397,10 +1407,16 @@ enum Change {
     Create {
         kind: Shape,
         id: String,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
+        #[serde(default, deserialize_with = "present")]
+        x: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        y: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        width: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        height: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        blend: Option<Blend>,
         #[serde(default, deserialize_with = "present")]
         fill: Option<String>,
         #[serde(default, deserialize_with = "present")]
@@ -1417,6 +1433,8 @@ enum Change {
         adjustment: Option<video_adjustment::Adjustment>,
         #[serde(default, deserialize_with = "present")]
         d: Option<PathData>,
+        #[serde(default, deserialize_with = "present")]
+        points: Option<PointPath>,
         #[serde(default = "default_opacity")]
         opacity: f64,
         #[serde(default = "default_visibility")]
@@ -1432,7 +1450,8 @@ enum Change {
     MovePoint {
         id: String,
         segment: usize,
-        point: usize,
+        #[serde(default)]
+        point: Option<usize>,
         x: f64,
         y: f64,
     },
@@ -1456,6 +1475,8 @@ enum Change {
         stroke_style: Option<StrokeStyle>,
         #[serde(default, deserialize_with = "present")]
         d: Option<PathData>,
+        #[serde(default, deserialize_with = "present")]
+        points: Option<PointPath>,
         #[serde(default, deserialize_with = "present")]
         opacity: Option<f64>,
         #[serde(default, deserialize_with = "present")]
@@ -3004,6 +3025,7 @@ impl Document {
             candidate.validate_hierarchy()?;
         }
         candidate.settle_object_blends(&blend_guard)?;
+        candidate.settle_points();
         candidate.reconcile_draw_selection_sets();
         candidate.reconcile_layer_comps();
         candidate.retain_publication_references();
@@ -3338,6 +3360,9 @@ impl Document {
             .d
             .as_ref()
             .ok_or_else(|| format!("layer {:?} is not a path", layer.id))?;
+        if let Some(points) = &layer.points {
+            return Ok(points.describe());
+        }
         Ok(path.points())
     }
 
@@ -3548,6 +3573,7 @@ impl Document {
                 y,
                 width,
                 height,
+                blend,
                 fill,
                 gradient,
                 fill_rule,
@@ -3556,6 +3582,7 @@ impl Document {
                 stroke_style,
                 adjustment,
                 d,
+                points,
                 opacity,
                 visible,
                 locked,
@@ -3573,11 +3600,28 @@ impl Document {
                     }
                     None => fill.unwrap_or_else(default_fill),
                 };
+                // Path coordinates are document pixels unless the call places them.
+                let path = matches!(kind, Shape::Path);
+                let measure = |value: Option<f64>, name: &str, standard: f64| {
+                    value.or(path.then_some(standard)).ok_or_else(|| {
+                        format!("layer {id:?} needs {name}; only a path can leave it out")
+                    })
+                };
+                let (x, y) = (measure(x, "x", 0.0)?, measure(y, "y", 0.0)?);
+                let width = measure(width, "width", self.width)?;
+                let height = measure(height, "height", self.height)?;
+                let d = match &points {
+                    Some(_) if d.is_some() => {
+                        return Err("d and points are mutually exclusive".into());
+                    }
+                    Some(points) => Some(PathData::try_from(points.data())?),
+                    None => d,
+                };
                 self.append(Layer {
                     kind,
                     id,
                     name: None,
-                    blend: Blend::Normal,
+                    blend: blend.unwrap_or(Blend::Normal),
                     x,
                     y,
                     width,
@@ -3595,6 +3639,7 @@ impl Document {
                     adjustment,
                     clip_grade: None,
                     d,
+                    points,
                     view_width: matches!(kind, Shape::Path).then_some(width),
                     view_height: matches!(kind, Shape::Path).then_some(height),
                     transform: None,
@@ -3634,10 +3679,25 @@ impl Document {
                 if layer.typography.is_some() {
                     return Err("outline editable text before moving its path points".into());
                 }
+                if let Some(points) = &layer.points {
+                    let command = layer.d.as_ref().and_then(|d| d.pairs(segment));
+                    if point.is_none_or(|point| Some(point + 1) == command) {
+                        let mut points = points.clone();
+                        points.move_segment(segment, kurbo::Point::new(x, y))?;
+                        layer.write_points(points)?;
+                        return Ok(());
+                    }
+                    // A moved handle gives a curve that points cannot describe.
+                    layer.detach_points();
+                }
                 let path = layer
                     .d
                     .as_mut()
                     .ok_or_else(|| format!("layer {:?} is not a path", layer.id))?;
+                let point = match point {
+                    Some(point) => point,
+                    None => path.pairs(segment).unwrap_or(0).saturating_sub(1),
+                };
                 path.move_point(segment, point, x, y)?;
             }
             Change::Set {
@@ -3651,12 +3711,16 @@ impl Document {
                 stroke_width,
                 stroke_style,
                 d,
+                points,
                 opacity,
                 visible,
                 locked,
                 width,
                 height,
             } => {
+                if d.is_some() && points.is_some() {
+                    return Err("d and points are mutually exclusive".into());
+                }
                 if fill.is_some() && gradient.is_some() {
                     return Err("fill and gradient are mutually exclusive".into());
                 }
@@ -3668,6 +3732,7 @@ impl Document {
                         || stroke_width.is_some()
                         || stroke_style.is_some()
                         || d.is_some()
+                        || points.is_some()
                         || locked.is_some()
                         || width.is_some()
                         || height.is_some()
@@ -3688,7 +3753,8 @@ impl Document {
                         || stroke.is_some()
                         || stroke_width.is_some()
                         || stroke_style.is_some()
-                        || d.is_some())
+                        || d.is_some()
+                        || points.is_some())
                 {
                     return Err("raster layers do not have vector paint or path data".into());
                 }
@@ -3701,6 +3767,7 @@ impl Document {
                     || stroke_width.is_some()
                     || stroke_style.is_some()
                     || d.is_some()
+                    || points.is_some()
                     || opacity.is_some()
                     || visible.is_some()
                     || width.is_some()
@@ -3741,7 +3808,14 @@ impl Document {
                     if layer.typography.is_some() {
                         return Err("outline editable text before replacing its path data".into());
                     }
+                    layer.detach_points();
                     layer.d = Some(d);
+                }
+                if let Some(points) = points {
+                    if !matches!(layer.kind, Shape::Path) || layer.typography.is_some() {
+                        return Err(format!("layer {:?} is not a path", layer.id));
+                    }
+                    layer.write_points(points)?;
                 }
                 if let Some(opacity) = opacity {
                     layer.opacity = opacity;
@@ -4658,7 +4732,7 @@ impl Layer {
         match self.kind {
             Shape::Path => {
                 if self.d.is_none() {
-                    return Err(format!("path layer {:?} requires d", self.id));
+                    return Err(format!("path layer {:?} requires points or d", self.id));
                 }
                 let valid_view = |view: Option<f64>, size: f64| {
                     view.is_some_and(|view| {
@@ -4697,6 +4771,7 @@ impl Layer {
                 }
             }
         }
+        self.validate_ink()?;
         self.validate_live_effects()?;
         self.validate_envelope()
     }
@@ -4711,6 +4786,9 @@ impl Layer {
         if matches!(self.kind, Shape::Raster) {
             self.write_raster_svg(output, &paints.rasters);
             return Ok(());
+        }
+        if self.has_ink() && !matches!(paint, SvgGeometryPaint::Clip | SvgGeometryPaint::Fill) {
+            return self.write_svg_ink(output, paints, paint, parent);
         }
         let id = if matches!(paint, SvgGeometryPaint::Stroke | SvgGeometryPaint::Tile) {
             String::new()
@@ -5073,9 +5151,9 @@ mod tests {
             "",
             "M0 0 Z",
             "Q0 0 1 1",
-            "M0 0 l1 1",
-            "M0 0 A1 1 0 0 0 2 2",
-            "M0 0 L1 1 2 2",
+            "M0 0 l1",
+            "M0 0 A1 1 0 0 0 2",
+            "M0 0 L1 1 2",
             "M0 0 L1",
             "M0 0 L1,,1",
             "M0 0 L,1 1",

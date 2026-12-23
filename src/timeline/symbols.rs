@@ -610,6 +610,7 @@ impl Document {
             pattern: None,
             effects: Vec::new(),
             d: None,
+            points: None,
             view_width: None,
             view_height: None,
             raster: None,
