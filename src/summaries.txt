@@ -1049,7 +1049,7 @@ remove-texture-layer: Delete a texture layer.
 remove-texture-mask: Delete the mask of a texture layer.
 rename-camera: Rename a camera.
 rename-sketch-layer-state: Rename a saved state of the sketch layers.
-render: Render the 3D scene or mesh as PNG. | image picture view shaded wireframe turntable
+render: Render the 3D scene or mesh as PNG. | image picture view shaded wireframe turntable comic ink outline toon
 render-material: Render a material on a sphere or a plane. | preview
 render-motion-sheet: Render an overview of animation frames. | contact sheet
 restore-sketch-layer-state: Apply a saved state of the sketch layers.

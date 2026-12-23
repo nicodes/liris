@@ -46,7 +46,8 @@ pub(crate) use usdz::usd_texture_directory;
 pub use usdz::{USD_MAX_BYTES, USDZ_MAX_BYTES};
 pub(crate) mod texture;
 pub use render::{
-    SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, SculptCameraFit, SculptRenderOptions,
+    SCULPT_PNG_MAX_DIMENSION, SCULPT_PNG_MAX_PIXELS, SculptCameraFit, SculptInk,
+    SculptRenderOptions,
 };
 use texture::Texture;
 pub(super) use texture::validate_texture_dimensions;

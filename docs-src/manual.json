@@ -860,6 +860,7 @@
       "Save a camera view",
       "Fit a Sculpt shot to output pixels",
       "Render a mesh preview",
+      "Draw a model like a comic",
       "Resume a final render",
       "Resume an offline Sculpt still"
     ]

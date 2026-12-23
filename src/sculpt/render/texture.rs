@@ -4,7 +4,7 @@ use super::super::{
     Document, EvaluatedMesh, MaterialSurface, Point, Sculpt, SculptMeshMap, Uv,
     texture::{Channel, Texture},
 };
-use super::{View, material::Lighting};
+use super::{View, ink::Ink, material::Lighting};
 use crate::raster::decode_texture_png;
 
 #[derive(Default)]
@@ -14,6 +14,7 @@ pub(super) struct Sampler {
     slots: Vec<Vec<Slot>>,
     surfaces: Vec<MaterialSurface>,
     pub(super) lighting: Option<Box<Lighting>>,
+    pub(super) ink: Option<Ink>,
 }
 
 struct Slot {
@@ -45,6 +46,13 @@ pub(in crate::sculpt) struct Image {
 }
 
 impl Sampler {
+    pub(super) fn new(ink: Option<Ink>) -> Self {
+        Self {
+            ink,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn load(
         document: &Document,
         sculpt: &Sculpt,
@@ -69,7 +77,11 @@ impl Sampler {
                 .position(|name| name == &texture.material)
                 .ok_or("Sculpt texture refers to an unknown material")?;
             let cutout = sampler.surfaces[material].cutout.is_some();
-            let color = if cutout || matches!(view, View::Shaded | View::Color | View::Material) {
+            let color = if cutout
+                || matches!(
+                    view,
+                    View::Shaded | View::Color | View::Material | View::Ink
+                ) {
                 let index = if let Some(&index) = decoded.get(texture.asset.as_str()) {
                     index
                 } else {
