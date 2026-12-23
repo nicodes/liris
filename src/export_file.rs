@@ -47,6 +47,13 @@ enum Link {
     Picture { name: String, sha256: String },
 }
 
+/// Writes a file that another program made to the disk.
+///
+/// Windows does this only for a file that is open for writing.
+pub(crate) fn sync(path: &Path) -> io::Result<()> {
+    File::options().write(true).open(path)?.sync_all()
+}
+
 /// Tells the exports of this process the words of its command, and if they can replace files.
 pub fn set_export_command(words: &[String], replaces_exports: bool) {
     let _ = COMMAND.set(Command::new(named_files(words), replaces_exports));

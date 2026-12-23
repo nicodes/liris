@@ -996,9 +996,7 @@ fn render(
     for source in sources.values() {
         source.check()?;
     }
-    File::open(&master_path)
-        .and_then(|file| file.sync_all())
-        .map_err(io_error)?;
+    crate::export_file::sync(&master_path).map_err(io_error)?;
     let artifact = fingerprint(&master_path, MAX_MASTER_BYTES, &mut poll)?;
     let master = Master {
         artifact,
@@ -1046,9 +1044,7 @@ fn checkpoint<C: FnMut() -> bool>(
     remove_file(&receipt)?;
     build(&output, cancelled)?;
     check_cancel(cancelled)?;
-    File::open(&output)
-        .and_then(|file| file.sync_all())
-        .map_err(io_error)?;
+    crate::export_file::sync(&output).map_err(io_error)?;
     let checkpoint = Checkpoint {
         artifact: fingerprint(&output, limit, cancelled)?,
         video_policy: video_policy.map(str::to_owned),
