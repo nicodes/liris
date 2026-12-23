@@ -143,10 +143,10 @@ fn a_named_track_holds_clips_and_is_created_when_it_is_new() {
         error.contains(&format!("\"low\" from 0 to {LENGTH}")),
         "{error}"
     );
-    let error = fails(&["--to", "10000"]);
+    let error = fails(&["--to", "12001"]);
     assert!(
         error.contains(&format!(
-            "to: 10000 is past the end of the file, which has {LENGTH}"
+            "to: 12001 is past the end of the file, which has {LENGTH}"
         )),
         "{error}"
     );
