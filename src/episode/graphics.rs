@@ -393,19 +393,30 @@ fn resolve(
             .find(|clip| clip.clip.id == id)
             .ok_or("Anchored clip is outside the approved episode")
     };
-    let from_source =
-        |clip: &ResolvedEpisodeClip, start: u64, end: u64| -> Result<GraphicRange, String> {
-            let source = &clip.clip.source;
-            let start = start.max(source.start_us);
-            let end = end.min(source.end_us);
-            if start >= end {
-                return Err("Graphic source range was trimmed out of the approved clip".into());
-            }
-            Ok(GraphicRange {
-                start_frame: offset_frame(start - source.start_us, clip, program.clock, false),
-                end_frame: offset_frame(end - source.start_us, clip, program.clock, true),
-            })
-        };
+    let from_source = |clip: &ResolvedEpisodeClip,
+                       start: u64,
+                       end: u64|
+     -> Result<GraphicRange, String> {
+        let source = &clip.clip.source;
+        let asked = (start, end);
+        let start = start.max(source.start_us);
+        let end = end.min(source.end_us);
+        if start >= end {
+            let seconds = |us: u64| us as f64 / 1e6;
+            return Err(format!(
+                "Graphic source range was trimmed out of the approved clip. The graphic has {} to {} seconds of the recording, and clip {} has {} to {}",
+                seconds(asked.0),
+                seconds(asked.1),
+                clip.clip.id,
+                seconds(source.start_us),
+                seconds(source.end_us)
+            ));
+        }
+        Ok(GraphicRange {
+            start_frame: offset_frame(start - source.start_us, clip, program.clock, false),
+            end_frame: offset_frame(end - source.start_us, clip, program.clock, true),
+        })
+    };
     let range = match anchor {
         GraphicAnchor::Output {
             start_frame,

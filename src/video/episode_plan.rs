@@ -35,7 +35,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 {"id":"dawn","recording":"harbor","start":0,"end":12.5,"chapter":"Dawn","dissolve":12},
                 {"id":"boats","recording":"harbor","start":40,"end":64,"speed":2,"chapter":"The boats leave"}
             ],
-            "graphics":[{"id":"title","anchor":{"kind":"clip","clip":"dawn","start_us":0,"end_us":3_000_000},"content":{"kind":"title","title":"A harbor at work"}}],
+            "graphics":[{"id":"title","clip":"dawn","from":0,"to":3,"content":{"kind":"title","title":"A harbor at work"}}],
             "audio":[{"id":"music","file":"music.wav","start":0,"gain_db":-6}],
             "mix":{"mix":{"music":{"track":"music","gain_db":-3},"ducking":{"threshold_db":-30,"ratio":4,"attack_ms":10,"release_ms":300}}},
             "metadata":{"title":"A harbor at work","description":"One morning.","show_notes":"Filmed in one take."},
@@ -48,7 +48,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "Clip times are seconds in the recording. Without end the clip goes to the end of the recording.",
             "Optional in a clip: speed, chapter, reason, dissolve in frames with blend, dip_to_black in seconds, picture_hold.",
             "To put your own animated drawing over the film, use the content {\"kind\":\"scene\",\"file\":\"name-tag.json\",\"text\":{\"name\":\"Ada\"},\"hold_at\":20}. The file is a Liris project.",
-            "Graphics have the same form as in edit-episode-graphics, and mix has the form of set-episode-audio. A track in mix can be the id of a sound of the plan.",
+            "clip, from and to say when a graphic shows: seconds of film from the start of that clip. The graphic follows the clip. Without clip, from and to are seconds of the film. Without to, it stays to the end.",
+            "The other fields of a graphic, and anchor in place of clip, from and to, have the form of edit-episode-graphics. The field mix has the form of set-episode-audio. A track in mix can be the id of a sound of the plan.",
             "Files are relative to the folder of the plan, recordings to the media root."
         ],
     }))

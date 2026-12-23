@@ -5157,7 +5157,8 @@ Write the full episode in one JSON file and run one command. Liris makes the pro
     {"id": "market", "recording": "harbor", "start": 90, "end": 104, "chapter": "The market"}
   ],
   "graphics": [
-    {"id": "title", "anchor": {"kind": "output", "start_frame": 0, "end_frame": 75}, "content": {"kind": "title", "title": "A harbor at work"}}
+    {"id": "title", "from": 0, "to": 2.5, "content": {"kind": "title", "title": "A harbor at work"}},
+    {"id": "place", "clip": "market", "from": 1, "to": 5, "content": {"kind": "lower_third", "name": "Ada", "role": "Fish market"}}
   ],
   "audio": [{"id": "music", "file": "music.wav", "start": 0, "gain_db": -6}],
   "metadata": {"title": "A harbor at work", "description": "One morning in a small harbor."},
@@ -5169,6 +5170,8 @@ Write the full episode in one JSON file and run one command. Liris makes the pro
 liris video build-episode harbor.json harbor-plan.json
 ```
 
+A graphic with `clip` shows from second `from` to second `to` of that clip and follows it. Without `clip`, the seconds count from the start of the film.
+
 Change the file and run the command again. Liris changes only what differs and lists it. If nothing differs, the project keeps its revision. A part that is absent from the plan stays as it is in the project. If a part is wrong, nothing is saved, and the error names the field, for example `clips[2]`. The commands for single changes work on the same project.
 
 ### Put your own animated drawing over a film
@@ -5176,7 +5179,7 @@ Change the file and run the command again. Liris changes only what differs and l
 A graphic can be a Liris project. Draw a name tag, an arrow or a full title in Canvas or Video, animate it, and place it with the kind `scene`:
 
 ```json
-{"id": "ada", "anchor": {"kind": "clip", "clip": "dawn", "start_us": 1000000, "end_us": 5000000},
+{"id": "ada", "clip": "dawn", "from": 1, "to": 5,
  "content": {"kind": "scene", "file": "name-tag.json", "text": {"name": "Ada"}, "hold_at": 20}}
 ```
 

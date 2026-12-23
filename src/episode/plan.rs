@@ -13,7 +13,9 @@ use super::{
     EpisodeProposal, EpisodeTransition, MetadataField, PublicationEdit, SourceRange,
     audio::EpisodeAudioSettings,
     brand::{BRAND_KIT_MAX_BYTES, BrandEdit, PreparedBrandKit},
-    graphics::{GraphicContent, GraphicEdit, GraphicSpec, SCENE_MAX_BYTES, SceneLibrary},
+    graphics::{
+        GraphicAnchor, GraphicContent, GraphicEdit, GraphicSpec, SCENE_MAX_BYTES, SceneLibrary,
+    },
 };
 use crate::{
     Change, Document, WAV_IMPORT_MAX_BYTES,
@@ -92,10 +94,101 @@ struct Sound {
     gain_db: f64,
 }
 
+/// When a graphic shows, in seconds of film. With a clip, the seconds count from
+/// the start of that clip, and the graphic follows the clip.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Showing {
+    clip: Option<String>,
+    #[serde(default)]
+    from: f64,
+    to: Option<f64>,
+}
+
+struct PlannedGraphic {
+    spec: GraphicSpec,
+    /// Absent if the plan gives an anchor.
+    showing: Option<Showing>,
+}
+
+impl PlannedGraphic {
+    fn read(mut value: Value) -> Result<Self, String> {
+        let mut showing = None;
+        if let Some(fields) = value.as_object_mut() {
+            let times: serde_json::Map<_, _> = ["clip", "from", "to"]
+                .into_iter()
+                .filter_map(|name| fields.remove_entry(name))
+                .collect();
+            if fields.contains_key("anchor") {
+                if let Some(name) = times.keys().next() {
+                    return Err(format!("choose anchor or {name}, not both"));
+                }
+            } else {
+                showing = Some(
+                    serde_json::from_value(Value::Object(times))
+                        .map_err(|error| error.to_string())?,
+                );
+                // The document gives the real anchor when it has the cut.
+                fields.insert(
+                    "anchor".into(),
+                    serde_json::json!({"kind":"output","start_frame":0,"end_frame":1}),
+                );
+            }
+        }
+        let spec = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        Ok(Self { spec, showing })
+    }
+}
+
+fn factor(ratio: RecordingRational) -> f64 {
+    f64::from(ratio.numerator) / f64::from(ratio.denominator)
+}
+
+impl Showing {
+    fn anchor(&self, document: &Document) -> Result<GraphicAnchor, String> {
+        let program = document.resolve_episode_program()?;
+        let program = program.ok_or("the episode has no clips")?;
+        let check = |length: f64| {
+            let to = self.to.unwrap_or(length);
+            if !(self.from >= 0.0 && self.from < to && self.from < length) {
+                return Err(format!(
+                    "from {} to {to} is not inside 0 to {length:.3} seconds",
+                    self.from
+                ));
+            }
+            Ok(to.min(length))
+        };
+        let Some(id) = &self.clip else {
+            let fps = factor(document.episode_clock()?);
+            let to = check(f64::from(program.frame_count) / fps)?;
+            return Ok(GraphicAnchor::Output {
+                start_frame: (self.from * fps).round() as u32,
+                end_frame: ((to * fps).round() as u32).min(program.frame_count),
+            });
+        };
+        let clips = || program.clips.iter().map(|clip| &clip.clip);
+        let clip = clips().find(|clip| clip.id == *id).ok_or_else(|| {
+            let known: Vec<_> = clips().map(|clip| clip.id.as_str()).collect();
+            format!("no clip {id:?}. The clips are {}", known.join(", "))
+        })?;
+        let speed = clip.speed.map_or(1.0, factor);
+        let length = (clip.source.end_us - clip.source.start_us) as f64 / 1e6 / speed;
+        let to = check(length)?;
+        let source = |seconds: f64| -> Result<u64, String> {
+            Ok((clip.source.start_us + microseconds(seconds * speed)?).min(clip.source.end_us))
+        };
+        Ok(GraphicAnchor::Clip {
+            clip: id.clone(),
+            start_us: source(self.from)?,
+            end_us: source(to)?,
+        })
+    }
+}
+
 pub struct EpisodePlan {
     sections: Sections,
     shots: Option<Vec<Shot>>,
-    graphics: Option<Vec<GraphicSpec>>,
+    graphics: Option<Vec<PlannedGraphic>>,
     sounds: Option<Vec<Sound>>,
     mix: Option<EpisodeAudioSettings>,
     recordings: Vec<PreparedRecording>,
@@ -178,11 +271,26 @@ impl EpisodePlan {
         let mut sections: Sections =
             serde_json::from_slice(bytes).map_err(|error| format!("Episode plan: {error}"))?;
         let shots = list(&mut sections.clips, "clips")?;
-        let graphics = list::<GraphicSpec>(&mut sections.graphics, "graphics")?;
+        let graphics = sections
+            .graphics
+            .take()
+            .map(|graphics| {
+                graphics
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, graphic)| {
+                        at(
+                            format_args!("graphics[{index}]"),
+                            PlannedGraphic::read(graphic),
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
         if let Some(index) = graphics
             .iter()
             .flatten()
-            .position(|spec| matches!(spec.content, GraphicContent::Product { .. }))
+            .position(|graphic| matches!(graphic.spec.content, GraphicContent::Product { .. }))
         {
             return Err(format!(
                 "graphics[{index}]: place a Sculpt view with place-product-insert. A plan keeps it"
@@ -239,7 +347,7 @@ impl EpisodePlan {
             self.brand = Some(at(format_args!("brand_kit: {path}"), kit)?);
         }
         for (index, graphic) in self.graphics.iter().flatten().enumerate() {
-            if let GraphicContent::Scene(scene) = &graphic.content
+            if let GraphicContent::Scene(scene) = &graphic.spec.content
                 && !self.scenes.contains_key(&scene.file)
             {
                 let bytes = read(&scene.file, SCENE_MAX_BYTES);
@@ -542,11 +650,14 @@ impl Document {
 
     fn build_graphics(
         &mut self,
-        planned: Vec<GraphicSpec>,
+        planned: Vec<PlannedGraphic>,
         scenes: &BTreeMap<String, Vec<u8>>,
         changed: &mut Vec<String>,
     ) -> Result<(), String> {
-        let ids: BTreeSet<_> = planned.iter().map(|spec| spec.id.clone()).collect();
+        let ids: BTreeSet<_> = planned
+            .iter()
+            .map(|graphic| graphic.spec.id.clone())
+            .collect();
         if ids.len() != planned.len() {
             return Err("graphics: each graphic needs its own id".into());
         }
@@ -563,7 +674,11 @@ impl Document {
             changed.push(format!("graphic {id} removed"));
             self.edit_episode_graphics(GraphicEdit::Remove { id })?;
         }
-        for (index, mut spec) in planned.into_iter().enumerate() {
+        for (index, graphic) in planned.into_iter().enumerate() {
+            let PlannedGraphic { mut spec, showing } = graphic;
+            if let Some(showing) = showing {
+                spec.anchor = at(format_args!("graphics[{index}]"), showing.anchor(self))?;
+            }
             let mut scene = None;
             if let GraphicContent::Scene(insert) = &mut spec.content {
                 scene = scenes.get(&insert.file).cloned();
@@ -732,6 +847,58 @@ mod tests {
             11_000_000
         );
         document.validate().unwrap();
+    }
+
+    #[test]
+    fn a_graphic_can_say_its_seconds_in_a_clip_or_in_the_film() {
+        let mut document = document();
+        let mut input = whole();
+        input["graphics"] = json!([
+            {"id":"clip","clip":"work","from":1,"to":3,"content":{"kind":"title","title":"In the clip"}},
+            {"id":"film","from":2,"content":{"kind":"title","title":"To the end"}}
+        ]);
+        document.build_episode(plan(&input), 1).unwrap();
+        let ranges: Vec<_> = document
+            .inspect_episode_graphics()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.range.unwrap())
+            .collect();
+        // The clip starts at frame 288 and plays two times faster.
+        assert_eq!((ranges[0].start_frame, ranges[0].end_frame), (312, 360));
+        let frames = document
+            .resolve_episode_program()
+            .unwrap()
+            .unwrap()
+            .frame_count;
+        assert_eq!((ranges[1].start_frame, ranges[1].end_frame), (48, frames));
+        assert!(
+            document
+                .build_episode(plan(&input), 2)
+                .unwrap()
+                .changed
+                .is_empty()
+        );
+
+        for (graphic, expected) in [
+            (
+                json!({"clip":"work","from":11,"to":12}),
+                "graphics[0]: from 11 to 12 is not inside 0 to 10.000 seconds",
+            ),
+            (
+                json!({"clip":"walk"}),
+                "graphics[0]: no clip \"walk\". The clips are open, work, end",
+            ),
+        ] {
+            let mut graphic = graphic;
+            graphic["id"] = json!("late");
+            graphic["content"] = json!({"kind":"title","title":"Late"});
+            input["graphics"] = json!([graphic]);
+            assert_eq!(
+                document.clone().build_episode(plan(&input), 3).unwrap_err(),
+                expected
+            );
+        }
     }
 
     #[test]

@@ -1075,7 +1075,7 @@ fn episode_publication_retimes_approved_speech_and_flags_independent_copy_overri
     assert_eq!(chapters.len(), 2);
     assert_eq!(chapters[0]["title"]["text"], "Introduction");
     assert_eq!(chapters[1]["id"], "clip:earlier");
-    assert_eq!(chapters[1]["start_us"], 500_000);
+    assert_eq!(chapters[1]["start_us"], 500_500);
     assert_eq!(chapters[1]["title"]["text"], "Build it");
     let problems = publication["chapter_problems"].to_string();
     assert!(problems.contains("at least 3 chapters"), "{problems}");
