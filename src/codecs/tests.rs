@@ -5,8 +5,10 @@ use crate::{AnimationOptions, Document, Mp4Options, WavDepth, audio::recording_p
 use super::CodecTools;
 
 #[test]
-#[ignore = "requires local FFmpeg with libx264 and FFprobe"]
 fn compressed_exports_keep_fractional_cut_and_audible_sample_boundaries() {
+    if crate::test_ffmpeg::ffmpeg().is_none() {
+        return;
+    }
     let tools = CodecTools::discover().unwrap();
     let mut document = Document::new(96, 64).unwrap();
     document.edit(&[

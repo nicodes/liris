@@ -1,5 +1,8 @@
 mod support;
 
+#[path = "support/ffmpeg.rs"]
+mod ffmpeg;
+
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -145,10 +148,11 @@ fn long_movies_stream_to_a_file_with_the_same_bytes_for_any_number_of_jobs() {
 }
 
 #[test]
-#[ignore = "requires FFmpeg with MJPEG, libx264, native AAC and FFprobe"]
 fn episode_full_range_quicktime_round_trips_into_delivery_preset() {
     let workspace = Workspace::new();
-    let ffmpeg = std::env::var_os("LIRIS_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
+        return;
+    };
     // JPEG-based QuickTime files carry full-range YUV. Conversion must scale
     // the levels as well as changing the output range metadata.
     let ff = |args: &[&str]| {
@@ -275,16 +279,9 @@ fn episode_full_range_quicktime_round_trips_into_delivery_preset() {
 fn episode_package_exports_verified_pinned_public_assets_and_refuses_changed_inputs() {
     use sha2::{Digest, Sha256};
     let workspace = Workspace::new();
-    let ffmpeg = std::env::var_os("LIRIS_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-    let ffprobe = std::env::var_os("LIRIS_FFPROBE").unwrap_or_else(|| "ffprobe".into());
-    if [&ffmpeg, &ffprobe].iter().any(|codec| {
-        !Command::new(codec)
-            .arg("-version")
-            .output()
-            .is_ok_and(|out| out.status.success())
-    }) {
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
         return;
-    }
+    };
     assert!(
         Command::new(&ffmpeg)
             .current_dir(&workspace.0)

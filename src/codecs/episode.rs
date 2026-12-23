@@ -842,7 +842,7 @@ mod tests {
 
     #[test]
     fn normalization_keeps_untagged_preview_color_without_darkening() {
-        let Some(ffmpeg) = std::env::var_os("LIRIS_FFMPEG") else {
+        let Some(ffmpeg) = crate::test_ffmpeg::ffmpeg() else {
             return;
         };
         let source = "nullsrc=s=96x48:r=24,geq=lum='if(lt(X,24),29,if(lt(X,48),225,if(lt(X,72),94,141)))':cb='if(lt(X,24),128,if(lt(X,36),99,155))':cr='if(lt(X,24),128,if(lt(X,36),182,74))'";

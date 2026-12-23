@@ -5096,6 +5096,10 @@ enum SvgGeometryPaint {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/ffmpeg.rs"]
+mod test_ffmpeg;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;

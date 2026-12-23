@@ -87,13 +87,21 @@ jobs:
         env:
           LIRIS_BUILD_PROFILE: ${{ runner.os == 'Linux' && 'release' || 'debug' }}
         run: mise run build
-      # Without FFmpeg, the tests of recordings and movies pass without a check.
+      # In CI, a test that needs FFmpeg fails without it. Linux has the older FFmpeg of Ubuntu on purpose.
+      # On macOS and Windows, mise.ffmpeg.lock has the version and the checksum of each package.
       - name: Install FFmpeg
-        if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
-          printf '%s\n' LIRIS_FFMPEG=/usr/bin/ffmpeg LIRIS_FFPROBE=/usr/bin/ffprobe >> "$GITHUB_ENV"
+          if [[ $RUNNER_OS == Linux ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+            ffmpeg=/usr/bin/ffmpeg ffprobe=/usr/bin/ffprobe
+          else
+            export MISE_ENV=ffmpeg
+            mise install --locked conda:ffmpeg
+            ffmpeg=$(mise which ffmpeg) ffprobe=$(mise which ffprobe)
+          fi
+          "$ffmpeg" -version | head -1
+          printf '%s\n' "LIRIS_FFMPEG=$ffmpeg" "LIRIS_FFPROBE=$ffprobe" >> "$GITHUB_ENV"
       # The job Lint runs Clippy for all platforms.
       - name: Test
         env:
