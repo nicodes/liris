@@ -775,6 +775,25 @@ impl Document {
         Ok((&rig.clips, rig.clip.as_ref()))
     }
 
+    pub(super) fn sculpt_clip_seconds(&self, object: &str, clip: &str) -> Result<f64, String> {
+        Ok(self.sculpt_rig(object)?.saved_clip(clip)?.seconds)
+    }
+
+    pub(super) fn show_sculpt_clip(
+        &mut self,
+        object: &str,
+        clip: &str,
+        seconds: f64,
+    ) -> Result<(), String> {
+        let state = self.sculpt_modifier_state_mut(object)?;
+        let rig = state.rig.as_mut().ok_or("The object has no rig")?;
+        Arc::make_mut(rig).clip = Some(RigClipTime {
+            clip: clip.into(),
+            seconds,
+        });
+        Ok(())
+    }
+
     /// The digest that a rig edit of this object expects.
     pub fn sculpt_base_asset(&self, object: &str) -> Result<&str, String> {
         Ok(&self.sculpt_object_state(object)?.asset)

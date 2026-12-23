@@ -17,7 +17,7 @@ use crate::{
     AnimationExport, AnimationOptions, Document, MOV_MAX_BYTES, WavDepth,
     animation_export::{
         AnimationPlan,
-        draw::{Scene, draw_frames, stepped},
+        draw::{Scene, default_render_jobs, draw_frames, in_order, stepped},
         frame_rate,
     },
     png_render::parse_background,
@@ -118,6 +118,13 @@ impl ProResOptions {
     }
 }
 
+/// The saved mix of a movie, as a WAV file.
+struct Sound {
+    file: PathBuf,
+    frames: u32,
+    rate: u32,
+}
+
 impl CodecTools {
     /// Encodes ProRes and optional stereo 24-bit PCM in memory.
     pub fn render_prores(
@@ -187,20 +194,107 @@ impl CodecTools {
         let check = || check_cancelled(&mut || cancelled());
         let rate = frame_rate(summary.fps);
         summary.fps = f64::from(rate.0) / f64::from(rate.1);
-        let audio = document.mov_audio_track(options.from, options.to, export.include_audio)?;
+        let audio = document
+            .mov_audio_track(options.from, options.to, export.include_audio)?
+            .map(|track| -> Result<_, String> {
+                let range = document.video_audio_range(options.from, options.to)?;
+                let wav = document.bounce_wav_checked(
+                    Some(range.start),
+                    Some(range.end),
+                    WavDepth::Pcm24,
+                    check,
+                )?;
+                Ok(Sound {
+                    file: scratch.write("sound.wav", &wav)?,
+                    frames: track.sample_frames,
+                    rate: track.sample_rate,
+                })
+            })
+            .transpose()?;
+        let frames = stepped(summary.from, summary.to, options.step);
+        let finish = |mut rgba: Vec<u8>| {
+            if let Some(matte) = &matte {
+                apply_matte(&mut rgba, matte);
+            }
+            Ok(rgba)
+        };
+        let output = self.encode_pictures(
+            scratch,
+            &mut summary,
+            export,
+            audio,
+            limit,
+            &cancelled,
+            |send| {
+                draw_frames(
+                    Scene {
+                        document,
+                        options,
+                        plan: AnimationPlan::for_video,
+                        captions,
+                    },
+                    &frames,
+                    &finish,
+                    &check,
+                    &mut |frame, pixels| {
+                        let pixels = Arc::new(pixels);
+                        (0..frame.hold).try_for_each(|_| send(Arc::clone(&pixels)))
+                    },
+                )
+            },
+        )?;
+        Ok((output, summary))
+    }
+
+    /// Writes a ProRes 4444 movie with alpha from pictures that `draw` makes
+    /// for each frame number of the range, as straight RGBA.
+    pub(crate) fn write_transparent_prores(
+        &self,
+        path: &Path,
+        summary: &mut AnimationExport,
+        draw: &(dyn Fn(u32) -> Result<Vec<u8>, String> + Sync),
+    ) -> Result<(), String> {
+        let scratch = Scratch::beside(path)?;
+        let export = ProResOptions {
+            profile: ProResProfile::FourFourFourFour,
+            alpha: true,
+            include_audio: false,
+        };
+        let from = summary.from;
+        let count = summary.frames;
+        let output =
+            self.encode_pictures(&scratch, summary, export, None, None, &|| false, |send| {
+                in_order(
+                    count,
+                    default_render_jobs(),
+                    &|| Ok(()),
+                    &|(), index| draw(from + index),
+                    &|| Ok(()),
+                    &mut |_, pixels| send(Arc::new(pixels)),
+                )
+            })?;
+        publish(&output, path)
+    }
+
+    /// Encodes the pictures that `produce` sends, and checks the movie.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_pictures(
+        &self,
+        scratch: &Scratch,
+        summary: &mut AnimationExport,
+        export: ProResOptions,
+        audio: Option<Sound>,
+        limit: Option<u64>,
+        cancelled: &dyn Fn() -> bool,
+        produce: impl FnOnce(&mut dyn FnMut(Arc<Vec<u8>>) -> Result<(), String>) -> Result<(), String>,
+    ) -> Result<PathBuf, String> {
+        let rate = frame_rate(summary.fps);
         let mut command = self.ffmpeg();
-        picture_input(&mut command, &summary, rate);
-        if audio.is_some() {
-            let range = document.video_audio_range(options.from, options.to)?;
-            let wav = document.bounce_wav_checked(
-                Some(range.start),
-                Some(range.end),
-                WavDepth::Pcm24,
-                check,
-            )?;
+        picture_input(&mut command, summary, rate);
+        if let Some(sound) = &audio {
             command
                 .args(["-protocol_whitelist", "file", "-f", "wav", "-i"])
-                .arg(scratch.write("sound.wav", &wav)?);
+                .arg(&sound.file);
         }
         command
             .args([
@@ -237,7 +331,9 @@ impl CodecTools {
         if audio.is_some() {
             command.args(["-map", "1:a:0", "-c:a", "pcm_s24le"]);
         }
-        let timescale = audio.map_or(rate.0, |track| movie_timescale(rate.0, track.sample_rate));
+        let timescale = audio
+            .as_ref()
+            .map_or(rate.0, |sound| movie_timescale(rate.0, sound.rate));
         let output = scratch.path("output.mov");
         command
             .args([
@@ -256,35 +352,12 @@ impl CodecTools {
             command.args(["-fs", &limit.to_string()]);
         }
         command.args(["-f", "mov"]).arg(&output);
-        let frames = stepped(summary.from, summary.to, options.step);
-        let finish = |mut rgba: Vec<u8>| {
-            if let Some(matte) = &matte {
-                apply_matte(&mut rgba, matte);
-            }
-            Ok(rgba)
-        };
         scratch
             .feed(
                 &mut command,
                 (&output, limit.unwrap_or(u64::MAX)),
-                &cancelled,
-                |send| {
-                    draw_frames(
-                        Scene {
-                            document,
-                            options,
-                            plan: AnimationPlan::for_video,
-                            captions,
-                        },
-                        &frames,
-                        &finish,
-                        &check,
-                        &mut |frame, pixels| {
-                            let pixels = Arc::new(pixels);
-                            (0..frame.hold).try_for_each(|_| send(Arc::clone(&pixels)))
-                        },
-                    )
-                },
+                cancelled,
+                produce,
             )
             .map_err(|error| {
                 if error.contains("Unknown encoder") && error.contains("prores_ks") {
@@ -295,13 +368,13 @@ impl CodecTools {
             })?;
         let probe = self.probe_prores(scratch, &output, &mut || cancelled())?;
         probe.validate(
-            summary,
+            *summary,
             rate,
             export,
-            audio.map(|track| (track.sample_frames, track.sample_rate)),
+            audio.map(|sound| (sound.frames, sound.rate)),
         )?;
         summary.bytes = fs::metadata(&output).map_err(io_error)?.len();
-        Ok((output, summary))
+        Ok(output)
     }
 
     fn probe_prores(
@@ -369,7 +442,7 @@ struct Probe {
     streams: Vec<Stream>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Stream {
     codec_type: String,
     codec_name: String,
@@ -423,9 +496,12 @@ impl Probe {
             || picture.color_space.as_deref() != Some("bt709")
             || picture.color_primaries.as_deref() != Some("bt709")
             || picture.color_transfer.as_deref() != Some("bt709")
-            || picture.color_range.as_deref() != Some("tv")
+            // ProRes is always limited range. FFmpeg 6 does not report it.
+            || !matches!(picture.color_range.as_deref(), None | Some("tv"))
         {
-            return Err("ProRes output does not match the requested profile, alpha, dimensions, or Rec. 709 tags".into());
+            return Err(format!(
+                "ProRes output does not match the requested profile, alpha, dimensions, or Rec. 709 tags. ffprobe reports {picture:?}"
+            ));
         }
         let picture_frames = units(
             picture.duration_ts,

@@ -241,7 +241,8 @@ impl Document {
         ))
     }
 
-    pub(super) fn render_sculpt_rgba(
+    /// The straight RGBA pixels of a picture.
+    pub(crate) fn render_sculpt_rgba(
         &self,
         options: &SculptRenderOptions,
     ) -> Result<(Vec<u8>, &'static str), String> {
