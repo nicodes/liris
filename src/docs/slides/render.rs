@@ -15,6 +15,27 @@ mod text;
 pub(super) use text::Text;
 pub(in crate::docs) use text::{TextLine, Typeface};
 
+/// Outlines short labels with the bundled sans font, for pictures of measurements.
+pub(crate) struct Labels {
+    font: Typeface,
+}
+
+impl Labels {
+    pub(crate) fn new() -> Result<Self, String> {
+        Typeface::new(false).map(|font| Self { font })
+    }
+
+    /// Returns the width and the outline of one line that starts at the origin.
+    pub(crate) fn line(
+        &mut self,
+        text: &str,
+        size: f32,
+        width: f32,
+    ) -> Result<(f32, Option<resvg::tiny_skia::Path>), String> {
+        self.font.ellipsized_run(text, size, width, &mut 1_000_000)
+    }
+}
+
 pub const SLIDE_IMAGE_MAX_SCALE: u32 = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

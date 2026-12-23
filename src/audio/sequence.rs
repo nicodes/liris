@@ -7,7 +7,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{AUDIO_MAX_END, Audio, Document, WavePool};
+use super::{AUDIO_MAX_END, Audio, Document, WavePool, analysis::Hit};
 use crate::{present, valid_layer_id};
 
 mod arrangements;
@@ -33,8 +33,9 @@ use unique::MakePatternUnique;
 mod tempo;
 use synth::Event;
 pub(super) use synth::PatternMixer;
+pub(super) use tempo::Clock;
 pub use tempo::TEMPO_MAX_POINTS;
-use tempo::{Clock, TempoPoint};
+use tempo::TempoPoint;
 
 pub const SEQUENCE_TICKS_PER_QUARTER: u32 = 96;
 pub const SEQUENCE_TICKS_PER_BAR: u32 = 384;
@@ -732,6 +733,48 @@ impl Sequence {
         let end = self.end(rate).expect("validated sequencer");
         let clock = self.clock.get().expect("validated sequencer clock");
         Some(serde_json::json!({"end":end,"sections":clock.sections(rate)}))
+    }
+
+    pub(super) fn clock(&self, rate: u32) -> Result<&Clock, String> {
+        self.end(rate)?;
+        Ok(self.clock.get().expect("validated sequencer clock"))
+    }
+
+    /// Sample positions of the notes on the chosen tracks. A note has a key if
+    /// its instrument plays a pitch. A sample with one key counts as a drum.
+    pub(super) fn written_hits(
+        &self,
+        rate: u32,
+        includes: impl Fn(u32) -> bool,
+    ) -> Result<Vec<Hit>, String> {
+        let sequence_end = self.end(rate)?;
+        let mut keys = BTreeMap::<Voice, HashSet<u8>>::new();
+        self.visit_notes(|event| {
+            keys.entry(event.note.voice)
+                .or_default()
+                .insert(event.note.key);
+            Ok(())
+        })?;
+        let mut hits = Vec::new();
+        self.visit_notes(|event| {
+            let voice = event.note.voice;
+            let pitched = match self.instruments.get(&voice) {
+                None => matches!(voice, Voice::Bass | Voice::Keys),
+                Some(Instrument::Synth { .. }) => true,
+                Some(Instrument::Sample { .. }) => keys[&voice].len() > 1,
+            };
+            let (start, end, gate) = self.event_span(&event, sequence_end, rate);
+            if includes(event.track) && start < end {
+                hits.push(Hit {
+                    frame: start,
+                    length: end - start,
+                    held: gate.min(end) - start,
+                    key: pitched.then_some(event.note.key),
+                });
+            }
+            Ok(())
+        })?;
+        Ok(hits)
     }
 
     fn sample(&self, tick: u32, rate: u32) -> u32 {

@@ -32,7 +32,7 @@ mod outline;
 pub(super) mod pdf;
 mod pptx;
 pub use pdf::{PDF_MAX_BYTES, SlidePaper, SlidePdfInfo, SlidePdfLayout, SlidePdfOptions};
-pub(super) mod render;
+pub(crate) mod render;
 pub use outline::OUTLINE_MAX_BYTES;
 pub(crate) use outline::OutlineImport;
 pub use pptx::{

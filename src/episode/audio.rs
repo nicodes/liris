@@ -1,5 +1,5 @@
 //! Episode dialogue, music and effects processing on the approved sample clock.
-pub(crate) mod meter;
+use crate::audio::meter;
 mod preview;
 pub use preview::{EpisodeAudioPreview, preview_episode_audio};
 

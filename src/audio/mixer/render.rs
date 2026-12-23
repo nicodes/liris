@@ -30,6 +30,15 @@ pub(in crate::audio) struct Render<'a> {
     master: Processor<'a>,
     scratch: Vec<Stereo>,
     mono_scratch: Vec<Stereo>,
+    channels: Vec<RenderedChannel>,
+}
+
+/// One audible mixer channel, in the order of the taps of `Render::block_tapped`.
+#[derive(Clone, Debug)]
+pub(in crate::audio) struct RenderedChannel {
+    pub(in crate::audio) id: String,
+    /// The channel feeds the master or a bus directly, not only through sends.
+    pub(in crate::audio) connected: bool,
 }
 
 struct Scheduled {
@@ -141,11 +150,22 @@ impl<'a> Render<'a> {
         end: u32,
         solo_source: Option<StemSource<'_>>,
     ) -> Result<Option<Self>, String> {
-        let mixer = &audio.mixer;
         let isolated_audio = matches!(solo_source, Some(StemSource::AudioTrack(_)));
-        if mixer.is_default() && !isolated_audio {
+        if audio.mixer.is_default() && !isolated_audio {
             return Ok(None);
         }
+        Self::with_channels(document, audio, start, end, solo_source).map(Some)
+    }
+
+    /// Builds the channel graph even if every mixer setting has its default.
+    pub(in crate::audio) fn with_channels(
+        document: &'a Document,
+        audio: &'a Audio,
+        start: u32,
+        end: u32,
+        solo_source: Option<StemSource<'_>>,
+    ) -> Result<Self, String> {
+        let mixer = &audio.mixer;
         let order = mixer.bus_order()?;
         let ids: BTreeMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
         let nonlinear = mixer.has_nonlinear_inserts();
@@ -286,7 +306,15 @@ impl<'a> Render<'a> {
             })
             .collect();
         let key_buffers = vec![vec![0.0; crate::audio::flac::BLOCK as usize]; taps.len()];
-        Ok(Some(Self {
+        let channels = nodes
+            .iter()
+            .map(|(id, channel)| RenderedChannel {
+                id: id.clone(),
+                connected: channel.output.as_deref() != Some("none"),
+            })
+            .collect();
+        Ok(Self {
+            channels,
             start: from,
             groups: groups
                 .into_iter()
@@ -316,10 +344,25 @@ impl<'a> Render<'a> {
             master: Processor::new(&mixer.master, rate, from, false),
             scratch: vec![[0.0; 2]; crate::audio::flac::BLOCK as usize],
             mono_scratch: vec![[0.0; 2]; crate::audio::flac::BLOCK as usize],
-        }))
+        })
+    }
+
+    pub(in crate::audio) fn channels(&self) -> &[RenderedChannel] {
+        &self.channels
     }
 
     pub(in crate::audio) fn block(&mut self, at: u32, mix: &mut [Stereo]) {
+        self.block_tapped(at, mix, |_, _, _| {});
+    }
+
+    /// Mixes one block and reports each channel's post-fader sample with its
+    /// channel index and its offset in the block.
+    pub(in crate::audio) fn block_tapped(
+        &mut self,
+        at: u32,
+        mix: &mut [Stereo],
+        mut tap: impl FnMut(usize, usize, Stereo),
+    ) {
         mix.fill([0.0; 2]);
         for bus in &mut self.bus_buffers {
             bus[..mix.len()].fill([0.0; 2]);
@@ -353,6 +396,7 @@ impl<'a> Render<'a> {
                         .processor
                         .frame(at + offset as u32, *source, mono, key);
                     step.tap(&mut self.key_buffers, offset, frame.1);
+                    tap(step.stage, offset, frame.1);
                     group
                         .routes
                         .deliver(frame, offset, mix, &mut self.bus_buffers);
@@ -372,6 +416,7 @@ impl<'a> Render<'a> {
                         key,
                     );
                     step.tap(&mut self.key_buffers, offset, frame.1);
+                    tap(step.stage, offset, frame.1);
                     bus.routes
                         .deliver(frame, offset, mix, &mut self.bus_buffers);
                 }

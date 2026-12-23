@@ -1,3 +1,4 @@
+pub(crate) mod analyze;
 pub(crate) mod beat_export;
 pub(crate) mod clip_gain;
 pub(crate) mod consolidate;
@@ -69,6 +70,7 @@ pub(super) const VERBS: &[&str] = &[
     "midi-info",
     "place",
     "inspect",
+    analyze::VERB,
     "read-mixer",
     "read-clip-gain",
     "edit-clip-gain",

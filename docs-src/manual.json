@@ -690,6 +690,7 @@
     "title": "Tracks, mixer and automation",
     "workspace": "audio",
     "sections": [
+      "Measure a mix without hearing it",
       "Reuse a mixer strip preset",
       "Lower a track when another plays",
       "Split a stereo track into mono tracks",

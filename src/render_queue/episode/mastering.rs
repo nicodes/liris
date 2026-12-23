@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{check_cancel, io_error};
-use crate::episode::audio::{EpisodeAudioReport, meter::Meter};
+use crate::{audio::meter::Meter, episode::audio::EpisodeAudioReport};
 
 const POLICY: &str = "liris-episode-mastering-v1";
 const DEFAULT_MAKEUP_DB: f64 = 24.0;

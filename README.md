@@ -4383,6 +4383,31 @@ liris audio review-stereo-mix session.json --from 48000 --to 96000 --if-revision
 
 The range includes its first sample and excludes its end. The review uses the saved stereo master mix, including routing, processing and automation. A request covers up to eight seconds and reports windows of 50 to 1000 milliseconds. The mono signal is the arithmetic mean of the left and right samples. Correlation is a normalized zero-lag comparison and is unavailable in a window with a digitally silent channel. Sample peaks above full scale describe the rendered samples. Metering and audition leave the saved project untouched.
 
+### Measure a mix without hearing it
+
+`analyze` answers the questions that you normally answer by ear. Give it a project, or a WAV, AIFF or FLAC file. It changes nothing.
+
+```sh
+liris audio analyze song.json --png song.png
+liris audio analyze song.json --track beats:3 --from bar:5 --to bar:9
+liris audio analyze mix.wav --bpm 120
+liris audio analyze mix.wav --bpm 120 --since mix-before.wav
+```
+
+Read `warnings` first. It names problems in words: clipping, clicks, a cut end, silences, a track that other tracks hide, a written note that has no tone, sound that a phone speaker cannot play, and loss in mono. The rest is numbers:
+
+- `loudness` holds the integrated loudness, the loudness range, the loudest 3 seconds and 400 ms, and the true peak. They follow ITU-R BS.1770 and EBU R 128. `lufs` is null for a sound that is shorter than 400 ms.
+- `levels` has one row for each bar: loudness, the level below 200 Hz, up to 2 kHz and above, and the strongest pitches without their overtones. Without a tempo there is one row for each second. A long program joins 2, 4 or more bars, so there are at most 40 rows.
+- `hits` compares the starts that can be heard with the written notes and clips. `off_ms` lists starts that are more than 12 ms early (negative) or late. For a sound file with `--bpm`, it compares with the nearest sixteenth.
+- `tracks` has the level of each mixer channel after its fader, and before its bus and the master. `hidden_percent` counts the rows in which other tracks cover at least three quarters of its sound.
+- `changes` appears with `--since`. It says where the sound differs from an earlier project or file, how much louder it is, which rows changed, and which hits are new or lost.
+
+Times are seconds, `bar:9`, or `bar:9:2.5` for a beat in that bar. Bars and beats count from one. A pitch such as `A3+14c` is 14 cents sharp, and `C4` is MIDI key 60. A full-scale sine in both channels is 0 dB.
+
+`--track` measures one channel instead of the mix, with its own hits and pitches. `--full true` adds octave bands, the loudest track in each band, every hit, every bar and up to six pitches. `--png` draws one picture: pitch over time with bars, hits and clicks, then the level, then one lane for each track with a red line where it is hidden. It replaces an existing PNG at that path. A range can hold up to 30 minutes.
+
+The measurement of hidden tracks is an estimate. It compares the energy in thirds of an octave, and it counts a sound as covered when the other tracks are at least 6 dB stronger there.
+
 ### Find transients in a saved clip
 
 In **Audio**, select a recorded PCM clip and open **Find transients** in its inspector. Enter a timeline sample range and sensitivity, then choose **Find transients**. Use **Previous attack**, **Next attack** or **Jump to attack** to place the local playhead. **Play saved mix at attack** auditions up to one second from the selected result. The audition uses the saved mix.

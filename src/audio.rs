@@ -1,7 +1,7 @@
 mod aiff;
 mod bwf;
 pub use aiff::AIFF_IMPORT_MAX_BYTES;
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,10 +21,12 @@ pub fn audition_sample(bytes: &[u8]) -> Result<(serde_json::Value, Vec<u8>), Str
 }
 
 use bwf::Bwf;
+pub mod analysis;
 pub(crate) mod clip_gain;
 pub mod consolidate;
 pub(crate) mod episode_bed;
 pub(crate) mod fade;
+mod fft;
 mod fir;
 mod flac;
 pub mod punch;
@@ -37,6 +39,7 @@ pub use mixer::{
     MIXER_MAX_RENDER_WORK, MIXER_MIN_LOW_PASS_HZ, mixer_effect_catalog,
 };
 mod linked;
+pub(crate) mod meter;
 mod pitch;
 pub(crate) use linked::ImportedAudio;
 pub(crate) use linked::{LinkedAudioEdit, ThroughAudio};
@@ -466,6 +469,20 @@ impl AudioContainer {
             _ => Err("expected a WAV, AIFF, AIFC or FLAC file".into()),
         }
     }
+}
+
+/// Reads a sound file for measurement. The size limits of project assets do not apply to WAV.
+fn decode_sound(bytes: &[u8]) -> Result<(Format, Cow<'_, [u8]>), String> {
+    let wave = match AudioContainer::detect(bytes)? {
+        AudioContainer::Wav => {
+            let (format, samples) = wav::parse_sound(bytes)?;
+            return Ok((format, Cow::Borrowed(samples)));
+        }
+        AudioContainer::Aiff => aiff::normalize(bytes)?,
+        AudioContainer::Flac => flac::normalize(bytes)?,
+    };
+    let samples = wave.samples(0, wave.format.frames).to_vec();
+    Ok((wave.format, Cow::Owned(samples)))
 }
 
 enum BounceContainer<'a> {
