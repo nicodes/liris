@@ -310,9 +310,11 @@ impl RenderQueue {
         }
         // Detach the completed job so subsequent readers cannot find it.
         let retired = self.root.join(format!("removed-{id}"));
+        // Windows does not rename a folder with an open file. There, an open file
+        // of another program stops the rename too.
+        let locks = (!cfg!(windows)).then_some((state, worker));
         fs::rename(&path, &retired).map_err(|e| e.to_string())?;
-        drop(state);
-        drop(worker);
+        drop(locks);
         fs::remove_dir_all(retired).map_err(|e| e.to_string())
     }
 }

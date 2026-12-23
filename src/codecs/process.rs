@@ -118,8 +118,10 @@ impl Scratch {
             Some((path, _)) => Stdio::from(File::create(path).map_err(io_error)?),
             None => Stdio::null(),
         };
+        if command.get_current_dir().is_none() {
+            command.current_dir(&*self.0);
+        }
         command
-            .current_dir(&*self.0)
             .stdin(input)
             .stdout(stdout_pipe)
             .stderr(File::create(&diagnostics).map_err(io_error)?);

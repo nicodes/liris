@@ -33140,6 +33140,12 @@ fn video_expression_queue_replays_revision_and_preserves_existing_outputs() {
     );
     let list = video(&["list-renders", PROJECT]);
     assert_eq!(list["jobs"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        video(&["remove-render", PROJECT, id]),
+        json!({"removed":id})
+    );
+    let list = video(&["list-renders", PROJECT]);
+    assert_eq!(list["jobs"].as_array().unwrap().len(), 2);
 }
 
 #[test]

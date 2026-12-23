@@ -496,6 +496,12 @@ impl CodecTools {
     ) -> Result<EpisodeMediaInspection, String> {
         let scratch = Scratch::with_timeout(LONG_TIMEOUT)?;
         let mut command = self.ffmpeg();
+        // FFmpeg cannot find the files of a playlist with a verbatim Windows path,
+        // such as `\\?\C:\film`. So it starts in the folder of the playlist.
+        let (Some(folder), Some(playlist)) = (playlist.parent(), playlist.file_name()) else {
+            return Err("Episode playlist needs a folder and a name".into());
+        };
+        command.current_dir(folder);
         let clock = length.clock;
         let n = clock.numerator;
         let d = clock.denominator;

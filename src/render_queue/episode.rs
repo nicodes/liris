@@ -559,6 +559,9 @@ impl EpisodeRenderQueue {
             return Err("Cancel the episode render before removing its job".into());
         }
         let retired = self.root.join(format!("removed-{id}"));
+        // Windows does not rename a folder with an open file. There, an open file
+        // of another program stops the rename too.
+        let state = (!cfg!(windows)).then_some(state);
         fs::rename(path, &retired).map_err(io_error)?;
         drop(state);
         fs::remove_dir_all(retired).map_err(io_error)
