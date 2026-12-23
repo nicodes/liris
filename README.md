@@ -5517,6 +5517,8 @@ liris video render-episode episode.json look.mp4 --draft true --from 12 --to 20
 liris video render-episode episode.json crossing.mp4
 ```
 
+The film goes into the folder of the project. Give its name, or a path to that folder.
+
 If the project does not find its recordings, add `--media-root DIR` with their folder.
 
 - `--draft true` gives half the width and height with fast compression. `--from` and `--to` are seconds of the film. Use them to look at your cut before you render all of it.

@@ -80,6 +80,8 @@ fn root_option() -> Value {
 }
 
 const RENDER_SYNTAX: &str = " [--draft true] [--from SECONDS] [--to SECONDS] [--burn-captions true|false] [--mastering true [--max-makeup-db N] [--aac-headroom-db N] [--recover-limiter-loss true]]";
+const FILM: &str =
+    "The film goes into the folder of the project. Give its name, or a path to that folder";
 const MASTERING: &str = "Mastering is off unless requested. It measures the full postmix PCM and uses the saved advisory targets for episodes up to 12 hours. The PCM report identifies capped gain, peak reduction and unmet targets. AAC headroom lowers the PCM peak ceiling before encoding. Recover limiter loss measures a bounded set of candidate gains before writing PCM, within the same makeup limit. Verify the resulting MP4 separately. If encoded peaks exceed the target, render a new filename with more headroom and verify again.";
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
@@ -93,7 +95,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         return Some(json!({
             "verb":verb,
             "syntax":format!("liris video {verb} PROJECT FILM.mp4{RENDER_SYNTAX} [--jobs N] [--media-root DIR] [--if-revision N]"),
-            "arguments":[argument("project", "project-file", true), argument("film", "local-mp4-basename", true)],
+            "arguments":[argument("project", "project-file", true), json!({"name":"film","type":"local-mp4-file","required":true,"note":FILM})],
             "options":options,
             "behavior":format!("Render the approved episode to an MP4 beside the project, in one command. Use --draft true, --from and --to to look at the film or at one part of it. If a full render stops, give the same command again: it continues after the last finished part. The answer names the job, which verify-episode-delivery and package-episode need. A draft or a part leaves no job. {MASTERING}"),
             "examples":[
@@ -105,7 +107,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     let (position, options, extra, behavior) = match verb {
         "queue-episode-render" => {
             let mut options = vec![
-                option("filename", "local-mp4-basename", true),
+                json!({"name":"--filename","type":"local-mp4-file","required":true,"note":FILM}),
                 option("if-revision", "nonnegative-integer", true),
             ];
             options.extend(render_options());
@@ -287,6 +289,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             let revision = flags.need("--if-revision")?;
             let filename: String = flags.need("--filename")?;
             flags.end()?;
+            let filename = film_name(path, &filename)?;
             let queue = EpisodeRenderQueue::new(path)?;
             return Ok(Some(
                 json!({"job":queue.enqueue(revision, &filename, options)?}),
@@ -318,6 +321,27 @@ fn open(project: &Path, given: Option<&Path>) -> Result<(u64, RecordingRoot)> {
     Ok((snapshot.revision, root))
 }
 
+/// The name of a film. A path is right only if it leads to the folder of the
+/// project, because the film always goes there.
+fn film_name(project: &Path, film: &str) -> Result<String> {
+    let path = Path::new(film);
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(film.into());
+    };
+    if folder.as_os_str().is_empty() {
+        return Ok(film.into());
+    }
+    let name = name.to_string_lossy();
+    let project = std::fs::canonicalize(project)
+        .map_err(|error| format!("Cannot open {}: {error}", project.display()))?;
+    if std::fs::canonicalize(folder).ok().as_deref() != project.parent() {
+        return Err(format!(
+            "{film} is not in the folder of the project. The film goes into that folder: give only the name, {name}"
+        ));
+    }
+    Ok(name.into_owned())
+}
+
 /// Queues and renders a film. Only a finished film leaves a job behind.
 fn render_film(path: &Path, film: &str, mut flags: Flags<'_>) -> Result<Value> {
     let options = flags.render_options()?;
@@ -325,6 +349,7 @@ fn render_film(path: &Path, film: &str, mut flags: Flags<'_>) -> Result<Value> {
     let given = flags.root();
     let revision: Option<u64> = flags.take("--if-revision")?;
     flags.end()?;
+    let film = &film_name(path, film)?;
     let (current, root) = open(path, given)?;
     let revision = revision.unwrap_or(current);
     let queue = EpisodeRenderQueue::new(path)?;

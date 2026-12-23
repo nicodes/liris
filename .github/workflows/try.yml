@@ -19,7 +19,8 @@ concurrency:
 
 env:
   # Development settings: ready sooner than the shipped build, and close to its speed.
-  CARGO_PROFILE_RELEASE_LTO: 'off'
+  # Do not use 'off' for a faster build: with 64 units it makes the pixel loops 3 to 8 times slower.
+  CARGO_PROFILE_RELEASE_LTO: 'false'
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 64
   CARGO_PROFILE_RELEASE_OPT_LEVEL: 2
   CARGO_PROFILE_TEST_DEBUG: 0
