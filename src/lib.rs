@@ -2614,7 +2614,8 @@ impl Change {
             | Self::DrawSelectionSet { .. }
             | Self::ObjectBlend { .. }
             | Self::EditDrawColors { .. }
-            | Self::EditPathEndpoints { .. } => None,
+            | Self::EditPathEndpoints { .. }
+            | Self::PlaceImage(_) => None,
         }
     }
 }
