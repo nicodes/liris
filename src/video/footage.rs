@@ -103,16 +103,9 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         None
     } else {
         let folders = root.map_or_else(|| file.media_folders(), |root| vec![root]);
-        match link(&before.document, &folders, recording)? {
-            Link::Saved(id) => {
-                placement.recording = id;
-                None
-            }
-            Link::New(source) => {
-                placement.recording.clone_from(&source.source().id);
-                Some(source)
-            }
-        }
+        let (id, source) = link(&before.document, &folders, recording)?;
+        placement.recording = id;
+        source
     };
     let saved = file
         .update(
@@ -129,13 +122,13 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
     Ok(Some(result))
 }
 
-enum Link {
-    Saved(String),
-    New(PreparedRecording),
-}
-
+/// The ID of the recording at a path, and its link if it is new to the project.
 /// Accepts a path below a media folder, or any path to a file inside one.
-fn link(document: &Document, folders: &[PathBuf], recording: &str) -> Result<Link> {
+fn link(
+    document: &Document,
+    folders: &[PathBuf],
+    recording: &str,
+) -> Result<(String, Option<PreparedRecording>)> {
     let given = Path::new(recording);
     if !given.extension().is_some_and(|extension| {
         extension.eq_ignore_ascii_case("mp4") || extension.eq_ignore_ascii_case("mov")
@@ -177,11 +170,11 @@ fn link(document: &Document, folders: &[PathBuf], recording: &str) -> Result<Lin
             .iter()
             .find(|source| source.path == path)
         {
-            return Ok(Link::Saved(saved.id.clone()));
+            return Ok((saved.id.clone(), None));
         }
-        return RecordingRoot::new(&folder)?
-            .prepare_with_id(&path, &fresh_id(document, &inside))
-            .map(Link::New);
+        let id = fresh_id(document, &inside);
+        let source = RecordingRoot::new(&folder)?.prepare_with_id(&path, &id)?;
+        return Ok((id, Some(source)));
     }
     Err(format!(
         "{recording:?} is not in the media folder {}. Move the file there, or pass --media-root DIR",

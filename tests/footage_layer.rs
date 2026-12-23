@@ -290,6 +290,8 @@ fn footage_follows_cuts_masks_and_compositions() {
 
     // The same clip and mask inside a composition that starts at frame 40.
     space.video(&["undo", "edit.json"]);
+    space.video(&["delete", "edit.json", "second"]);
+    space.video(&["delete", "edit.json", "slow"]);
     space.video(&[
         "precompose",
         "edit.json",
