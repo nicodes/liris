@@ -1,0 +1,75 @@
+# Build and test a branch on demand, before its pull request is ready.
+#   gh workflow run try.yml --ref BRANCH -f tests='sculpt'
+#   gh run download RUN_ID --name liris-linux
+name: try
+run-name: try ${{ github.ref_name }}${{ inputs.tests != '' && format(' ({0})', inputs.tests) || '' }}
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: Test name filter for cargo test, "all", or empty to skip the tests
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Development settings: ready sooner than the shipped build, and close to its speed.
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 64
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: 2
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  program:
+    name: Program
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.akros
+        with:
+          cache: cargo
+      - name: Setup
+        run: mise run setup
+      - name: Build
+        run: mise run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: liris-linux
+          path: .artifacts/build/liris
+          if-no-files-found: error
+          retention-days: 3
+
+  tests:
+    name: Tests
+    if: inputs.tests != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.akros
+        with:
+          cache: cargo
+      - name: Setup
+        run: mise run setup
+      - name: Test
+        env:
+          FILTER: ${{ inputs.tests }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ $FILTER == all ]]; then FILTER=''; fi
+          mise exec -- cargo test --locked --workspace -- ${FILTER:+"$FILTER"}
