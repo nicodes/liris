@@ -440,7 +440,8 @@ fn an_export_never_replaces_a_recording_of_its_project() {
 }
 
 /// Half a second of one red, 1280 pixels wide. `matrix` is an FFmpeg filter that writes it.
-fn red(space: &Workspace, ffmpeg: &Path, name: &str, matrix: &str) {
+/// Older FFmpeg versions write a tag only if x264 gets it by name.
+fn red(space: &Workspace, ffmpeg: &Path, name: &str, matrix: &str, tag: &str) {
     let output = Command::new(ffmpeg)
         .args(["-v", "error", "-f", "lavfi", "-i"])
         .arg(format!(
@@ -448,6 +449,7 @@ fn red(space: &Workspace, ffmpeg: &Path, name: &str, matrix: &str) {
         ))
         .args(["-f", "lavfi", "-t", "0.5", "-i", "sine=sample_rate=48000"])
         .args(["-c:v", "libx264", "-crf", "4", "-c:a", "aac"])
+        .args(["-x264-params", tag])
         .arg(space.0.join(name))
         .output()
         .unwrap();
@@ -467,18 +469,20 @@ fn a_recording_has_the_same_colors_in_a_layer_and_in_an_episode() {
         return;
     };
     // What FFmpeg writes from pictures, and a file that lost its tag.
-    red(&space, &ffmpeg, "plain.mp4", "format=yuv420p");
+    red(&space, &ffmpeg, "plain.mp4", "format=yuv420p", "");
     red(
         &space,
         &ffmpeg,
         "lost.mp4",
         "scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=unknown",
+        "",
     );
     red(
         &space,
         &ffmpeg,
         "tagged.mp4",
-        "scale=out_color_matrix=bt709,format=yuv420p",
+        "scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=unknown",
+        "colormatrix=bt709",
     );
     let mut films = 0;
     let mut colors = |file: &str, matrix: &str| {
@@ -535,7 +539,7 @@ fn the_matrix_of_a_linked_recording_changes_with_a_command_or_a_plan() {
     let Some((space, ffmpeg)) = Workspace::new() else {
         return;
     };
-    red(&space, &ffmpeg, "red.mp4", "format=yuv420p");
+    red(&space, &ffmpeg, "red.mp4", "format=yuv420p", "");
     let build = |recording: Value| {
         let plan = json!({
             "width":80,"height":40,"fps":30,"recordings":{"red":recording},
