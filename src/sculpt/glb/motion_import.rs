@@ -377,7 +377,7 @@ impl Document {
                 root.node_label(index)
             ));
         }
-        let opened = model::open(&root, bin, skipped)?;
+        let opened = model::open(&root, bin, skipped, None)?;
         let mut doc = opened.document;
         let ids = opened
             .ids

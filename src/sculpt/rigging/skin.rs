@@ -83,6 +83,10 @@ pub(super) fn validate(
     {
         return Err("Root skin weights require the rig's root bone".into());
     }
+    // This runs for each saved revision when a project opens, so it must be quick.
+    if binding.weights.is_empty() {
+        return Ok(());
+    }
     let count = weld(mesh).vertices.len();
     for (&vertex, influences) in &binding.weights {
         if vertex as usize >= count || influences.is_empty() || influences.len() > 4 {

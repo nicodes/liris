@@ -519,7 +519,7 @@ impl MeshBuilder {
 }
 
 /// The longest start of `text` with at most `limit` bytes.
-pub(super) fn clip(text: &str, limit: usize) -> &str {
+pub(in crate::sculpt) fn clip(text: &str, limit: usize) -> &str {
     let end = (0..=limit.min(text.len()))
         .rev()
         .find(|&end| text.is_char_boundary(end))

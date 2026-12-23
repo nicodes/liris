@@ -22,7 +22,7 @@ mod scene;
 use super::atlas::{self, Atlas};
 pub use animated::{AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary};
 pub use character::{AddedClip, AddedClips, ClipPlacement};
-pub(super) use import::linear_to_srgb;
+pub(super) use import::{clip, linear_to_srgb};
 pub(super) use model::object_id;
 pub use model::{GlbPlacement, ModelClip, ModelObject, ModelReport};
 pub use read::SkippedFeature;
@@ -741,7 +741,7 @@ mod tests {
         assert_eq!(report.duration_numerator, 4004);
         assert_eq!(report.editable_keys, 4);
         assert!(Document::from_animated_scene_glb(&export.bytes, Some(24.0)).is_err());
-        let (still, model) = Document::from_glb_with_report(&export.bytes).unwrap();
+        let (still, model) = Document::from_glb_with_report(&export.bytes, None).unwrap();
         assert!(still.sculpt_animation().is_none());
         assert_eq!(model.clips.len(), 1);
         let imported: Document =

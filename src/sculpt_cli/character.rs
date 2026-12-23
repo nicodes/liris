@@ -39,16 +39,19 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             ]),
         ),
         "attach" => (
-            "CHILD --bone NAME [--to ID] [--keep-world] [--if-revision N]",
-            vec![argument("child", "sculpt-object-id", true)],
+            "OBJECT|MODEL --bone NAME [--to ID] [--keep-world] [--if-revision N]",
+            vec![argument("child", "sculpt-object-id-or-model-name", true)],
             vec![
                 option("bone", "bone-name-or-id", true),
                 option("to", "sculpt-object-id", false),
                 option("keep-world", "flag", false),
                 revision(),
             ],
-            "Hangs an object on a bone, such as a sword on a hand. The object follows every pose. Its origin goes to the bone and its transform counts from there. Change it with edit-scene transform. --keep-world leaves the object where it is now. Use edit-scene reparent with a null parent to take it off. read-rig lists the bones.",
-            json!(["liris sculpt attach hero.json sword --bone hand.R"]),
+            "Hangs an object on a bone, such as a sword on a hand. The object follows every pose. A model with several parts, such as blade and handle, has the name of its file: use that name to hang all parts together. In read-scene this name is the collection. The origin goes to the bone and the transform counts from there. Change it with edit-scene transform. --keep-world leaves the objects where they are now. Use edit-scene reparent with a null parent to take an object off. read-rig lists the bones.",
+            json!([
+                "liris sculpt place hero.json sword.glb",
+                "liris sculpt attach hero.json sword --bone hand.R"
+            ]),
         ),
         _ => return None,
     };
@@ -251,21 +254,59 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             let bone = flags
                 .get("--bone")
                 .ok_or("Name the bone with --bone. read-rig lists the bones.")?;
+            let parts = document.sculpt_model_parts(subject)?;
             let parent = document.sculpt_rigged_object(flags.get("--to"))?;
+            let operations: Vec<_> = parts
+                .iter()
+                .map(|id| {
+                    json!({"action":"reparent","id":id,"parent":parent,"bone":bone,
+                        "keep_world":flags.has("--keep-world")})
+                })
+                .collect();
             let saved = save(
                 &file,
                 revision,
-                json!({"op":"sculpt_scene","edit":{"operations":[{
-                    "action":"reparent","id":subject,"parent":parent,"bone":bone,
-                    "keep_world":flags.has("--keep-world")}]}}),
+                json!({"op":"sculpt_scene","edit":{"operations":operations}}),
             )?;
             let scene = saved.document.inspect_sculpt_scene()?;
-            let child = scene.objects.iter().find(|object| object.id == subject);
-            Ok(Some(json!({
-                "action":verb,"object":subject,"parent":parent,
-                "bone":child.and_then(|child| child.bone),
-                "local":child.map(|child| child.local),"revision":saved.revision,
-            })))
+            let attached = || {
+                scene
+                    .objects
+                    .iter()
+                    .filter(|item| parts.contains(&item.id.into()))
+            };
+            let objects: Vec<_> = attached()
+                .map(|object| json!({"id":object.id,"local":object.local}))
+                .collect();
+            let first = attached().next();
+            let mut result = json!({
+                "action":verb,"objects":objects,"parent":parent,
+                "bone":first.and_then(|object| object.bone),"revision":saved.revision,
+            });
+            // One part of a model alone is rarely meant, so say what stays behind.
+            if let Some(model) = first.and_then(|object| object.collection)
+                && model != subject
+            {
+                let left: Vec<_> = saved
+                    .document
+                    .sculpt_model_parts(model)?
+                    .into_iter()
+                    .filter(|id| {
+                        let place = |id: &str| {
+                            let object = scene.objects.iter().find(|object| object.id == id);
+                            object.map(|object| (object.parent, object.bone))
+                        };
+                        place(id) != place(subject)
+                    })
+                    .collect();
+                if !left.is_empty() {
+                    result["not_attached"] = json!(left);
+                    result["hint"] = json!(format!(
+                        "{subject:?} is a part of the model {model:?}. Use the name of the model to attach all its parts."
+                    ));
+                }
+            }
+            Ok(Some(result))
         }
     }
 }

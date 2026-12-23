@@ -7,7 +7,7 @@ use std::{
 use serde::Serialize;
 
 use super::{
-    character::{Character, characters, clips, skin_data},
+    character::{Character, characters, clean_name, clips, skin_data},
     import::{MeshBuilder, ModelFile, clip},
     read::{self, Root, Skipped, SkippedFeature},
     scene::read_local_transform,
@@ -54,6 +54,9 @@ pub struct ModelClip {
 pub struct ModelReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generator: Option<String>,
+    /// The name for all objects together, if there are several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub object_count: usize,
     /// The first objects. `read-scene` lists all of them.
     pub objects: Vec<ModelObject>,
@@ -211,19 +214,10 @@ pub(in crate::sculpt) fn object_id(name: &str, used: &mut BTreeSet<String>) -> S
 }
 
 fn object_name(name: Option<&str>, number: usize) -> String {
-    let name: String = name
-        .unwrap_or_default()
-        .chars()
-        .filter(|letter| !letter.is_control())
-        .collect();
-    let name = clip(name.trim(), 128).trim_end();
-    if name.is_empty() && number == 1 {
-        "Object".into()
-    } else if name.is_empty() {
-        format!("Object {number}")
-    } else {
-        name.into()
-    }
+    clean_name(name).unwrap_or_else(|| match number {
+        1 => "Object".into(),
+        _ => format!("Object {number}"),
+    })
 }
 
 /// The opened scene and the object id of each node that has one.
@@ -234,19 +228,22 @@ pub(super) struct Opened {
 }
 
 /// Collects the objects of a file, with all their pictures and sizes.
-struct Objects {
+struct Objects<'a> {
     document: Document,
     assets: Assets,
     used: BTreeSet<String>,
+    /// The id for the only object of a file, or for its only character.
+    file_id: Option<&'a str>,
     list: Vec<ImportedSceneMesh>,
     vertices: usize,
     triangles: usize,
 }
 
-impl Objects {
+impl Objects<'_> {
     fn add(
         &mut self,
         builder: MeshBuilder,
+        id: Option<&str>,
         name: Option<&str>,
         at: &str,
     ) -> Result<&mut ImportedSceneMesh, String> {
@@ -266,8 +263,9 @@ impl Objects {
             .merge(&std::mem::take(&mut self.document.assets));
         let name = object_name(name, self.list.len() + 1);
         self.list.push(ImportedSceneMesh {
-            id: object_id(&name, &mut self.used),
+            id: object_id(id.unwrap_or(&name), &mut self.used),
             name,
+            collection: None,
             parent: None,
             bone: None,
             local: SceneTransform::default(),
@@ -280,7 +278,7 @@ impl Objects {
 /// Adds a character as one object. Returns its id.
 fn add_character(
     file: &mut ModelFile<'_>,
-    objects: &mut Objects,
+    objects: &mut Objects<'_>,
     mut character: Character,
 ) -> Result<Option<String>, String> {
     let root = file.root;
@@ -296,7 +294,9 @@ fn add_character(
     }
     let weights = builder.take_weights();
     let first = character.meshes[0];
+    let file_id = objects.file_id;
     let name = match character.meshes.as_slice() {
+        _ if file_id.is_some() => file_id,
         [only] => {
             let node = &root.nodes[*only];
             let mesh = node.mesh.and_then(|mesh| root.meshes[mesh].name.as_deref());
@@ -306,6 +306,7 @@ fn add_character(
     };
     let added = objects.add(
         builder,
+        file_id,
         Some(name.unwrap_or("Character")),
         &root.node_label(first),
     )?;
@@ -321,7 +322,14 @@ fn add_character(
     Ok(Some(id))
 }
 
-pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opened, String> {
+/// Opens the default scene. `file` is the name of the file without its ending.
+pub(super) fn open(
+    root: &Root,
+    binary: &[u8],
+    skipped: Skipped,
+    file_name: Option<&str>,
+) -> Result<Opened, String> {
+    let file_name = clean_name(file_name);
     let mut file = ModelFile::new(root, binary, skipped);
     let mut document = Document::new(1920, 1080)?;
     let assets = std::mem::take(&mut document.assets);
@@ -329,6 +337,7 @@ pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opene
         document,
         assets,
         used: BTreeSet::new(),
+        file_id: None,
         list: Vec::new(),
         vertices: 0,
         triangles: 0,
@@ -336,7 +345,11 @@ pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opene
     let tree = hierarchy(root, binary, &mut file.skipped)?;
     let mut rigged = Vec::new();
     let mut carriers = BTreeMap::new();
-    for character in characters(root, &tree)? {
+    let characters = characters(root, &tree)?;
+    if characters.len() == 1 {
+        objects.file_id = file_name.as_deref();
+    }
+    for character in characters {
         let bones = character.carriers.clone();
         if let Some(id) = add_character(&mut file, &mut objects, character)? {
             carriers.extend(
@@ -357,6 +370,9 @@ pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opene
             ),
         });
     }
+    objects.file_id = file_name
+        .as_deref()
+        .filter(|_| parts.len() == 1 && rigged.is_empty());
     let mut ids = vec![None; root.nodes.len()];
     let mut empty = vec![None; root.nodes.len()];
     for part in parts {
@@ -377,7 +393,8 @@ pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opene
             continue;
         }
         let name = node.name.as_deref().or(root.meshes[mesh].name.as_deref());
-        let added = objects.add(builder, name, &root.node_label(part.node))?;
+        let id = objects.file_id;
+        let added = objects.add(builder, id, name, &root.node_label(part.node))?;
         added.local = local;
         match holder {
             Holder::Scene => {}
@@ -393,13 +410,17 @@ pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opene
     let Objects {
         mut document,
         assets,
-        list: objects,
+        list: mut objects,
         vertices,
         triangles,
         ..
     } = objects;
     if objects.is_empty() {
         return Err("The GLB has no triangles to show".into());
+    }
+    let model = file_name.filter(|_| objects.len() > 1);
+    for object in &mut objects {
+        object.collection.clone_from(&model);
     }
     let textures: Vec<_> = objects
         .iter()
@@ -469,6 +490,7 @@ pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opene
     document.refresh_texture_assets()?;
     let report = ModelReport {
         generator: root.generator.clone(),
+        model,
         object_count,
         objects: listed,
         vertices,
@@ -487,11 +509,12 @@ pub(super) fn open(root: &Root, binary: &[u8], skipped: Skipped) -> Result<Opene
 }
 
 impl GlbPlacement {
-    pub(crate) fn new(bytes: &[u8]) -> Result<Self, String> {
+    /// `name` is the name of the file without its ending, if there is a file.
+    pub(crate) fn new(bytes: &[u8], name: Option<&str>) -> Result<Self, String> {
         let (root, binary, skipped) = read::read(bytes)?;
         let Opened {
             document, report, ..
-        } = open(&root, binary, skipped)?;
+        } = open(&root, binary, skipped, name)?;
         Ok(Self { document, report })
     }
 
@@ -503,12 +526,16 @@ impl GlbPlacement {
 impl Document {
     /// Opens a self-contained binary glTF model as a new Sculpt project.
     pub fn from_glb(bytes: &[u8]) -> Result<Self, String> {
-        Self::from_glb_with_report(bytes).map(|(document, _)| document)
+        Self::from_glb_with_report(bytes, None).map(|(document, _)| document)
     }
 
     /// Opens a model and reports its objects and what Sculpt does not show.
-    pub fn from_glb_with_report(bytes: &[u8]) -> Result<(Self, ModelReport), String> {
-        GlbPlacement::new(bytes).map(|model| (model.document, model.report))
+    /// `name` is the name of the file without its ending.
+    pub fn from_glb_with_report(
+        bytes: &[u8],
+        name: Option<&str>,
+    ) -> Result<(Self, ModelReport), String> {
+        GlbPlacement::new(bytes, name).map(|model| (model.document, model.report))
     }
 
     /// Adds a model to the scene, beside the objects that are already there.

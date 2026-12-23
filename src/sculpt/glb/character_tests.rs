@@ -163,7 +163,7 @@ fn assert_near(found: [[f64; 3]; 2], expected: [[f64; 3]; 2]) {
 #[test]
 fn sculpt_opens_a_character_with_its_weights_clips_and_carried_parts() {
     let glb = leg_with(|_| {});
-    let (mut document, report) = Document::from_glb_with_report(&glb).unwrap();
+    let (mut document, report) = Document::from_glb_with_report(&glb, None).unwrap();
     let report = serde_json::to_value(report).unwrap();
     assert_eq!(report["object_count"], 2);
     assert_eq!(report["objects"][0]["id"], "leg");
@@ -364,6 +364,113 @@ fn sculpt_objects_can_hang_from_a_bone_and_come_off_again() {
         error.contains("has no skeleton, but the object hangs"),
         "{error}"
     );
+}
+
+/// Two equal triangles, one on each bone. The clip `Close` lays one on the other.
+fn shutter() -> Vec<u8> {
+    let mut file = File::default();
+    let half = |low: f32| [[0.0, low, 0.0], [0.5, low, 0.0], [0.0, low + 0.5, 0.0]];
+    let position = file.floats("VEC3", &[half(0.0), half(1.0)].concat());
+    let normal = file.floats("VEC3", &[[0.0, 0.0, 1.0]; 6]);
+    let uv = file.floats("VEC2", &[[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]].repeat(2));
+    let joints = [[0_u8, 0, 0, 0]; 3]
+        .into_iter()
+        .chain([[1, 0, 0, 0]; 3])
+        .flatten()
+        .collect::<Vec<_>>();
+    let joints = file.add("VEC4", 5121, 4, 1, &joints);
+    let weights = file.floats("VEC4", &[[1.0, 0.0, 0.0, 0.0]; 6]);
+    let binds = bind(&mut file, 1.0);
+    let times = file.floats("SCALAR", &[[0.0], [1.0]]);
+    let slide = file.floats("VEC3", &[[0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]);
+    file.root = json!({
+        "scene":0,"scenes":[{"nodes":[0]}],
+        "nodes":[
+            {"name":"Rig","children":[1,3]},
+            {"name":"Frame","children":[2]},
+            {"name":"Slide","translation":[0,1,0]},
+            {"name":"Shutter","mesh":0,"skin":0}
+        ],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":position,"NORMAL":normal,
+            "TEXCOORD_0":uv,"JOINTS_0":joints,"WEIGHTS_0":weights}}]}],
+        "skins":[{"joints":[1,2],"inverseBindMatrices":binds}],
+        "animations":[{"name":"Close",
+            "channels":[{"sampler":0,"target":{"node":2,"path":"translation"}}],
+            "samplers":[{"input":times,"output":slide}]}]
+    });
+    file.finish()
+}
+
+#[test]
+fn sculpt_shows_a_pose_that_makes_vertices_equal() {
+    let (mut document, _) = Document::from_glb_with_report(&shutter(), Some("leg")).unwrap();
+    let options = SculptRenderOptions::default();
+    let vertices = |document: &Document| {
+        document
+            .with_sculpt_evaluation(|scene| Ok(scene.sculpt_object_mesh("leg")?.positions.len()))
+            .unwrap()
+    };
+    assert_eq!(vertices(&document), 6);
+    pose(
+        &mut document,
+        json!([{"action":"set_clip","clip":"Close","seconds":1.0}]),
+    )
+    .unwrap();
+    assert_eq!(vertices(&document), 3);
+    assert_near(bounds(&document, "leg"), [[0.0, 0.0, 0.0], [0.5, 0.5, 0.0]]);
+    document.render_mesh_png(&options).unwrap();
+    // The project keeps the mesh at rest, so another moment shows all of it again.
+    let saved = serde_json::to_vec(&document).unwrap();
+    let mut reopened: Document = serde_json::from_slice(&saved).unwrap();
+    pose(&mut reopened, json!([{"action":"clear_clip"}])).unwrap();
+    assert_eq!(vertices(&reopened), 6);
+}
+
+#[test]
+fn sculpt_names_a_model_after_its_file() {
+    let ids = |document: &Document| -> Vec<String> {
+        let scene = document.inspect_sculpt_scene().unwrap();
+        let objects = scene.objects.iter();
+        objects.map(|object| object.id.to_owned()).collect()
+    };
+    let directory = std::env::temp_dir();
+    let path = directory.join(format!("liris-test-names-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let file = ProjectFile::new(&path);
+    let glb = leg_with(|_| {});
+    let (document, report) = Document::from_glb_with_report(&glb, Some("Left Leg")).unwrap();
+    assert_eq!(report.model.as_deref(), Some("Left Leg"));
+    assert_eq!(ids(&document), ["left-leg", "knife"]);
+    file.create(document).unwrap();
+    // The same skeleton from another file, and then the same file again.
+    for (revision, name) in ["right-leg", "right-leg"].into_iter().enumerate() {
+        let edit = ProjectEdit::place_glb(&glb, Some(name)).unwrap();
+        file.update(Some(revision as u64), edit).unwrap();
+    }
+    let document = file.read().unwrap().document;
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        ids(&document),
+        [
+            "left-leg",
+            "knife",
+            "right-leg",
+            "knife-2",
+            "right-leg-2",
+            "knife-3"
+        ]
+    );
+    // The knife hangs from the leg, so the leg alone moves the whole model.
+    let parts = |name| document.sculpt_model_parts(name);
+    assert_eq!(parts("Left Leg").unwrap(), ["left-leg"]);
+    assert_eq!(parts("right-leg-2").unwrap(), ["right-leg-2"]);
+    assert_eq!(parts("knife").unwrap(), ["knife"]);
+    let error = parts("boot").unwrap_err();
+    assert!(
+        error.contains(r#"no object "boot". It has "left-leg""#),
+        "{error}"
+    );
+    assert!(error.contains(r#"the models "Left Leg""#), "{error}");
 }
 
 #[test]

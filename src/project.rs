@@ -2200,8 +2200,9 @@ impl ProjectEdit {
     }
 
     /// Prepares a binary glTF model. Its objects join the scene of the project.
-    pub fn place_glb(bytes: &[u8]) -> Result<Self, ProjectError> {
-        GlbPlacement::new(bytes)
+    /// `name` is the name of the file without its ending.
+    pub fn place_glb(bytes: &[u8], name: Option<&str>) -> Result<Self, ProjectError> {
+        GlbPlacement::new(bytes, name)
             .map(|model| Self::PlaceGlb(Box::new(model)))
             .map_err(ProjectError::InvalidEdit)
     }

@@ -7666,6 +7666,12 @@ fn run() -> Result<Option<Value>> {
                 added
             });
         result["objects"] = added.collect();
+        // Several objects also have the name of their model, which can be new.
+        if let Some(object) = scene.objects.iter().find(|item| !known.contains(item.id))
+            && let Some(model) = object.collection
+        {
+            result["model"] = json!(model);
+        }
     }
     if workspace == Workspace::Sculpt && op == "edit-scene" {
         result["scene"] = json!(saved.document.inspect_sculpt_scene()?);

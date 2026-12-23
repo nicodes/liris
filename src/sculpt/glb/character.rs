@@ -63,7 +63,7 @@ fn node_names(root: &Root) -> Vec<String> {
         .collect()
 }
 
-fn clean_name(name: Option<&str>) -> Option<String> {
+pub(super) fn clean_name(name: Option<&str>) -> Option<String> {
     let name: String = name?
         .chars()
         .filter(|letter| !letter.is_control())

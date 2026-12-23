@@ -6,6 +6,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::geometry::{GeometryGraph, GeometryRecipe};
+use super::rigging::quoted_list;
 use super::{
     Bounds, Document, EvaluatedMesh, MAX_COORD, MeshAsset, Point, Sculpt, bounded, cross, dot,
     normalize, sub,
@@ -705,6 +706,8 @@ impl<'a> ObjectGeometry<'a> {
 pub(super) struct ImportedSceneMesh {
     pub(super) id: String,
     pub(super) name: String,
+    /// The name of the model that the object is a part of.
+    pub(super) collection: Option<String>,
     pub(super) parent: Option<String>,
     pub(super) bone: Option<String>,
     pub(super) local: SceneTransform,
@@ -726,6 +729,7 @@ impl Document {
                 &mut self.sculpt,
             );
             let added = scene.objects.last_mut().expect("just pushed");
+            added.collection = object.collection;
             added.parent = object.parent;
             added.bone = object.bone;
         }
@@ -750,7 +754,26 @@ impl Document {
             .iter()
             .map(|item| (item.id.clone(), super::glb::object_id(&item.id, &mut used)))
             .collect();
+        let mut models: BTreeSet<_> = scene
+            .objects
+            .iter()
+            .filter_map(|item| item.collection.clone())
+            .collect();
+        let mut names: BTreeMap<String, String> = BTreeMap::new();
         for mut object in Arc::unwrap_or_clone(added).objects {
+            // A second model with the same name stays a model of its own.
+            object.collection = object.collection.map(|name| {
+                let unique = names.entry(name).or_insert_with_key(|name| {
+                    let mut unique = name.clone();
+                    let mut number = 2;
+                    while !models.insert(unique.clone()) {
+                        unique = format!("{}-{number}", super::glb::clip(name, 120));
+                        number += 1;
+                    }
+                    unique
+                });
+                unique.clone()
+            });
             let sculpt = object
                 .parked
                 .take()
@@ -771,6 +794,45 @@ impl Document {
         self.sculpt_scene = Some(Arc::new(scene));
         self.validate_sculpt_scene()?;
         self.refresh_texture_assets()
+    }
+
+    /// The objects that move together when somebody moves `name`: all parts of
+    /// a model or collection, without those that hang from another part, or
+    /// the one object with that id.
+    pub fn sculpt_model_parts(&self, name: &str) -> Result<Vec<String>, String> {
+        let scene = self.inspect_sculpt_scene()?;
+        let inside: BTreeSet<_> = scene
+            .objects
+            .iter()
+            .filter(|object| object.collection == Some(name))
+            .map(|object| object.id)
+            .collect();
+        let hangs_inside = |parent: Option<&str>| parent.is_some_and(|id| inside.contains(id));
+        let parts: Vec<_> = scene
+            .objects
+            .iter()
+            .filter(|object| inside.contains(object.id) && !hangs_inside(object.parent))
+            .map(|object| object.id.to_owned())
+            .collect();
+        if !parts.is_empty() {
+            return Ok(parts);
+        }
+        if scene.objects.iter().any(|object| object.id == name) {
+            return Ok(vec![name.to_owned()]);
+        }
+        let models: BTreeSet<_> = scene
+            .objects
+            .iter()
+            .filter_map(|object| object.collection)
+            .collect();
+        let mut message = format!(
+            "The scene has no object {name:?}. It has {}",
+            quoted_list(scene.objects.iter().map(|object| object.id))
+        );
+        if !models.is_empty() {
+            message += &format!(", and the models {}", quoted_list(models.into_iter()));
+        }
+        Err(message)
     }
 
     pub(super) fn sculpt_scene_bounds(&self) -> Result<SceneBounds, String> {
