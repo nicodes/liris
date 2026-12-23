@@ -1,8 +1,4 @@
-use std::{
-    fs,
-    io::{self, Write},
-    path::Path,
-};
+use std::{fs, io::Write, path::Path};
 
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
@@ -11,7 +7,7 @@ use crate::{
     bounded_output::LimitedOutput,
 };
 
-use super::{ProjectError, Snapshot, optional_metadata, storage, store};
+use super::{ProjectError, Snapshot, export_exists, optional_metadata, storage, store};
 
 impl Snapshot {
     /// Reviews a numbered collection against this immutable revision and an optional CLI destination.

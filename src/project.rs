@@ -5111,34 +5111,60 @@ impl ProjectFile {
         decode_project(&bytes)
     }
 
-    pub(crate) fn lock(&self) -> Result<File, ProjectError> {
+    pub(crate) fn lock(&self) -> Result<ProjectLock, ProjectError> {
         self.lock_with(File::lock)
     }
 
-    pub(crate) fn try_lock(&self) -> Result<File, ProjectError> {
+    pub(crate) fn try_lock(&self) -> Result<ProjectLock, ProjectError> {
         self.lock_with(|file| file.try_lock().map_err(Into::into))
     }
 
     fn lock_with(
         &self,
-        acquire: impl FnOnce(&File) -> io::Result<()>,
-    ) -> Result<File, ProjectError> {
+        acquire: impl Fn(&File) -> io::Result<()>,
+    ) -> Result<ProjectLock, ProjectError> {
         project_metadata(&self.path)?;
         let path = sibling(&self.path, ".liris-lock")?;
-        lock_metadata(&path)?;
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(storage("open lock", &path))?;
-        // Check the opened entry before locking it. Cooperating writers never
-        // remove this sibling, so replacing the project leaves the lock stable.
-        verify_lock_path(&file, &path)?;
-        acquire(&file).map_err(storage("lock", &path))?;
-        verify_lock_path(&file, &path)?;
-        Ok(file)
+        // The holder removes the lock file at the end. A writer that waited for it then holds a
+        // file without a name and tries again with the file that has the name now.
+        for _ in 0..MAX_LOCK_ATTEMPTS {
+            lock_metadata(&path)?;
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+                .map_err(storage("open lock", &path))?;
+            // Never lock an entry that is not the regular file at this path.
+            if !is_lock_path(&file, &path)? {
+                continue;
+            }
+            acquire(&file).map_err(storage("lock", &path))?;
+            if is_lock_path(&file, &path)? {
+                return Ok(ProjectLock { file, path });
+            }
+        }
+        Err(ProjectError::InvalidPath(
+            "Project lock changed while opening it",
+        ))
+    }
+}
+
+const MAX_LOCK_ATTEMPTS: usize = 1000;
+
+/// The right to change a project. Its file exists only while a command holds it.
+pub(crate) struct ProjectLock {
+    file: File,
+    path: PathBuf,
+}
+
+impl Drop for ProjectLock {
+    fn drop(&mut self) {
+        // Another system refuses to remove an open file, so its lock file stays.
+        if cfg!(unix) && is_lock_path(&self.file, &self.path).unwrap_or(false) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -5518,17 +5544,12 @@ fn lock_metadata(path: &Path) -> Result<Option<Metadata>, ProjectError> {
     Ok(metadata)
 }
 
-fn verify_lock_path(file: &File, path: &Path) -> Result<(), ProjectError> {
+fn is_lock_path(file: &File, path: &Path) -> Result<bool, ProjectError> {
     let opened = file.metadata().map_err(storage("inspect lock", path))?;
-    let current = lock_metadata(path)?.ok_or(ProjectError::InvalidPath(
-        "Project lock changed while opening it",
-    ))?;
-    if !opened.is_file() || !same_file(&opened, &current) {
-        return Err(ProjectError::InvalidPath(
-            "Project lock changed while opening it",
-        ));
-    }
-    Ok(())
+    let Some(current) = lock_metadata(path)? else {
+        return Ok(false);
+    };
+    Ok(opened.is_file() && same_file(&opened, &current))
 }
 
 /// Whether an export must stop, because it would replace something.
@@ -8306,7 +8327,7 @@ pub(crate) mod tests {
         let lock = directory.0.join("drawing.json.liris-lock");
         let file = ProjectFile::new(&path);
         file.create(Document::new(40, 30).unwrap()).unwrap();
-        fs::remove_file(&lock).unwrap();
+        assert!(!lock.exists(), "a finished command leaves no lock file");
         std::os::unix::fs::symlink(&target, &lock).unwrap();
 
         for target_exists in [false, true] {

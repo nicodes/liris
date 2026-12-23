@@ -6,27 +6,45 @@
 use std::{
     fs::{self, File},
     io::{self, BufReader},
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use serde::{Deserialize, de::IgnoredAny};
 
-static REPLACE: AtomicBool = AtomicBool::new(false);
+/// The existing files that the command names, one entry for each mention.
+static NAMED: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
-/// Allows exports of this process to replace existing files.
-pub fn allow_replacing_exports() {
-    REPLACE.store(true, Ordering::Relaxed);
+/// Allows exports of this process to replace existing files. `words` are the words of its command.
+pub fn allow_replacing_exports(words: &[String]) {
+    let _ = NAMED.set(named_files(words));
+}
+
+fn named_files(words: &[String]) -> Vec<PathBuf> {
+    words
+        .iter()
+        .filter_map(|word| fs::canonicalize(word).ok())
+        .collect()
 }
 
 pub(crate) fn is_allowed() -> bool {
-    REPLACE.load(Ordering::Relaxed)
+    NAMED.get().is_some()
+}
+
+/// Whether the command names this file as its output and also as something to read.
+fn is_source(path: &Path, named: &[PathBuf]) -> bool {
+    fs::canonicalize(path)
+        .is_ok_and(|path| named.iter().filter(|named| **named == path).count() > 1)
 }
 
 pub(crate) fn exists_message(path: &Path) -> String {
     let name = path.display();
     if is_project(path).unwrap_or(false) {
         format!("{name} is a Liris project, and an export cannot replace it. Choose another name")
+    } else if NAMED.get().is_some_and(|named| is_source(path, named)) {
+        format!(
+            "{name} is a source of this command, and its export cannot replace it. Choose another name"
+        )
     } else if !is_allowed() && path.is_file() {
         format!("{name} already exists. Add --overwrite true to replace it")
     } else {
@@ -35,7 +53,10 @@ pub(crate) fn exists_message(path: &Path) -> String {
 }
 
 fn may_replace(path: &Path, allowed: bool) -> io::Result<bool> {
-    Ok(allowed && fs::symlink_metadata(path)?.is_file() && !is_project(path)?)
+    Ok(allowed
+        && fs::symlink_metadata(path)?.is_file()
+        && !NAMED.get().is_some_and(|named| is_source(path, named))
+        && !is_project(path)?)
 }
 
 fn is_project(path: &Path) -> io::Result<bool> {
@@ -103,6 +124,16 @@ mod tests {
         assert!(!is_taken_unless(&at("mix.wav"), true).unwrap());
         publish_unless(&at("new"), &at("mix.wav"), true).unwrap();
         assert_eq!(fs::read(at("mix.wav")).unwrap(), b"second");
+
+        let words = |names: &[&str]| -> Vec<PathBuf> {
+            let paths = names.iter().map(|name| at(name).display().to_string());
+            named_files(&paths.collect::<Vec<_>>())
+        };
+        fs::create_dir(at("sub")).unwrap();
+        let once = words(&["absent.wav", "mix.wav"]);
+        let twice = words(&["mix.wav", "sub/../mix.wav"]);
+        assert!(!is_source(&at("mix.wav"), &once));
+        assert!(is_source(&at("mix.wav"), &twice));
 
         fs::write(at("new"), "third").unwrap();
         let project = r#"{"format":1,"revision":4,"document":{"width":8}}"#;

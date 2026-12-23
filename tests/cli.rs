@@ -3066,14 +3066,7 @@ fn stdin_batch_uses_the_selection_at_commit_without_holding_a_lock() {
     // This exceeds the capacity of a new Linux pipe, so the child must read
     // from it before the write returns, with stdin still open.
     input.write_all(&vec![b' '; 2 * 1024 * 1024]).unwrap();
-    let lock = fs::File::options()
-        .read(true)
-        .write(true)
-        .open(workspace.0.join(format!("{PROJECT}.liris-lock")))
-        .unwrap();
-    let available = lock.try_lock().is_ok();
-    drop(lock);
-    if !available {
+    if workspace.0.join(format!("{PROJECT}.liris-lock")).exists() {
         drop(input);
         let _ = child.wait();
         panic!("apply held the project lock while reading stdin");

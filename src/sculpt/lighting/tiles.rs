@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{SculptPathOptions, SculptPathReport, sequence::digest_document};
-use crate::{ProjectFile, Snapshot, project::store};
+use crate::{
+    ProjectFile, Snapshot,
+    project::{ProjectLock, store},
+};
 
 pub(crate) const TILE_WIDTH: u32 = 64;
 pub(crate) const TILE_HEIGHT: u32 = 32;
@@ -46,7 +49,7 @@ pub struct SculptTileProgress {
 pub(crate) struct TileCheckpoint {
     directory: PathBuf,
     manifest: Manifest,
-    _lock: File,
+    _lock: ProjectLock,
 }
 
 fn read_limited(path: &Path, max: usize) -> Result<Option<Vec<u8>>, String> {

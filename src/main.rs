@@ -295,7 +295,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 .as_array_mut()
                 .expect("a list of options")
                 .push(json!({"name":"--overwrite","type":"boolean","default":false,"required":false,
-                    "behavior":"Replace an existing file. The new file is complete before it replaces the old one. A project is never replaced."}));
+                    "behavior":"Replace an existing file. The new file is complete before it replaces the old one. A project, or a file that the same command reads, is never replaced."}));
         }
         description["summary"] = json!(discovery_cli::summary(workspace, verb).text);
         description["syntax"] = json!(discovery_cli::full_syntax(workspace, verb, &description));
@@ -330,12 +330,15 @@ fn take_overwrite(workspace: Workspace, input: &mut Vec<String>) -> Result<()> {
     if !describe_details(workspace, &input[0]).is_ok_and(|description| writes_file(&description)) {
         return Ok(());
     }
-    match input.get(index + 2).map(String::as_str) {
-        Some("true") => liris::allow_replacing_exports(),
-        Some("false") => {}
+    let allowed = match input.get(index + 2).map(String::as_str) {
+        Some("true") => true,
+        Some("false") => false,
         _ => return Err("--overwrite expects true or false".into()),
-    }
+    };
     input.drain(index + 1..index + 3);
+    if allowed {
+        liris::allow_replacing_exports(&input[1..]);
+    }
     Ok(())
 }
 
