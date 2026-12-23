@@ -33,23 +33,24 @@ class CatalogTests(unittest.TestCase):
         self.limit = 3
         self.rows = [self.row(workspace) for workspace in commands.WORKSPACES]
         self.rows[1]["description"]["options"][0]["required"] = False
-        last_row = self.rows[-1]
-        last_row["syntax"] = "liris video read-handoff PROJECT --if-revision N"
-        last_row["description"]["syntax"] = last_row["syntax"]
-        self.help_by_workspace = {row["workspace"]: {row["verb"]: row["syntax"]} for row in self.rows}
+        self.rows[1]["description"].pop("read_only")
         self.positions = []
 
     def row(self, workspace):
         verb = "read-handoff"
         example = f"liris {workspace} {verb} project.json --if-revision 3"
+        syntax = f"liris {workspace} {verb} PROJECT --if-revision N"
+        summary = "Read the handoff note."
         return {
             "workspace": workspace,
             "verb": verb,
-            "syntax": "",
+            "summary": summary,
+            "syntax": syntax,
             "example": example,
             "description": {
                 "verb": verb,
-                "syntax": "",
+                "summary": summary,
+                "syntax": syntax,
                 "examples": [example, f"echo 'Read the handoff'\n{example}"],
                 "arguments": [{"name": "file", "type": "project-file", "required": True}],
                 "options": [{"name": "--if-revision", "type": "integer", "required": True, "minimum": 0}],
@@ -61,9 +62,6 @@ class CatalogTests(unittest.TestCase):
     def read_json(self, _binary, *args):
         if args == ("commands", "--help"):
             return {"schema_version": 1, "workspaces": list(commands.WORKSPACES), "max_limit": self.limit}
-        if args[1] == "help":
-            return {"commands": self.help_by_workspace[args[0]]}
-
         self.assertEqual(args[:5], ("commands", "--details", "--limit", str(self.limit), "--offset"))
         offset = int(args[5])
         self.positions.append(offset)
@@ -73,7 +71,6 @@ class CatalogTests(unittest.TestCase):
             "schema_version": 1,
             "workspaces": list(commands.WORKSPACES),
             "workspace": None,
-            "query": None,
             "limit": self.limit,
             "offset": offset,
             "total": len(commands.WORKSPACES),
@@ -82,16 +79,16 @@ class CatalogTests(unittest.TestCase):
             "commands": rows,
         }
 
-    def test_catalog_preserves_cli_data_and_normalizes_usage(self):
+    def test_catalog_preserves_cli_data(self):
         with patch.object(commands, "_read_json", side_effect=self.read_json):
             entries = commands.catalog(Path("liris"))
 
         self.assertEqual(self.positions, [0, 3, 6])
         self.assertEqual([entry["workspace"] for entry in entries], list(commands.WORKSPACES))
-        self.assertEqual(entries[0]["usage"], "liris audio read-handoff FILE --if-revision N")
-        self.assertEqual(entries[1]["usage"], "liris canvas read-handoff FILE [--if-revision N]")
-        self.assertEqual(entries[-1]["usage"], self.rows[-1]["syntax"])
-        self.assertEqual(entries[0]["summary"], "Read the current local project handoff note.")
+        self.assertEqual(entries[0]["usage"], "liris audio read-handoff PROJECT --if-revision N")
+        self.assertEqual(entries[0]["summary"], "Read the handoff note.")
+        self.assertEqual(entries[1]["revision_guard"], "optional")
+        self.assertIsNone(entries[1]["read_only"])
         self.assertIs(entries[0]["read_only"], True)
         self.assertEqual(entries[0]["revision_guard"], "required")
         self.assertEqual(entries[0]["options"][0]["minimum"], 0)

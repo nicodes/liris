@@ -24,7 +24,8 @@ TASKS = (
 
 DISCOVERY = """liris --version
 liris commands --help
-liris commands --workspace draw --query export --limit 5 --details
+liris find export a picture
+liris commands --workspace draw --limit 5 --details
 liris draw describe render"""
 
 STUDIO = """liris studio list-projects alpine.json --library ./projects
@@ -56,12 +57,13 @@ def render() -> str:
         (
             "command-line",
             "Discover commands",
-            """<p>Use <code>liris help</code> or <code>liris --help</code> for structured help and workspace status.
-            Use <code>liris WORKSPACE help</code> to list its commands and
+            """<p>Use <code>liris help</code> for the start page: what each workspace is for and how to find a command.
+            Use <code>liris find WORDS</code> with a task in plain words, such as <code>liris find crop a photo</code>.
+            Use <code>liris WORKSPACE help</code> for a workspace’s example and its commands, and
             <code>liris WORKSPACE describe VERB</code> or <code>liris WORKSPACE VERB --help</code>
             to check a command’s arguments, options, and examples. The <code>vector</code> alias still opens Draw.</p>"""
             + listing(DISCOVERY)
-            + f"""<p><code>liris commands</code> searches by workspace and verb without opening a project.
+            + f"""<p><code>liris commands</code> lists every command as JSON, for programs, without opening a project.
             Its default page size is 20. Pass <code>next_offset</code> as <code>--offset</code> to continue
             until the returned value is <code>null</code>. Add <code>--details</code> for the full command descriptions.
             Browse the {link('../commands/', 'command reference')}.</p>

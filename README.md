@@ -4,22 +4,25 @@
 
 Edit artwork, animate layers, mix audio, inspect 3D geometry and write documents in a local project from the shell or Studio.
 
-Use `liris help` for the list of workspaces and their implementation status. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for recording, music patterns and WAV, BWF, AIFF and FLAC clips, `liris sculpt` for sketches and meshes and `liris docs` for text, spreadsheets and slides. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
+Use `liris help` for a short start page and `liris find` to search the commands in plain words. Use `liris draw` for illustration, `liris canvas` for artboards, `liris photo` for image layers, `liris video` for animation, `liris audio` for recording, music patterns and WAV, BWF, AIFF and FLAC clips, `liris sculpt` for sketches and meshes and `liris docs` for text, spreadsheets and slides. All seven workspaces edit the same project and share its undo history. Existing `liris vector` commands remain compatible.
 
 [Quickstart](https://nicodes.github.io/liris/start/) · [Example projects](https://nicodes.github.io/liris/workspaces/) · [Task guides](https://nicodes.github.io/liris/guides/) · [Command reference](https://nicodes.github.io/liris/commands/)
 
 ## Find a command
 
-Use `liris commands` for the first 20 entries across the seven workspaces. Filter by workspace, search for words in workspace and verb names, or request the complete `describe` record for each result. Discovery reads no project.
+Describe the task in plain words. The best command comes first, with a summary, its syntax and an example. None of these commands reads a project.
 
 ```sh
-liris commands
-liris commands --query 'slide media' --workspace docs
-liris commands --workspace photo --query print --limit 3 --details
-liris commands --limit 10 --offset 10
+liris help                               # what Liris is and where to start
+liris find crop a photo                  # search the commands of all workspaces
+liris find fade out --workspace audio --limit 3
+liris photo help                         # an example and the commands of one workspace
+liris photo describe crop                # every argument, option and limit of one command
 ```
 
-Each command includes its workspace, verb, syntax and an example. The results are ordered by workspace and verb. All query terms must match. Whitespace, hyphens, underscores and dots separate terms. `total` counts all matches before paging and `count` tells you how many are on this page. Pass `next_offset` as `--offset` until it is null. Page size can range from 1 to 100.
+`find` returns 5 matches, or up to 25 with `--limit`. If several workspaces share a command, it appears once and `also_in` names the others. If you use a wrong verb, the error suggests the right command.
+
+For programs, `liris commands` lists every command as JSON, ordered by workspace and verb. Filter with `--workspace`, or add `--details` for the complete `describe` record of each command. Pass `next_offset` as `--offset` until it is null. The page size is 20 by default and 100 at most.
 
 In Studio, choose **Find command** or press **Ctrl+Shift+K** (**Command+Shift+K** on Mac). Type a few words such as `stack mode`, then use the arrow keys to inspect a match. Choose **Copy usage command** to get its `describe` command, or **Copy example** when available. Replace the sample paths and revision before running it. Linked results can open a control in the active workspace. For example, in Draw, search for `set pattern` and choose **Open Patterns and live effects**. Use **More results** for the next page. If a result needs a different workspace or an unavailable control, you can still copy its command. Searching and opening a control leave the project unchanged.
 
@@ -43,7 +46,7 @@ liris draw export lake.json lake.svg --if-revision 5
 
 To work alongside another editor, use the `revision` returned by `inspect` or the last successful edit. Append `--if-revision N` to a project read, export or edit to require that snapshot. The example creates five revisions before exporting. If the saved revision has changed, the CLI reports a conflict before writing output. Inspect the latest state before retrying. A long export uses the snapshot it read at the start.
 
-Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris draw help` for commands and options.
+Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris draw help` for the list of commands.
 
 Paths accept absolute M, L, Q, C and Z commands with local coordinates. Segment indices count every command from zero, including M and Z. Point indices count coordinate pairs within a segment from zero. The last pair is the anchor. Earlier pairs are control points. Set the fill and stroke separately using hex colors or `none`. Use `liris draw describe VERB` for structured command details.
 
@@ -61,7 +64,7 @@ Open the workspace menu in the top left and choose **Canvas** to add or reframe 
 
 Use the selection tool to resize an unlocked shape or group from a corner. Hold Shift to keep its proportions or Alt to resize around the center. Drag the round handle to rotate. Hold Shift to snap to 15° increments. Escape cancels the preview. Each completed gesture saves a single edit. The inspector also accepts numeric transforms.
 
-The project menu can create drawings, import SVG, JPEG, PNG, ORA, PSD, PSB, WAV, BWF, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options.
+The project menu can create drawings, import SVG, JPEG, PNG, ORA, PSD, PSB, WAV, BWF, AIFF, FLAC or MIDI and switch projects. The starting file stays in place. By default, additional drawings live in a sibling directory named `lake.json.studio-projects`. Use `--library DIR` to share an existing Studio library across sessions. Use `--title NAME` to change the starting project's display name and `--port 4391` to choose a fixed port. The server listens on IPv4 loopback. Use it on a trusted local machine, since local processes can access its projects. See `liris studio --help` for all options and `liris studio api` for the HTTP routes.
 
 ### Open the desktop editor
 
