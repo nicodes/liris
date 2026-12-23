@@ -1,5 +1,8 @@
+use std::rc::Rc;
+
 use super::{
     Document, Point, Sculpt, SculptMeshMap, Uv, mesh_map::MeshMap, render::texture::Image,
+    texture::Texture,
 };
 use crate::bounded_output::LimitedOutput;
 
@@ -15,6 +18,36 @@ pub(super) struct Atlas {
     pub(super) packed: Option<Vec<u8>>,
     pub(super) normal: Option<Vec<u8>>,
     pub(super) occlusion: Option<Vec<u8>>,
+}
+
+/// The atlases of one export. Materials with the same pictures share one.
+pub(super) struct Atlases {
+    pixels_left: u64,
+    made: Vec<(String, Rc<Atlas>)>,
+}
+
+impl Atlases {
+    pub(super) fn new() -> Self {
+        Self {
+            pixels_left: MAX_PIXELS,
+            made: Vec::new(),
+        }
+    }
+
+    /// Takes the pixels of new pictures from the budget.
+    fn spend(&mut self, material: &str, layout: &Layout, pictures: u64) -> Result<(), String> {
+        let [width, height] = [layout.width, layout.height];
+        let pixels = u64::from(width) * u64::from(height) * pictures;
+        self.pixels_left = self.pixels_left.checked_sub(pixels).ok_or_else(|| {
+            let columns = width / layout.cell_width;
+            let rows = height / layout.cell_height;
+            let used = MAX_PIXELS - self.pixels_left;
+            format!(
+                "The textures need more than {MAX_PIXELS} pixels in the exported file. Material {material:?} needs {pictures} pictures of {width} x {height} ({columns} x {rows} tiles), which is {pixels} pixels, and the materials before it need {used}. Use smaller textures, or move its texture coordinates into fewer tiles. OBJ has no textures and no such limit"
+            )
+        })?;
+        Ok(())
+    }
 }
 
 pub(super) struct Options {
@@ -69,9 +102,9 @@ impl Atlas {
         material: &str,
         fallback: Point,
         uvs: impl Iterator<Item = Uv>,
-        pixels_left: &mut u64,
+        atlases: &mut Atlases,
         options: Options,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Rc<Self>>, String> {
         let textures: Vec<_> = sculpt
             .textures
             .iter()
@@ -131,7 +164,7 @@ impl Atlas {
         };
         let width = dimension(cells[0], cell_width)?;
         let height = dimension(cells[1], cell_height)?;
-        let count = u64::from(width) * u64::from(height);
+        let count = width as usize * height as usize;
         let has_color = !textures.is_empty();
         let has_channels = textures.iter().any(|slot| slot.has_scalar_channels());
         let normals: Vec<_> = maps
@@ -144,18 +177,13 @@ impl Atlas {
             .copied()
             .filter(|map| map.map == SculptMeshMap::AmbientOcclusion)
             .collect();
-        let planes = [
-            has_color,
-            has_channels,
-            !normals.is_empty(),
-            !occlusion.is_empty(),
-        ];
-        *pixels_left = pixels_left
-            .checked_sub(count * planes.into_iter().filter(|plane| *plane).count() as u64)
-            .ok_or_else(|| {
-                format!("Sculpt texture atlases exceed the {MAX_PIXELS} pixel budget")
-            })?;
-
+        // A picture that fills the whole atlas goes out as it is, without a copy of its pixels.
+        let original = match textures[..] {
+            [slot] if cells == [1, 1] => {
+                original_picture(document, slot, surface.cutout.is_some())?
+            }
+            _ => None,
+        };
         let layout = Layout {
             min,
             max,
@@ -165,10 +193,37 @@ impl Atlas {
             height,
         };
         let mut bytes_left = options.bytes_left;
-        let png = if has_color {
+        let key = {
+            let mut textures: Vec<_> = textures.iter().copied().cloned().collect();
+            let mut maps: Vec<_> = maps.iter().copied().cloned().collect();
+            textures.iter_mut().for_each(|slot| slot.material.clear());
+            maps.iter_mut().for_each(|map| map.material.clear());
+            let color = original
+                .is_none()
+                .then_some((surface.cutout.is_some(), fallback));
+            serde_json::to_string(&(textures, maps, min, max, wrapped, color))
+                .map_err(|error| error.to_string())?
+        };
+        if let Some((_, atlas)) = atlases.made.iter().find(|(made, _)| *made == key) {
+            return Ok(Some(atlas.clone()));
+        }
+        let planes = [
+            has_color && original.is_none(),
+            has_channels,
+            !normals.is_empty(),
+            !occlusion.is_empty(),
+        ];
+        let pictures = planes.into_iter().filter(|plane| *plane).count() as u64;
+        atlases.spend(material, &layout, pictures)?;
+        let png = if let Some(original) = original {
+            bytes_left = bytes_left.checked_sub(original.len()).ok_or_else(|| {
+                format!("The texture of material {material:?} makes the exported file too large")
+            })?;
+            Some(original.to_vec())
+        } else if has_color {
             let channels = if surface.cutout.is_some() { 4 } else { 3 };
             let [r, g, b] = fallback.map(to_byte);
-            let mut rgb_data = [r, g, b, 255][..channels].repeat(count as usize);
+            let mut rgb_data = [r, g, b, 255][..channels].repeat(count);
             for slot in &textures {
                 let image = Image::load(document, slot)?;
                 for (pixel, u, v) in layout.samples(slot.tile) {
@@ -195,7 +250,7 @@ impl Atlas {
             None
         };
         let packed = if has_channels {
-            let mut data = [255u8, 128, 0].repeat(count as usize);
+            let mut data = [255u8, 128, 0].repeat(count);
             for slot in textures
                 .into_iter()
                 .filter(|slot| slot.has_scalar_channels())
@@ -225,7 +280,7 @@ impl Atlas {
         )?;
         bytes_left -= normal.as_ref().map_or(0, Vec::len);
         let occlusion = mesh_map(document, &layout, &occlusion, [65535], bytes_left)?;
-        Ok(Some(Self {
+        let atlas = Rc::new(Self {
             min,
             cells,
             wrapped,
@@ -233,8 +288,26 @@ impl Atlas {
             packed,
             normal,
             occlusion,
-        }))
+        });
+        atlases.made.push((key, atlas.clone()));
+        Ok(Some(atlas))
     }
+}
+
+/// The saved picture of a texture, if an export can use it without a change. An export of a
+/// surface without a cutout has no transparent pixels, so there the picture has none too.
+fn original_picture<'a>(
+    document: &'a Document,
+    slot: &Texture,
+    cutout: bool,
+) -> Result<Option<&'a [u8]>, String> {
+    if !cutout && !Image::load(document, slot)?.is_opaque() {
+        return Ok(None);
+    }
+    document
+        .asset_png(&slot.asset)
+        .map(Some)
+        .ok_or_else(|| format!("missing Sculpt texture asset {:?}", slot.asset))
 }
 
 fn mesh_map<const N: usize>(
@@ -345,10 +418,6 @@ fn encode(
     Ok(out.bytes)
 }
 
-pub(super) fn pixel_budget() -> u64 {
-    MAX_PIXELS
-}
-
 fn to_byte(value: f64) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
@@ -356,6 +425,28 @@ fn to_byte(value: f64) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_budget_names_the_material_and_its_pixels() {
+        let layout = Layout {
+            min: [0, 0],
+            max: [2, 1],
+            cell_width: 4096,
+            cell_height: 4096,
+            width: 8192,
+            height: 4096,
+        };
+        let mut atlases = Atlases::new();
+        atlases.spend("Skin", &layout, 1).unwrap();
+        let error = atlases.spend("Cloth", &layout, 2).unwrap_err();
+        for part in [
+            "\"Cloth\" needs 2 pictures of 8192 x 4096 (2 x 1 tiles)",
+            "67108864 pixels",
+            "before it need 33554432",
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
 
     #[test]
     fn interpolates_scalar_texel_centers_linearly_and_clamps_edges() {

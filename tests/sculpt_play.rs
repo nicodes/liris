@@ -157,6 +157,26 @@ fn a_chosen_length_stays_and_the_error_names_the_command() {
 }
 
 #[test]
+fn an_export_names_what_it_leaves_out() {
+    let folder = Folder::new();
+    let bones = "2 bones with their weights";
+    let left_out =
+        |name: &str| folder.ok(&format!("sculpt export h.json {name}"))["left_out"].clone();
+    for name in ["x.obj", "x.glb", "x.usdz", "x.usda"] {
+        assert_eq!(left_out(name), json!([bones, "2 clips"]), "{name}");
+    }
+    folder.ok("sculpt play h.json Turn");
+    let still = "the animation of the timeline";
+    assert_eq!(left_out("y.glb"), json!([bones, "2 clips", still]));
+    let scene = folder.ok("sculpt export-scene-glb h.json scene.glb");
+    assert_eq!(scene["left_out"], json!([bones, "2 clips", still]));
+    // A model without such parts gives the same answer as before.
+    folder.ok("sculpt import plain.json x.obj");
+    let plain = folder.ok("sculpt export plain.json plain.glb");
+    assert_eq!(plain.get("left_out"), None);
+}
+
+#[test]
 fn an_unknown_ending_is_refused_unless_a_format_is_given() {
     let folder = Folder::new();
     for name in ["x.fbx", "x"] {
