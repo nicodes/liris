@@ -23,7 +23,7 @@ kurbo = "=0.13.1"
 linesweeper = "=0.5.0"
 md-5 = "=0.10.6"
 memmap2 = "=0.9.12"
-moxcms = { version = "=0.8.1", default-features = false, features = ["lut"] }
+moxcms = { version = "=0.9.3", default-features = false, features = ["lut"] }
 percent-encoding = "2"
 png = "=0.18.1"
 resvg = { version = "=0.51.0", default-features = false, features = ["raster-images"] }
