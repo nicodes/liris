@@ -24,11 +24,11 @@ pub(crate) struct PlaceImage {
     image: Option<Image>,
 }
 
+/// Returns the bytes of a file. It gets the name and the most bytes to return.
+pub type ReadFile<'a> = dyn FnMut(&str, usize) -> Result<Vec<u8>, String> + 'a;
+
 /// Reads the pictures that a batch names. Each file is read and decoded once.
-pub(crate) fn load(
-    changes: &mut [Change],
-    read: &mut dyn FnMut(&str, usize) -> Result<Vec<u8>, String>,
-) -> Result<(), String> {
+pub(crate) fn load(changes: &mut [Change], read: &mut ReadFile<'_>) -> Result<(), String> {
     let mut images = HashMap::<String, Image>::new();
     for (index, change) in changes.iter_mut().enumerate() {
         let Change::PlaceImage(place) = change else {

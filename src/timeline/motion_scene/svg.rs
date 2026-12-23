@@ -122,13 +122,16 @@ impl MotionSvg<'_> {
     pub(crate) fn open(
         &self,
         document: &Document,
-        id: &str,
         node: Node,
         output: &mut String,
         visible: &std::collections::HashSet<&str>,
         mut parent: Matrix,
         as_source: bool,
     ) -> Result<(usize, Matrix), String> {
+        let id = match node {
+            Node::Layer(index) => &document.layers[index].id,
+            Node::Group(index) => &document.groups[index].id,
+        };
         let Some(LayerSample {
             mask,
             shape_masks,

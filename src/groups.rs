@@ -846,9 +846,7 @@ impl Document {
         }
         let blurred = self.open_expression_blur(id, output, render, parent)?;
         let (opened, parent) = match render.motion {
-            Some(motion) => {
-                motion.open(self, id, node, output, render.visible, parent, as_source)?
-            }
+            Some(motion) => motion.open(self, node, output, render.visible, parent, as_source)?,
             None => (0, parent),
         };
         self.write_svg_picture(output, hierarchy, id, clip_index, render, parent)?;
