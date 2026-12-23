@@ -102,6 +102,7 @@
     "title": "Color, strokes and patterns",
     "workspace": "draw",
     "sections": [
+      "Draw with points and ink",
       "Style a stroke",
       "Edit gradient fills",
       "Share a gradient between drawings",

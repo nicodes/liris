@@ -3373,6 +3373,13 @@ impl Studio {
             .map_err(ApiError::unavailable)?;
         let mut document = snapshot.document.inspect();
         document["revision"] = json!(snapshot.revision);
+        let ink = snapshot
+            .document
+            .ink_outlines()
+            .map_err(ApiError::invalid)?;
+        if ink.as_object().is_some_and(|ink| !ink.is_empty()) {
+            document["ink"] = ink;
+        }
         let mut reply = json_reply(StatusCode::OK, document);
         // Commits replace the project atomically. Publish a validator only
         // when the observed file remained the same throughout this read.

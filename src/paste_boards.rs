@@ -475,7 +475,12 @@ fn paint_extent(layer: &Layer, parent: Matrix, bounds: Extent) -> Result<Extent,
                 .map_or(1.0, |(w, h)| {
                     1.0_f64.max(layer.width / w).max(layer.height / h)
                 });
-            layer.stroke_width * layer.stroke_style.miter_limit.max(2.0) * 0.5 * scale * path_scale
+            layer.stroke_width
+                * layer.ink_reach()
+                * layer.stroke_style.miter_limit.max(2.0)
+                * 0.5
+                * scale
+                * path_scale
         } else {
             0.0
         };

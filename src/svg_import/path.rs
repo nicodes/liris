@@ -18,7 +18,7 @@ pub(super) fn parse(data: &str) -> Result<PathData, String> {
         .filter(|byte| byte.is_ascii_alphabetic() && !matches!(byte, b'e' | b'E'))
         .count();
     check_segment_count(explicit_segments)?;
-    if let Ok(path) = PathData::try_from(data.to_owned()) {
+    if let Ok(path) = PathData::strict(data.to_owned()) {
         return Ok(path);
     }
 
@@ -85,7 +85,7 @@ fn reflect(point: [f64; 2], control: [f64; 2]) -> [f64; 2] {
     ]
 }
 
-fn normalize(data: &str) -> Result<PathData, String> {
+pub(crate) fn normalize(data: &str) -> Result<PathData, String> {
     // The grammar disallows commas between a command's final coordinate and
     // the next explicit command or end of data. The parser tolerates these.
     let mut after_comma = false;
@@ -210,7 +210,7 @@ fn normalize(data: &str) -> Result<PathData, String> {
         };
     }
 
-    PathData::try_from(output.data)
+    PathData::strict(output.data)
 }
 
 #[derive(Default)]

@@ -23,6 +23,9 @@ pub(super) fn prepare(doc: &Document) -> Result<(Output, SketchDesignReport), St
     if doc.has_draw_envelopes() {
         return Err("Expand Draw envelopes before exporting to Sketch".into());
     }
+    if doc.has_ink() {
+        return prepare(&doc.project_ink()?);
+    }
     doc.validate()?;
     if doc.layers.len() + doc.groups.len() > MAX_NODES {
         return Err("Canvas project exceeds the Sketch artwork limit".into());
@@ -561,6 +564,9 @@ fn path(layer: &Layer) -> Option<(Vec<Value>, bool)> {
     }
     let mut closed = false;
     let mut points: Vec<Point> = Vec::new();
+    // Sketch has one contour for each path. Without a stroke, several closed
+    // contours become one that goes along a seam to the next contour and back.
+    let mut starts: Vec<[f64; 2]> = Vec::new();
     for segment in segments {
         let pairs = &segment.coordinates;
         let at = |i: usize| [pairs[i].value / width, pairs[i + 1].value / height];
@@ -570,7 +576,19 @@ fn path(layer: &Layer) -> Option<(Vec<Value>, bool)> {
             incoming,
         };
         match segment.command {
-            b'M' if points.is_empty() => points.push(make(at(0), None)),
+            b'M' if points.is_empty() => {
+                starts.push(at(0));
+                points.push(make(at(0), None));
+            }
+            b'M' if closed && layer.stroke == "none" => {
+                let start = *starts.last()?;
+                if points.last()?.xy != start {
+                    points.push(make(start, None));
+                }
+                starts.push(at(0));
+                points.push(make(at(0), None));
+                closed = false;
+            }
             b'L' if !closed => points.push(make(at(0), None)),
             b'C' if !closed => {
                 points.last_mut()?.out = Some(at(0));
@@ -588,6 +606,20 @@ fn path(layer: &Layer) -> Option<(Vec<Value>, bool)> {
             }
             b'Z' if !closed => closed = true,
             _ => return None,
+        }
+    }
+    if starts.len() > 1 {
+        if !closed {
+            return None;
+        }
+        for start in starts.into_iter().rev() {
+            if points.last()?.xy != start {
+                points.push(Point {
+                    xy: start,
+                    out: None,
+                    incoming: None,
+                });
+            }
         }
     }
     if closed && points.len() > 2 && points.first()?.xy == points.last()?.xy {

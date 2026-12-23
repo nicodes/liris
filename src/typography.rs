@@ -834,6 +834,7 @@ impl Document {
             adjustment: None,
             clip_grade: None,
             d: Some(layout.path),
+            points: None,
             view_width: Some(layout.width),
             view_height: Some(layout.height),
             raster: None,

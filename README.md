@@ -45,7 +45,7 @@ To work alongside another editor, use the `revision` returned by `inspect` or th
 
 Each command opens the specified project. Coordinates are pixels from the upper left of the canvas. For an ellipse, x and y locate the upper left of its bounding box. The first layer is at the back. Use `liris draw help` for commands and options.
 
-Paths accept absolute M, L, Q, C and Z commands with local coordinates. Segment indices count every command from zero, including M and Z. Point indices count coordinate pairs within a segment from zero. The last pair is the anchor. Earlier pairs are control points. Set the fill and stroke separately using hex colors or `none`. Use `liris draw describe VERB` for structured command details.
+Paths are stored as absolute M, L, Q, C and Z commands with local coordinates. `--d` accepts any SVG path data, and `--points` draws a smooth curve through places; see [Draw with points and ink](#draw-with-points-and-ink). Segment indices count every command from zero, including M and Z. Point indices count coordinate pairs within a segment from zero. The last pair is the anchor. Earlier pairs are control points. Set the fill and stroke separately using hex colors or `none`. Use `liris draw describe VERB` for structured command details.
 
 The [Liris documentation site](https://nicodes.github.io/liris/) includes editable projects and examples for all seven workspaces. To update the site, edit the generator and example sources in `docs-src/`. On Linux with Python 3.10 or later, run `python3 docs-src/build.py` after `mise run build`. Review the generated `docs/` directory and run `python3 docs-src/build.py --check` to verify it against a fresh build.
 
@@ -1502,6 +1502,49 @@ liris canvas render ferry.json ferry.png
 Use one open or closed contour and one line of text. The path keeps its layer ID, location, coordinate system and transforms. The CLI takes fractions of path length from 0 to 1 for `--start` and `--end`. Studio shows percentages. Positive `--offset` moves the letters down on a horizontal path running from left to right. The offset uses the path's local pixels.
 
 Inspect `typography.baseline` for the guide and `typography.overflow` for letters that did not fit. Liris keeps the complete text so you can widen the interval or reduce the size. In `set-text`, leave out `--baseline` to keep the guide. When updating the baseline, supply its path data in `d`. Omitted start, end and offset values stay unchanged. Use `text_on_path` and `set_text` in a batch. Outlining converts only the visible letters to a path.
+
+## Draw with points and ink
+
+Write the places that a line passes through. Liris makes the smooth curve, so you never calculate a Bezier handle. Give the line a width at each point to draw it like ink.
+
+```sh
+liris draw new leaf.json --width 480 --height 320
+liris draw apply leaf.json - <<'JSON'
+[
+  {"op":"create","kind":"path","id":"leaf","points":"60,220* 120,110 250,60 420,70* 390,190 250,260 z","fill":"#8fae6b","stroke":"#20301f","stroke_width":9,"stroke_style":{"light":{"from":[-1,-1],"amount":0.5},"pressure":0.12}},
+  {"op":"create","kind":"path","id":"rib","points":"40,262@0 90,205@9 230,135@6 400,78@0","fill":"none","stroke":"#20301f"},
+  {"op":"create","kind":"path","id":"vein","points":"173,168 205,190 260,205","fill":"none","stroke":"#20301f","stroke_width":5,"stroke_style":{"profile":"taper-end"}}
+]
+JSON
+liris draw points leaf.json rib
+liris draw move-point leaf.json rib --segment 2 --x 240 --y 150
+liris draw render leaf.json leaf.png
+```
+
+`points` holds one word for each point:
+
+| Form | Meaning |
+| --- | --- |
+| `120,110` | The curve passes through this place. |
+| `60,220*` | A sharp corner. The path is straight between two corners. |
+| `90,205@9` | The width of the stroke here, as a part of `stroke_width`. The standard `stroke_width` is 1, so 9 is 9 pixels. |
+| `z` | Closes the contour. |
+| `;` | Ends an open contour. More points start the next one. |
+
+Widths between two points change smoothly. A width of 0 at an end makes a sharp point. The project keeps the points as you wrote them. `points` lists them, and `move-point` moves one while the curve stays smooth. If you replace the path data or move a Bezier handle, the layer becomes an ordinary path and keeps its look.
+
+A path without `x`, `y`, `width` and `height` uses document pixels. In place of `points`, `d` takes any SVG path data. Liris stores it as absolute `M`, `L`, `Q`, `C` and `Z`.
+
+Four settings of `stroke_style` change the width of the stroke on every vector shape, and need no points:
+
+| Setting | Behavior |
+| --- | --- |
+| `profile` | `taper` ends in a point on both sides, `taper-start` and `taper-end` on one side. Pairs of position and width, such as `[[0,0],[0.4,1],[1,0]]`, make another shape. |
+| `pressure` | From 0 to 1. A slow, irregular change of the width, like a hand. |
+| `seed` | Selects another pattern for `pressure`. |
+| `light` | `from` is the direction towards the light and `amount` is from 0 to 1. The outline becomes thinner on the lit side and thicker on the far side. |
+
+They work together with each other, and with caps and joins. They exclude dashes and need `scaling` set to `transform`. Use `outline-stroke` to turn the line into a filled path. PDF, Penpot, Sketch and Lottie exports contain the filled shape of the line.
 
 ## Style a stroke
 

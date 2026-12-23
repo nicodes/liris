@@ -6,6 +6,7 @@ use super::{
     Document, Layer, Shape,
     bounds::parent_transform,
     groups::{Hierarchy, Matrix},
+    ink::{self, Profile, StrokeLight},
 };
 pub(super) mod fixed;
 
@@ -121,6 +122,15 @@ pub(super) struct StrokeStyle {
     pub(super) dash_offset: f64,
     #[serde(skip_serializing_if = "StrokeScaling::is_transform")]
     pub(super) scaling: StrokeScaling,
+    /// The next four settings change the width along the line; see `ink`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) profile: Option<Profile>,
+    #[serde(skip_serializing_if = "ink::zero")]
+    pub(super) pressure: f64,
+    #[serde(skip_serializing_if = "ink::no_seed")]
+    pub(super) seed: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) light: Option<StrokeLight>,
 }
 
 impl Default for StrokeStyle {
@@ -132,6 +142,10 @@ impl Default for StrokeStyle {
             dashes: Vec::new(),
             dash_offset: 0.0,
             scaling: StrokeScaling::Transform,
+            profile: None,
+            pressure: 0.0,
+            seed: 0,
+            light: None,
         }
     }
 }
@@ -205,7 +219,8 @@ impl StrokeStyle {
         if !self.dash_offset.is_finite() {
             return Err("stroke dash offset must be finite".into());
         }
-        validate_dashes(&self.dashes)
+        validate_dashes(&self.dashes)?;
+        self.validate_ink()
     }
 
     pub(super) fn scale(&mut self, factor: f64) -> Result<(), String> {

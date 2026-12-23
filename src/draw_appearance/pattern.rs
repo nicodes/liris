@@ -194,7 +194,11 @@ impl PatternTile {
             } else {
                 // Include miter joins and the largest local-axis scale in seam coverage.
                 let stretch = a.hypot(b).max(c.hypot(d));
-                layer.stroke_width * stretch * layer.stroke_style.miter_limit.max(2.0) / 2.0
+                layer.stroke_width
+                    * layer.ink_reach()
+                    * stretch
+                    * layer.stroke_style.miter_limit.max(2.0)
+                    / 2.0
             };
             bounds.include([extent.min[0] - stroke, extent.min[1] - stroke])?;
             bounds.include([extent.max[0] + stroke, extent.max[1] + stroke])?;

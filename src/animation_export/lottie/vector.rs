@@ -30,6 +30,9 @@ pub(super) fn write_scene(
                 .into(),
         );
     }
+    if document.has_ink() {
+        return write_scene(&document.project_ink()?, options, s, output, cancelled);
+    }
     let boards = document.artboards();
     let board = options
         .board

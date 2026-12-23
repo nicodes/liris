@@ -13,7 +13,7 @@ use transform::{Transform, parse_transform};
 mod appearance;
 mod clipping;
 mod gradient;
-mod path;
+pub(crate) mod path;
 mod transform;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
@@ -981,6 +981,7 @@ impl Paint {
                     None | Some("inherit") => parent.stroke_style.dash_offset,
                     Some(value) => length(value)?,
                 },
+                ..StrokeStyle::default()
             },
             opacity: match opacity {
                 None => 1.0,
@@ -1182,6 +1183,7 @@ fn to_layer(
         adjustment: None,
         clip_grade: None,
         d,
+        points: None,
         view_width: matches!(kind, Shape::Path).then_some(width),
         view_height: matches!(kind, Shape::Path).then_some(height),
         transform: None,

@@ -251,6 +251,13 @@ fn fit_extent(
 }
 
 fn stroke_extent(layer: &Layer, parent: Matrix) -> Result<Option<Extent>, String> {
+    if layer.has_ink() {
+        let bounds = layer.ink_bounds(parent)?;
+        let mut extent = Extent::empty();
+        extent.include([bounds.x0, bounds.y0])?;
+        extent.include([bounds.x1, bounds.y1])?;
+        return Ok(Some(extent));
+    }
     if layer.uses_document_stroke() {
         let stroke = layer.resolved_stroke(parent)?;
         let mut path = layer.fixed_stroke_path(parent)?;

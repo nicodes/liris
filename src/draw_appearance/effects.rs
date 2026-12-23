@@ -119,7 +119,7 @@ impl Layer {
             0.0
         } else {
             let [a, b, c, d, _, _] = self.transform.unwrap_or(Matrix::IDENTITY).0;
-            self.stroke_width * a.hypot(b).max(c.hypot(d))
+            self.stroke_width * self.ink_reach() * a.hypot(b).max(c.hypot(d))
         };
         let margin = self
             .effects

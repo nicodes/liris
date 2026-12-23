@@ -966,7 +966,9 @@ impl Layer {
         gradients: &GradientIds,
         parent: Matrix,
     ) -> Result<(), String> {
-        if stroke && self.stroke != "none" {
+        if stroke && self.has_ink() {
+            self.write_ink_mask(output)?;
+        } else if stroke && self.stroke != "none" {
             let stroke = self.resolved_stroke(parent)?;
             write!(
                 output,

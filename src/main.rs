@@ -290,6 +290,17 @@ fn gradient_help() -> Value {
     })
 }
 
+fn points_help() -> Value {
+    json!({
+        "form":"x,y places separated by spaces. The path is a smooth curve through all of them.",
+        "corner":"* after a point makes a sharp corner. The path is straight between two corners.",
+        "width":"@N after a point sets the stroke width there as a part of --stroke-width. With the standard stroke width of 1, N is in pixels. Widths between points change smoothly. @0 at an end makes a sharp point.",
+        "contours":"z closes the contour. ; ends an open one. More points start the next contour, for example a hole.",
+        "examples":["10,60@0 80,20 150,40@1.4 220,60@0","0,0* 40,0* 40,30* 0,30* z","50,10 90,50 50,90 10,50 z"],
+        "behavior":"The project keeps the written points. move-point moves one and keeps the curve smooth. An edit of the path data or of a curve handle turns the layer into an ordinary path.",
+    })
+}
+
 fn stroke_style_help() -> Value {
     json!({
         "example":{"cap":"round","join":"bevel","miter_limit":4,"dashes":[5,3],"dash_offset":-2},
@@ -299,6 +310,13 @@ fn stroke_style_help() -> Value {
         "dashes":{"type":"array","items":{"type":"number","minimum":0},"default":[],
             "maximum_normalized_count":liris::MAX_STROKE_DASHES,"normalization":"Repeat an odd list once. A nonempty list must contain a positive entry."},
         "dash_offset":{"type":"number","default":0},
+        "profile":{"type":"taper|taper-start|taper-end or [[position,width],...]","default":null,"example":[[0,0],[0.4,1],[1,0]],
+            "behavior":"Changes the width along each contour. Position is a part of the length from 0 to 1. Width is a part of the stroke width. Taper ends in a point on both sides."},
+        "pressure":{"type":"number","minimum":0,"maximum":1,"default":0,"behavior":"Adds a slow, irregular change of the width, like a hand. Try 0.15. Seed selects another pattern."},
+        "seed":{"type":"nonnegative-integer","default":0},
+        "light":{"type":"object","default":null,"example":{"from":[-1,-1],"amount":0.4},
+            "behavior":"Makes an outline thinner where it faces the light and thicker on the other side. From points to the light."},
+        "ink":"Profile, pressure, light and widths in --points work with caps and joins. They exclude dashes and need scaling transform.",
         "scaling":{"type":"string","default":"transform","values":["transform","fixed","uniform"],"behavior":"Transform scales the stroke with artwork. Fixed keeps width, dash lengths, and dash offset in document pixels. Uniform scales those measurements by the square root of the absolute determinant of the artwork transform, including reflections. Use Lottie frames mode for painted fixed or uniform strokes."},
     })
 }
@@ -707,6 +725,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ]
     };
     let path_data = || json!({"name":"--d", "type":"svg-path-data", "required":false, "allowed_for":{"kind":"path"}});
+    let path_points = || json!({"name":"--points", "type":"path-points", "required":false, "allowed_for":{"kind":"path"}});
     let (arguments, mut options, syntax, example) = match verb {
         verb if video::compositions::positions(verb).is_some() => video::compositions::describe(verb),
         verb if video::symbols::positions(verb).is_some() => video::symbols::describe(verb),
@@ -1857,23 +1876,22 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
         ),
         "create" => {
             let mut options = vec![
-                x(),
-                y(),
-                option("width", "positive-number", true),
-                option("height", "positive-number", true),
+                option("x", "number", false),
+                option("y", "number", false),
+                option("width", "positive-number", false),
+                option("height", "positive-number", false),
+                option("blend", "blend-mode", false),
             ];
             options.extend(appearance());
-            let mut path = path_data();
-            path["required_when"] = json!({"kind":"path"});
-            options.push(path);
+            options.extend([path_points(), path_data()]);
             (
                 vec![
                     json!({"name":"kind","type":"enum","values":["rectangle","ellipse","path"],"required":true}),
                     argument("id", "new-layer-id", true),
                 ],
                 options,
-                "rectangle|ellipse|path ID --x X --y Y --width W --height H [--d SVG_PATH] [--fill PAINT | --gradient JSON] [--stroke-style JSON] [other paint options]",
-                "drawing.json path mark --x 4 --y 6 --width 12 --height 10 --d 'M 0 0 L 12 0 Q 10 8 0 10 Z' --fill none --stroke '#aa2244' --stroke-width 2".into(),
+                "path ID --points POINTS|--d SVG_PATH [--x X --y Y --width W --height H] [paint options] | rectangle|ellipse ID --x X --y Y --width W --height H [paint options]",
+                "drawing.json path mark --points '4,16 9,8@1.5 16,12' --fill none --stroke '#aa2244' --stroke-width 2 --stroke-style '{\"profile\":\"taper\"}'".into(),
             )
         }
         "select" => (vec![layer()], vec![], "ID", "drawing.json mark".into()),
@@ -1913,12 +1931,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![layer()],
             vec![
                 option("segment", "nonnegative-integer", true),
-                option("point", "nonnegative-integer", true),
+                option("point", "nonnegative-integer", false),
                 x(),
                 y(),
             ],
-            "ID --segment N --point N --x X --y Y",
-            "drawing.json mark --segment 1 --point 0 --x 5 --y 6".into(),
+            "ID --segment N --x X --y Y [--point N]",
+            "drawing.json mark --segment 1 --x 5 --y 6".into(),
         ),
         "set" => {
             let mut options = vec![
@@ -1928,7 +1946,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 json!({"name":"--blend","type":"enum","required":false,"values":BLEND_MODES.iter().copied().chain(["pass-through"]).collect::<Vec<_>>(),"group_only":["pass-through"],"default":{"layer":"normal","group":"pass-through"}}),
             ];
             options.extend(appearance());
-            options.push(path_data());
+            options.extend([path_points(), path_data()]);
             (
                 vec![argument("id", "layer-or-group-id", true)],
                 options,
@@ -2726,7 +2744,7 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
     match verb {
         "points" | "move-point" => {
             description["coordinates"] = json!(
-                "Coordinates are local to the path. Segment indices count all commands including M and Z. Point indices count coordinate pairs in each command, with the anchor last. Both indices start at zero."
+                "Coordinates are local to the path. Segment indices count all commands including M and Z. Point indices count coordinate pairs in each command, with the anchor last. Both indices start at zero. Leave out the point to use the anchor. A path written with --points lists its written points, and stays smooth when one moves."
             );
         }
         "view-bounds" => {
@@ -2742,15 +2760,16 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["response"] = json!(["revision", "id", "x", "y", "width", "height"]);
         }
         "create" => {
-            description["paint"] = json!(
-                "Use #RGB, #RRGGBB, or none. SVG path data uses absolute M, L, Q, C, and Z commands."
+            description["paint"] = json!("Use #RGB, #RRGGBB, or none. --d takes SVG path data.");
+            description["points"] = points_help();
+            description["geometry"] = json!(
+                "Rectangles and ellipses need --x, --y, --width and --height. A path without them uses document pixels."
             );
             description["batch_example"] = serde_json::from_str::<Value>(BATCH_EXAMPLE).unwrap();
         }
         "set" => {
-            description["paint"] = json!(
-                "Use #RGB, #RRGGBB, or none. SVG path data uses absolute M, L, Q, C, and Z commands."
-            );
+            description["paint"] = json!("Use #RGB, #RRGGBB, or none. --d takes SVG path data.");
+            description["points"] = points_help();
             description["behavior"] = json!(
                 "Names are display text and leave IDs unchanged. An empty name restores the ID as the label. Groups accept --name, --blend, --opacity, and --visible. Pass-through lets children blend with the surrounding artwork. Normal isolates group contents."
             );
@@ -4830,7 +4849,7 @@ fn help(workspace: Workspace) -> Value {
             "--fill PAINT or --gradient JSON, plus --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --stroke-style JSON --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none."
         );
         help["path_options"] = json!(
-            "Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry."
+            "Draw a path with --points, the places that it passes through, or with --d and SVG path commands. Liris stores commands as absolute M, L, Q, C, and Z. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry."
         );
         help["group_options"] = json!(
             "Use liris draw inspect for layer or group data and liris draw bounds for document-space geometry. A clip mask is a direct child layer of the group. Selection remains on layers."
@@ -5029,7 +5048,8 @@ fn props(args: &[String]) -> Result<Value> {
             return Err(format!("Repeated --{k}"));
         }
         p[key] = match k {
-            "fill" | "fill-rule" | "stroke" | "d" | "name" | "blend" | "property" | "ease" => {
+            "fill" | "fill-rule" | "stroke" | "d" | "points" | "name" | "blend" | "property"
+            | "ease" => {
                 json!(v)
             }
             "gradient" | "stroke-style" | "easing" | "shape" => {
