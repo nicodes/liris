@@ -779,8 +779,8 @@ mod tests {
         let room = room();
         let mut post = room.clone();
         let walls = ["floor", "roof", "left", "right", "back", "front"];
-        let delete = walls.map(|id| json!({"action":"delete","id":id}));
-        post.edit(&[json!({"op":"sculpt_scene","edit":{"operations":delete}})])
+        let remove = walls.map(|id| json!({"action":"remove","id":id}));
+        post.edit(&[json!({"op":"sculpt_scene","edit":{"operations":remove}})])
             .unwrap();
         post.edit(&[
             json!({"op":"sculpt_camera","edit":{"action":"add","name":"Post","fields":{
