@@ -1053,3 +1053,45 @@ fn solo_safe_beats_keep_playing_with_soloed_pcm() {
         .unwrap();
     assert_eq!(take(&doc, None, Some(400)), [[0.125, -0.0625]; 400]);
 }
+
+#[test]
+fn a_reverb_bus_is_equal_in_each_range_and_its_stems_add_up() {
+    let mut doc = Document::new(20, 20).unwrap();
+    doc.edit(&[
+        json!({"op":"add_pattern","id":"p"}),
+        json!({"op":"add_note","pattern":"p","id":"a","voice":"snare","start":0}),
+        json!({"op":"add_note","pattern":"p","id":"b","voice":"keys","start":48,"length":96}),
+        json!({"op":"place_pattern","id":"p1","pattern":"p","start":0}),
+        json!({"op":"add_mix_bus","id":"hall","name":"Hall"}),
+        json!({"op":"set_mix_track","track":"beats:1","mix":{"sends":[{"bus":"hall","gain_db":-6}]}}),
+    ])
+    .unwrap();
+    let dry = take(&doc, None, None);
+    let hall = |t60: f64| {
+        json!({"op":"set_mix_track","track":"bus:hall","mix":{"inserts":[
+            {"effect":{"kind":"reverb","t60":t60}}]}})
+    };
+    assert!(doc.edit(&[hall(60.0)]).is_err());
+    doc.edit(&[hall(1.5)]).unwrap();
+    let whole = take(&doc, None, None);
+    assert_ne!(dry[90_000], whole[90_000]);
+    assert_eq!(
+        take(&doc, Some(50_001), Some(60_000)),
+        whole[50_001..60_000]
+    );
+    let bytes = doc.export_stems(StemsOptions::default()).unwrap();
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut total = vec![[0.0; 2]; whole.len()];
+    for name in ["voice-snare.wav", "voice-keys.wav"] {
+        let mut bytes = Vec::new();
+        zip.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
+        for (out, frame) in total.iter_mut().zip(float_frames(&bytes)) {
+            out[0] += f64::from(frame[0]);
+            out[1] += f64::from(frame[1]);
+        }
+    }
+    for (computed, mix) in total.iter().zip(whole) {
+        near(mix[0], computed[0]);
+        near(mix[1], computed[1]);
+    }
+}

@@ -11,6 +11,7 @@ use crate::{present, valid_layer_id};
 mod inserts;
 pub(crate) mod print;
 mod render;
+mod reverb;
 mod routing;
 pub(crate) mod sidechain;
 pub(crate) mod split_mono;
@@ -30,7 +31,7 @@ pub const MIXER_MAX_KEYS: usize = 128;
 pub const MIXER_MAX_ECHO_MS: u32 = 500;
 pub const MIXER_MIN_LOW_PASS_HZ: u32 = 500;
 pub const MIXER_MAX_LOW_PASS_HZ: u32 = 12_000;
-pub const MIXER_MAX_RENDER_WORK: u64 = 160_000_000;
+pub const MIXER_MAX_RENDER_WORK: u64 = 4_000_000_000;
 const BEATS_TRACKS: u32 = 16;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

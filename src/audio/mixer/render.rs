@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-const MAX_EFFECT_STATE_FRAMES: usize = 2_000_000;
+const MAX_EFFECT_STATE_FRAMES: usize = 32_000_000;
 
 type Stereo = [f64; 2];
 type ClipSource<'a> = (&'a Clip, &'a Wave, f64);
@@ -181,9 +181,9 @@ impl<'a> Render<'a> {
 
         let rate = audio.sample_rate;
         let lead = mixer.tail_frames(rate, &order);
-        // The detector and rectifier retain preceding history. Starting at
+        // Detectors, rectifiers and reverbs retain preceding history. Starting at
         // zero makes a range equal to the corresponding full-mix samples.
-        let from = if nonlinear || ducking {
+        let from = if nonlinear || ducking || mixer.has_recursive_inserts() {
             0
         } else {
             start.saturating_sub(lead as u32)
@@ -432,7 +432,7 @@ fn channel_work(channel: &Channel, rate: u32, mono: bool) -> (u64, usize) {
     let cost = 1
         + channel.sends.len() as u64
         + 8 * u64::from(channel.sidechain.is_some())
-        + channel.inserts.len() as u64 * (1 + u64::from(mono))
+        + inserts::work(&channel.inserts) * (1 + u64::from(mono))
         + if channel.low_pass_hz > 0 {
             FILTER_TAPS as u64
         } else {
@@ -440,7 +440,7 @@ fn channel_work(channel: &Channel, rate: u32, mono: bool) -> (u64, usize) {
         };
     (
         cost,
-        channel.tail_frames(rate) + inserts::tail(&channel.inserts) * usize::from(mono),
+        channel.tail_frames(rate) + inserts::tail(&channel.inserts, rate) * usize::from(mono),
     )
 }
 
@@ -578,13 +578,22 @@ impl Mixer {
                 .unwrap_or(0)
     }
 
-    fn has_nonlinear_inserts(&self) -> bool {
+    fn channels(&self) -> impl Iterator<Item = &Channel> {
         self.audio
             .values()
             .chain(self.beats.values())
             .chain(self.buses.values().map(|bus| &bus.mix))
             .chain([&self.master])
+    }
+
+    fn has_nonlinear_inserts(&self) -> bool {
+        self.channels()
             .any(|channel| inserts::nonlinear(&channel.inserts))
+    }
+
+    fn has_recursive_inserts(&self) -> bool {
+        self.channels()
+            .any(|channel| inserts::recursive(&channel.inserts))
     }
 }
 
@@ -596,7 +605,7 @@ impl Channel {
     }
 
     pub(super) fn tail_frames(&self, rate: u32) -> usize {
-        inserts::tail(&self.inserts)
+        inserts::tail(&self.inserts, rate)
             + self.echo_frames(rate)
             + if self.low_pass_hz == 0 {
                 0

@@ -701,6 +701,7 @@
       "Listen to a saved mixer range",
       "Automate a mix",
       "Route a send through an effects bus",
+      "Put tracks in a room with a reverb",
       "Write an exact mixer automation range",
       "Transfer a mixer automation range",
       "Thin mixer automation",

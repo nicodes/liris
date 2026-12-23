@@ -4855,7 +4855,27 @@ liris audio read-mixer automate.json
 liris audio bounce automate.json room-return.wav --end 48000 --bit-depth 24
 ```
 
-Set `--output` to `master`, `bus:room` or `none`. A pre-fader send taps the signal after the channel inserts and before gain, pan, filtering and echo. Mute silences the sends too. Each send list or insert list replaces the previous one. Pass `[]` to clear a list. The built-in inserts adjust gain, invert polarity, delay samples, rectify or compress the signal. Use linear processing when you need stems that add back up to the mix. Disconnect references before removing a bus.
+Set `--output` to `master`, `bus:room` or `none`. A pre-fader send taps the signal after the channel inserts and before gain, pan, filtering and echo. Mute silences the sends too. Each send list or insert list replaces the previous one. Pass `[]` to clear a list. The built-in inserts adjust gain, invert polarity, delay samples, rectify, compress or reverberate the signal. Use linear processing when you need stems that add back up to the mix. Disconnect references before removing a bus.
+
+### Put tracks in a room with a reverb
+
+A `reverb` insert goes on a bus. The tracks send to the bus, and each send level says how far away its track sounds.
+
+```sh
+liris audio add-mix-bus song.json hall --name Hall
+liris audio set-mix-track song.json bus:hall --inserts '[{"effect":{"kind":"reverb","t60":2.8,"pre_delay_ms":25,"damping_hz":5000,"wet_db":0}}]'
+liris audio set-mix-track song.json beats:1 --sends '[{"bus":"hall","gain_db":-10}]'
+liris audio analyze song.json --track bus:hall
+```
+
+- `t60` is the time in seconds in which the tail falls by 60 dB. A room has about 0.5, a hall 2 and a cathedral 6.
+- `damping_hz` is the frequency that falls in half of that time. A lower value sounds darker and further away.
+- `pre_delay_ms` is the silence before the reverb. 20 to 40 keeps a hit clear. `size` from 0.2 to 3 changes the distance between the echoes.
+- `low_cut_hz` keeps low drums and bass out of the reverb.
+- With `wet_db` 0, a steady sound comes back as loud as it goes in. A short hit comes back quieter.
+- `dry` is 0 on a bus. Set it to 1 if you put the reverb directly on a track.
+
+The same project always gives the same reverb, and nothing in it moves. So stems with a reverb still add up to the mix. A tail stops at the end of the program. Add an empty bar if you need it.
 
 ### Export MIDI or separate WAV stems
 
