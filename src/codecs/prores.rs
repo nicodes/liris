@@ -17,7 +17,7 @@ use crate::{
     AnimationExport, AnimationOptions, Document, MOV_MAX_BYTES, WavDepth,
     animation_export::{
         AnimationPlan,
-        draw::{draw_frames, stepped},
+        draw::{Scene, draw_frames, stepped},
         frame_rate,
     },
     png_render::parse_background,
@@ -270,10 +270,12 @@ impl CodecTools {
                 &cancelled,
                 |send| {
                     draw_frames(
-                        document,
-                        options,
-                        AnimationPlan::for_video,
-                        captions,
+                        Scene {
+                            document,
+                            options,
+                            plan: AnimationPlan::for_video,
+                            captions,
+                        },
                         &frames,
                         &finish,
                         &check,

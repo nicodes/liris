@@ -14,7 +14,7 @@ use crate::{
     AnimationExport, AnimationOptions, Document, MOV_MAX_BYTES, WavDepth,
     animation_export::{
         AnimationPlan,
-        draw::{draw_frames, stepped},
+        draw::{Scene, draw_frames, stepped},
         frame_rate,
     },
     mov_import::check_local_codec_container,
@@ -160,10 +160,12 @@ impl CodecTools {
             &cancelled,
             |send| {
                 draw_frames(
-                    document,
-                    options,
-                    AnimationPlan::for_video,
-                    export.captions,
+                    Scene {
+                        document,
+                        options,
+                        plan: AnimationPlan::for_video,
+                        captions: export.captions,
+                    },
                     &frames,
                     &Ok,
                     &check,

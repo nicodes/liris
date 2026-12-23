@@ -38,7 +38,7 @@ pub(super) fn write_scene(
             |id| boards.iter().find(|board| board.id == id),
         )
         .ok_or("unknown Lottie artboard")?;
-    let scale = f64::from(options.scale);
+    let scale = options.scale;
     let position = [-board.x * scale, -board.y * scale, 0.0];
     require_numbers(position)?;
     let root_transform = fixed_transform(position, [scale * 100.0, scale * 100.0, 100.0], 0.0);

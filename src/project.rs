@@ -25,7 +25,7 @@ use crate::{
     SpriteSheetExport, SpriteSheetOptions, StemsOptions,
     animation_export::{
         AnimationPlan,
-        draw::{draw_frames, stepped},
+        draw::{Scene, draw_frames, stepped},
     },
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     docs::SheetImport,
@@ -1662,10 +1662,12 @@ impl Snapshot {
         let mut failure = None;
         summary.frames = 0;
         let drawn = draw_frames(
-            &self.document,
-            options,
-            AnimationPlan::for_movie,
-            None,
+            Scene {
+                document: &self.document,
+                options,
+                plan: AnimationPlan::for_movie,
+                captions: None,
+            },
             &stepped(summary.from, summary.to, options.step),
             &|pixels| crate::png_render::encode_png(width, height, pixels),
             &|| Ok(()),

@@ -77,20 +77,32 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 
 type NewPlan<'a> = fn(&Document, AnimationOptions<'a>) -> Result<AnimationPlan<'a>, String>;
 
+/// What the frames show.
+pub(crate) struct Scene<'d, 'a> {
+    pub(crate) document: &'d Document,
+    pub(crate) options: AnimationOptions<'a>,
+    pub(crate) plan: NewPlan<'a>,
+    /// The track of captions that the frames hold.
+    pub(crate) captions: Option<&'d str>,
+}
+
 /// Draws `frames` and calls `sink` with each frame and its data, in the order
 /// of the list. `finish` turns the straight RGBA pixels of a frame into that
 /// data on the thread that drew it. The result does not depend on the number of
 /// jobs. At most two frames for each job are in memory.
-pub(crate) fn draw_frames<'a>(
-    document: &Document,
-    options: AnimationOptions<'a>,
-    plan: NewPlan<'a>,
-    captions: Option<&str>,
+pub(crate) fn draw_frames(
+    scene: Scene<'_, '_>,
     frames: &[Frame],
     finish: &(dyn Fn(Vec<u8>) -> Result<Vec<u8>, String> + Sync),
     cancelled: &dyn Fn() -> Result<(), String>,
     sink: &mut dyn FnMut(Frame, Vec<u8>) -> Result<(), String>,
 ) -> Result<(), String> {
+    let Scene {
+        document,
+        options,
+        plan,
+        captions,
+    } = scene;
     let count = frames.len() as u32;
     let jobs = options
         .jobs
@@ -207,10 +219,12 @@ mod tests {
         };
         let mut drawn = Vec::new();
         draw_frames(
-            document,
-            options,
-            AnimationPlan::for_movie,
-            None,
+            Scene {
+                document,
+                options,
+                plan: AnimationPlan::for_movie,
+                captions: None,
+            },
             &stepped(3, 36, step),
             &Ok,
             &|| Ok(()),
@@ -265,10 +279,12 @@ mod tests {
             ..Default::default()
         };
         let full = draw_frames(
-            &document,
-            options,
-            AnimationPlan::for_movie,
-            None,
+            Scene {
+                document: &document,
+                options,
+                plan: AnimationPlan::for_movie,
+                captions: None,
+            },
             &frames,
             &Ok,
             &|| Ok(()),
@@ -282,10 +298,12 @@ mod tests {
         );
         assert_eq!(full.unwrap_err(), "disk full");
         let stopped = draw_frames(
-            &document,
-            options,
-            AnimationPlan::for_movie,
-            None,
+            Scene {
+                document: &document,
+                options,
+                plan: AnimationPlan::for_movie,
+                captions: None,
+            },
             &frames,
             &Ok,
             &|| Err("cancelled".into()),
@@ -297,10 +315,12 @@ mod tests {
             ..options
         };
         let error = draw_frames(
-            &document,
-            missing,
-            AnimationPlan::for_movie,
-            None,
+            Scene {
+                document: &document,
+                options: missing,
+                plan: AnimationPlan::for_movie,
+                captions: None,
+            },
             &frames,
             &Ok,
             &|| Ok(()),

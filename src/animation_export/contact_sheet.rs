@@ -3,7 +3,7 @@ use serde::Serialize;
 
 use super::{
     AnimationOptions, AnimationPlan,
-    draw::{draw_frames, spread},
+    draw::{Scene, draw_frames, spread},
 };
 use crate::{
     Document, JPEG_MAX_BYTES,
@@ -112,10 +112,12 @@ impl Document {
         let frames = spread(cell.from, cell.to, count);
         let mut listed = Vec::with_capacity(frames.len());
         draw_frames(
-            self,
-            animation,
-            AnimationPlan::for_movie,
-            options.captions,
+            Scene {
+                document: self,
+                options: animation,
+                plan: AnimationPlan::for_movie,
+                captions: options.captions,
+            },
             &frames,
             &Ok,
             &|| Ok(()),

@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use super::{
     AnimationExport, AnimationOptions, AnimationPlan,
-    draw::{draw_frames, stepped},
+    draw::{Scene, draw_frames, stepped},
 };
 use crate::{
     Document, MAX_FILE_BYTES, VideoAudioRange, WavDepth, bounded_output::LimitedOutput,
@@ -213,10 +213,12 @@ impl Document {
         };
         let frames = stepped(summary.from, summary.to, options.step);
         draw_frames(
-            self,
-            options,
-            AnimationPlan::for_movie,
-            caption_track,
+            Scene {
+                document: self,
+                options,
+                plan: AnimationPlan::for_movie,
+                captions: caption_track,
+            },
             &frames,
             &|pixels| {
                 encode_jpeg(
