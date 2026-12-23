@@ -75,7 +75,28 @@ impl Document {
                 .position(|board| board.id == id)
                 .ok_or_else(|| format!("unknown artboard {id:?}"))?,
         };
-        let board = boards[index].id.clone();
+        let page = &boards[index];
+        let board = page.id.clone();
+        for area in areas {
+            if let RenderArea::Rect(area) = area
+                && (area.x >= page.x + page.width
+                    || area.y >= page.y + page.height
+                    || area.x + area.width <= page.x
+                    || area.y + area.height <= page.y)
+            {
+                return Err(format!(
+                    "The area {},{},{},{} is outside of the picture, which is {},{},{},{}",
+                    area.x,
+                    area.y,
+                    area.width,
+                    area.height,
+                    page.x,
+                    page.y,
+                    page.width,
+                    page.height
+                ));
+            }
+        }
         if self.managed_publication_board(&board) {
             return Err("A publication page cannot render an area. Render the whole page.".into());
         }
@@ -257,6 +278,12 @@ mod tests {
             let start = ((380 + line) * whole_width as usize + 180) * 4;
             assert_eq!(row, &whole[start..start + row.len()], "line {line}");
         }
+
+        let beside = ViewBounds { x: 9_000.0, ..area };
+        let error = document
+            .render_areas(&[RenderArea::Rect(beside)], options)
+            .unwrap_err();
+        assert!(error.contains("outside of the picture"), "{error}");
     }
 
     #[test]
