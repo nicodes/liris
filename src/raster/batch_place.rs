@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use super::{Image, JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, Placement, jpeg, normalized_png};
-use crate::{Change, Document, presentation};
+use crate::{Change, Document, batch::Step, presentation};
 
 /// `{"op":"place_image","id":"hero","source":"hero.png","x":0,"y":0,"width":640}`
 #[derive(Deserialize)]

@@ -3027,13 +3027,14 @@ impl ProjectFile {
     ) -> Result<Snapshot, ProjectError> {
         self.update(
             Some(expected),
-            ProjectEdit::Batch(EditBatch(vec![Change::ApplyReportReplace(
-                crate::report_find::Edit {
+            ProjectEdit::Batch(EditBatch(
+                vec![Change::ApplyReportReplace(crate::report_find::Edit {
                     revision: expected,
                     request,
                     plan,
-                },
-            )])),
+                })],
+                Vec::new(),
+            )),
         )
     }
 
@@ -3121,7 +3122,10 @@ impl ProjectFile {
         }
         self.update(
             Some(expected),
-            ProjectEdit::Batch(EditBatch(vec![Change::ApplyParagraphComparison(patch)])),
+            ProjectEdit::Batch(EditBatch(
+                vec![Change::ApplyParagraphComparison(patch)],
+                Vec::new(),
+            )),
         )
     }
 
