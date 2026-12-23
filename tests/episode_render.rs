@@ -333,6 +333,62 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
         (0.23..=0.28).contains(&ratio),
         "Expected 12 dB attenuation, got amplitude ratio {ratio}"
     );
+
+    // The title stands still for most of its time. Its picture is made one time.
+    workspace.ok(&[
+        "edit-episode-graphics",
+        project,
+        "--spec",
+        r##"{"action":"set","spec":{"id":"title","anchor":{"kind":"output","start_frame":10,"end_frame":50},"content":{"kind":"title","title":"A room"},"placement":{"x":0,"y":250,"width":1000,"height":500},"style":{"background":"#ffffff"}}}"##,
+    ]);
+    let film = |name: &str, options: &[&str]| {
+        let mut args = vec!["render-episode", project, name];
+        args.extend(options);
+        workspace.ok(&args)
+    };
+    let one = film("one.mp4", &["--jobs", "1"]);
+    let many = film("many.mp4", &["--jobs", "5"]);
+    assert_eq!(one["frames"], 60);
+    assert!(many["job"].is_string());
+    let read = |name: &str| fs::read(workspace.0.join(name)).unwrap();
+    assert_eq!(read("one.mp4"), read("many.mp4"));
+    let part = film(
+        "part.mp4",
+        &["--from", "1", "--to", "1.5", "--draft", "true"],
+    );
+    assert_eq!(part["frames"], 15);
+    assert!(part.get("job").is_none(), "{part}");
+    let light = |name: &str| -> Vec<u64> {
+        let pixels = successful(
+            Command::new(&ffmpeg)
+                .current_dir(&workspace.0)
+                .args(["-v", "error", "-i", name, "-pix_fmt", "gray"])
+                .args(["-f", "rawvideo", "pipe:1"])
+                .output()
+                .unwrap(),
+        );
+        pixels
+            .chunks_exact(64 * 32)
+            .map(|frame| frame.iter().map(|&value| u64::from(value)).sum::<u64>() / (64 * 32))
+            .collect()
+    };
+    let [plain, titled, part] = ["mixed.mp4", "one.mp4", "part.mp4"].map(light);
+    assert_eq!([plain.len(), titled.len(), part.len()], [60, 60, 15]);
+    for frame in 0..60 {
+        let shown = (10..50).contains(&frame);
+        assert_eq!(
+            titled[frame] > plain[frame] + 10,
+            shown,
+            "frame {frame}: {} and {}",
+            plain[frame],
+            titled[frame]
+        );
+    }
+    for (frame, value) in part.iter().enumerate() {
+        assert!(value.abs_diff(titled[30 + frame]) <= 4, "frame {frame}");
+    }
+    let refused = workspace.run(&["render-episode", project, "bad.mp4", "--from", "3"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("The film has 2.002 seconds"));
 }
 
 #[test]

@@ -939,10 +939,7 @@ fn episode_graphics_follow_approved_speech_and_preserve_pinned_frames() {
     assert!(early.chunks_exact(4).any(|pixel| pixel[3] > 0));
     assert_ne!(early, later);
     assert!(absent.chunks_exact(4).all(|pixel| pixel[3] == 0));
-    use liris::{
-        ProjectFile, episode::graphics::EpisodeGraphicsCompositor,
-        render_queue::episode::EpisodeRgbaOverlay,
-    };
+    use liris::{ProjectFile, episode::graphics::EpisodeGraphicsCompositor};
     let snapshot = ProjectFile::new(workspace.0.join(PROJECT)).read().unwrap();
     let program = snapshot
         .document
@@ -952,11 +949,7 @@ fn episode_graphics_follow_approved_speech_and_preserve_pinned_frames() {
     let mut overlay = EpisodeGraphicsCompositor::new(&snapshot.document, &program).unwrap();
     assert!(overlay.has_frames(0..15));
     assert!(!overlay.has_frames(95..96));
-    let mut raw = Vec::new();
-    overlay.write_frames(13, 2, 320, 180, &mut raw).unwrap();
-    let frame = 320 * 180 * 4;
-    assert_eq!(raw.len(), 2 * frame);
-    assert_eq!(&raw[frame..], later);
+    assert_eq!(overlay.render_rgba(14, 320, 180).unwrap(), later);
 }
 
 #[test]

@@ -84,6 +84,7 @@ impl EpisodeRenderQueue {
         if job.status != JobState::Done {
             return Err("Only a completed episode render can be verified for delivery".into());
         }
+        job.require_master()?;
         let master = master(&folder)?;
         let document = pinned_document(&folder, &job)?;
         let program = program(&document)?;

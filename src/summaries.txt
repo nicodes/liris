@@ -1213,7 +1213,7 @@ preview-transcript-speaker: Preview a new speaker name.
 preview-unpack-composition: Preview a composition as ordinary layers.
 previous-marker: Find the previous marker.
 probe-recording: Read the codec, size, rate and length of a MOV or MP4. | info metadata duration
-queue-episode-render: Queue the MP4 render of an episode. | export youtube
+queue-episode-render: Queue the MP4 render of an episode.
 queue-render: Queue a PNG or APNG render of the timeline. | background job
 read-animation: Inspect an After Effects or Lottie file before import. | aep json
 read-captions: Read the caption tracks. | subtitles
@@ -1273,7 +1273,8 @@ reverse-match-source-frame: Find the timeline frame that shows a source frame.
 review-episode-draft: Check an episode draft against the current project.
 ripple: Trim a clip edge and move later clips along. | shorten extend
 roll: Move the cut between two neighboring clips. | edit point
-run-episode-render: Render the queued episode to MP4. | export youtube video
+render-episode: Render an episode or a part of it to MP4. | export youtube video film draft preview
+run-episode-render: Render the queued episode to MP4.
 run-render: Run a queued render.
 save-episode-draft: Save a proposed cut of an episode. | edit decision list recording
 search-speech: Find spoken phrases and pauses in recordings. | silence transcript

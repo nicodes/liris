@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io::Write};
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -8,10 +8,8 @@ use super::{
 };
 use crate::{
     Document, Layer,
-    animation_export::{default_render_jobs, draw::in_order},
     png_render::{PngPlan, encode_png},
     recordings::RecordingRational,
-    render_queue::episode::EpisodeRgbaOverlay,
 };
 
 #[derive(Clone, Copy)]
@@ -113,7 +111,7 @@ impl SceneArt {
 
 /// A graphic at one frame. Two frames with equal poses have equal pictures.
 #[derive(Clone, Copy, PartialEq)]
-struct Pose {
+pub(crate) struct Pose {
     item: usize,
     opacity: f64,
     x: f64,
@@ -124,7 +122,7 @@ struct Pose {
 
 /// What one thread keeps between frames.
 #[derive(Default)]
-struct Painter<'a> {
+pub(crate) struct Painter<'a> {
     plans: BTreeMap<usize, PngPlan<'a>>,
     last: Option<(Vec<Pose>, Vec<u8>)>,
 }
@@ -235,7 +233,7 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
             .map(|item| item.spec.id.as_str())
     }
 
-    fn prepare(&mut self, width: u32, height: u32) -> Result<(), String> {
+    pub(crate) fn prepare(&mut self, width: u32, height: u32) -> Result<(), String> {
         if !(16..=4096).contains(&width)
             || !(16..=4096).contains(&height)
             || u64::from(width) * u64::from(height) > 8_400_000
@@ -280,7 +278,7 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
     }
 
     /// The graphics of a frame, from the back to the front.
-    fn poses(&self, frame: u32) -> Vec<Pose> {
+    pub(crate) fn poses(&self, frame: u32) -> Vec<Pose> {
         let mut poses = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
             let span = item.range;
@@ -389,7 +387,12 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
             .unwrap_or_else(|| vec![0; (u64::from(width) * u64::from(height) * 4) as usize]))
     }
 
-    fn frame<'b>(&'b self, painter: &mut Painter<'b>, frame: u32) -> Result<Vec<u8>, String> {
+    /// The straight RGBA picture of a frame. Call `prepare` first.
+    pub(crate) fn frame<'b>(
+        &'b self,
+        painter: &mut Painter<'b>,
+        frame: u32,
+    ) -> Result<Vec<u8>, String> {
         let poses = self.poses(frame);
         if let Some((last, pixels)) = &painter.last
             && *last == poses
@@ -431,39 +434,6 @@ impl<'a> EpisodeGraphicsCompositor<'a> {
         canvas.apply_raster(picture)?;
         let pixels = self.paint(&mut Painter::default(), &self.poses(frame), canvas)?;
         encode_png(width, height, pixels)
-    }
-}
-
-impl EpisodeRgbaOverlay for EpisodeGraphicsCompositor<'_> {
-    fn has_frames(&self, frames: std::ops::Range<u32>) -> bool {
-        EpisodeGraphicsCompositor::has_frames(self, frames)
-    }
-
-    fn write_frames(
-        &mut self,
-        first_frame: u32,
-        frame_count: u32,
-        width: u32,
-        height: u32,
-        output: &mut dyn Write,
-    ) -> Result<(), String> {
-        let end = first_frame
-            .checked_add(frame_count)
-            .filter(|end| *end <= self.frame_count)
-            .ok_or("Overlay frame range exceeds the approved movie")?;
-        if first_frame == end {
-            return Ok(());
-        }
-        self.start(first_frame, width, height)?;
-        let this = &*self;
-        in_order(
-            frame_count,
-            default_render_jobs(),
-            &|| Ok(Painter::default()),
-            &|painter, index| this.frame(painter, first_frame + index),
-            &|| Ok(()),
-            &mut |_, pixels| output.write_all(&pixels).map_err(|error| error.to_string()),
-        )
     }
 }
 

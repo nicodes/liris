@@ -2047,7 +2047,7 @@ impl Studio {
             Post::EpisodeRender(project) => {
                 let request = decode(&body, "Invalid episode render request")?;
                 let (_, path) = self.map_project(project.as_deref())?;
-                match crate::video::episode_render::execute(&path, request, None, true) {
+                match crate::video::episode_render::execute(&path, request) {
                     Ok(result) => Ok(json_reply(StatusCode::OK, result)),
                     Err(error) if error.starts_with("Project revision conflict") => {
                         let current = ProjectFile::new(&path)

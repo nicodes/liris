@@ -382,6 +382,20 @@ impl RecordingRoot {
         }
         Ok((file, before))
     }
+
+    /// Opens a verified recording one more time, for another thread. `identity`
+    /// is the one from the verification.
+    pub(crate) fn open_again(
+        &self,
+        source: &RecordingSource,
+        identity: &std::fs::Metadata,
+    ) -> Result<File, String> {
+        let file = self.open_movie(&source.path).map_err(local_error)?;
+        if !root::same_file(identity, &file.metadata().map_err(local_error)?) {
+            return Err("Linked recording has changed".into());
+        }
+        Ok(file)
+    }
 }
 
 impl crate::Document {
