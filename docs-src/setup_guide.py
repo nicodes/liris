@@ -24,7 +24,7 @@ TASKS = (
 
 DISCOVERY = """liris --version
 liris commands --help
-liris find export a picture
+liris find render png
 liris commands --workspace draw --limit 5 --details
 liris draw describe render"""
 

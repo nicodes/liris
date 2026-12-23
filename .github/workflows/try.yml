@@ -67,6 +67,9 @@ jobs:
           path: .artifacts/build/liris
           if-no-files-found: error
           retention-days: 3
+      - name: Test documentation
+        if: inputs.tests == 'all'
+        run: mise run test:docs
 
   lint:
     name: Lint
