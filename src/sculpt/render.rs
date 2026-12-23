@@ -794,7 +794,9 @@ mod tests {
             let options = SculptRenderOptions {
                 view: "color".into(),
                 camera: Some(camera.into()),
-                ..options()
+                width: 109,
+                height: 97,
+                ..SculptRenderOptions::default()
             };
             decoded(&document.render_mesh_png(&options).unwrap()).2
         };
@@ -835,7 +837,9 @@ mod tests {
                 view: "color".into(),
                 camera: Some(name.into()),
                 frame: Some(10),
-                ..options()
+                width: 109,
+                height: 97,
+                ..SculptRenderOptions::default()
             };
             document.render_mesh_png(&options).unwrap()
         };
