@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::png_render::encode_png;
 
-use super::camera::{self, Pose, Projection};
+use super::camera::{self, Eye, Pose, Projection};
 use super::{Bounds, Document, EvaluatedMesh, Point, dot};
 
 mod fit;
@@ -43,6 +43,9 @@ pub struct SculptRenderOptions {
     pub target: [f64; 3],
     /// Eye distance in bounding radii for perspective projection.
     pub distance: f64,
+    /// A camera in the units of the scene, instead of the fields in radii.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eye: Option<Eye>,
     pub camera: Option<String>,
     pub background: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,6 +70,7 @@ impl Default for SculptRenderOptions {
             zoom: pose.zoom,
             target: pose.target,
             distance: pose.distance,
+            eye: None,
             camera: None,
             background: "transparent".into(),
             lighting: None,
@@ -128,8 +132,12 @@ impl SculptRenderOptions {
             zoom: self.zoom,
             target: self.target,
             distance: self.distance,
+            eye: self.eye,
         };
         pose.validate()?;
+        if pose.eye.is_some() && view == View::Uv {
+            return Err("The uv view has no camera in the scene".into());
+        }
         if let Some(name) = &self.camera {
             camera::validate_name(name)?;
             if view == View::Uv || pose != Pose::default() {
@@ -150,6 +158,7 @@ impl SculptRenderOptions {
             zoom: pose.zoom,
             target: pose.target,
             distance: pose.distance,
+            eye: pose.eye,
             background,
             textures: Sampler::new(ink),
         })
@@ -192,8 +201,24 @@ struct Config {
     zoom: f64,
     target: Point,
     distance: f64,
+    /// Overrides the fields in radii, as soon as `aim` knows the bounds.
+    eye: Option<Eye>,
     background: [u8; 4],
     textures: Sampler,
+}
+
+impl Config {
+    fn aim(&mut self, center: Point, radius: f64) -> Result<(), String> {
+        if let Some(eye) = self.eye {
+            let pose = eye.pose(center, radius)?;
+            self.yaw = pose.yaw.to_radians();
+            self.pitch = pose.pitch.to_radians();
+            self.zoom = pose.zoom;
+            self.target = pose.target;
+            self.distance = pose.distance;
+        }
+        Ok(())
+    }
 }
 
 pub(super) const COLORS: [Point; 5] = [
@@ -258,6 +283,16 @@ impl Document {
         self.with_sculpt_evaluation(|document| document.render_evaluated_mesh_rgba(options))
     }
 
+    /// The middle and the radius that the cameras of this document count in.
+    pub(super) fn sculpt_view_frame(&self) -> Result<(Point, f64), String> {
+        self.with_sculpt_evaluation(|document| {
+            let objects = document.evaluated_sculpt_scene()?;
+            Ok(sculpt_fitted_bounds(
+                document.sculpt_raster_bounds(&objects)?,
+            ))
+        })
+    }
+
     fn sculpt_raster_bounds(
         &self,
         objects: &[(&super::Sculpt, EvaluatedMesh<'_>)],
@@ -287,6 +322,8 @@ impl Document {
         } else {
             let objects = self.evaluated_sculpt_scene()?;
             let bounds = self.sculpt_raster_bounds(&objects)?;
+            let (center, radius) = sculpt_fitted_bounds(bounds);
+            config.aim(center, radius)?;
             if config.view == View::Material {
                 config.textures.lighting = Some(Box::new(material::Lighting::new(&config)));
             }
@@ -322,7 +359,7 @@ pub(super) fn sculpt_fitted_bounds(bounds: Bounds) -> (Point, f64) {
     (center, radius)
 }
 
-fn camera_axes(yaw: f64, pitch: f64) -> [Point; 3] {
+pub(super) fn camera_axes(yaw: f64, pitch: f64) -> [Point; 3] {
     let (sy, cy) = yaw.sin_cos();
     let (sp, cp) = pitch.sin_cos();
     [
@@ -335,9 +372,12 @@ fn camera_axes(yaw: f64, pitch: f64) -> [Point; 3] {
 fn camera_scale(projection: Projection, width: f64, height: f64) -> f64 {
     match projection {
         Projection::Ortho => width.min(height) * 0.40,
-        Projection::Perspective => height * 0.5 / 20.0_f64.to_radians().tan(),
+        Projection::Perspective => height * 0.5 / camera::half_view().tan(),
     }
 }
+
+/// The distance from the eye where a perspective picture starts, in radii.
+const NEAR: f64 = 0.001;
 
 struct RasterCamera {
     center: Point,
@@ -390,6 +430,11 @@ impl RasterCamera {
         }
     }
 
+    /// Whether a point is too near to the eye, or behind it.
+    fn hides(&self, view: Point) -> bool {
+        self.projection == Projection::Perspective && self.denominator(view[2]) < NEAR
+    }
+
     fn project(&self, [right, up, toward]: Point, zoom: f64) -> (ScreenPoint, f64, f64) {
         let inverse_distance = self.denominator(toward).recip();
         let depth = match self.projection {
@@ -406,29 +451,69 @@ impl RasterCamera {
             inverse_distance,
         )
     }
+
+    fn vertex(&self, view: Point, normal: Point, uv: [f64; 2], zoom: f64) -> ScreenVertex {
+        let (point, depth, inverse_distance) = self.project(view, zoom);
+        ScreenVertex {
+            point,
+            depth,
+            weighted_normal: normal.map(|component| component * inverse_distance),
+            weighted_uv: uv.map(|component| component * inverse_distance),
+            inverse_distance,
+        }
+    }
 }
 
+/// The corners of a mesh on the picture. A corner behind the eye has no place there.
 fn surface_vertices(
     mesh: &EvaluatedMesh<'_>,
     bounds: Bounds,
     config: &Config,
-) -> Vec<ScreenVertex> {
+) -> Vec<Option<ScreenVertex>> {
     let camera = RasterCamera::new(bounds, config);
     mesh.positions
         .iter()
         .zip(&mesh.normals)
         .zip(mesh.uvs)
         .map(|((position, &normal), uv)| {
-            let (point, depth, inverse_distance) =
-                camera.project(camera.relative_view(*position, config.target), config.zoom);
-            ScreenVertex {
-                point,
-                depth,
-                weighted_normal: normal.map(|component| component * inverse_distance),
-                weighted_uv: uv.map(|component| component * inverse_distance),
-                inverse_distance,
-            }
+            let view = camera.relative_view(*position, config.target);
+            (!camera.hides(view)).then(|| camera.vertex(view, normal, *uv, config.zoom))
         })
+        .collect()
+}
+
+/// The part of a triangle in front of the eye, as a fan of triangles.
+fn clipped_vertices(
+    mesh: &EvaluatedMesh<'_>,
+    indices: [u32; 3],
+    camera: &RasterCamera,
+    config: &Config,
+) -> Vec<[ScreenVertex; 3]> {
+    let corners = indices.map(|index| {
+        let index = index as usize;
+        let view = camera.relative_view(mesh.positions[index], config.target);
+        (view, mesh.normals[index], mesh.uvs[index])
+    });
+    let mut outline = Vec::with_capacity(4);
+    for (index, &(view, normal, uv)) in corners.iter().enumerate() {
+        let (next_view, next_normal, next_uv) = corners[(index + 1) % 3];
+        if !camera.hides(view) {
+            outline.push(camera.vertex(view, normal, uv, config.zoom));
+        }
+        if camera.hides(view) != camera.hides(next_view) {
+            let start = camera.denominator(view[2]);
+            let part = (NEAR - start) / (camera.denominator(next_view[2]) - start);
+            let mix = |a: f64, b: f64| (b - a).mul_add(part, a);
+            outline.push(camera.vertex(
+                std::array::from_fn(|axis| mix(view[axis], next_view[axis])),
+                std::array::from_fn(|axis| mix(normal[axis], next_normal[axis])),
+                std::array::from_fn(|axis| mix(uv[axis], next_uv[axis])),
+                config.zoom,
+            ));
+        }
+    }
+    (2..outline.len())
+        .map(|last| [outline[0], outline[last - 1], outline[last]])
         .collect()
 }
 
@@ -439,13 +524,25 @@ fn surface_triangles(
     config: &Config,
 ) -> Vec<Triangle> {
     let vertices = surface_vertices(mesh, bounds, config);
+    let camera = RasterCamera::new(bounds, config);
     mesh.triangles
         .iter()
         .zip(mesh.material_indices)
-        .filter_map(|(&indices, &material)| {
+        .flat_map(|(&indices, &material)| {
+            let corners = indices.map(|index| vertices[index as usize]);
+            let pieces = match corners {
+                [Some(a), Some(b), Some(c)] => vec![[a, b, c]],
+                [None, None, None] => Vec::new(),
+                _ => clipped_vertices(mesh, indices, &camera, config),
+            };
+            pieces
+                .into_iter()
+                .map(move |piece| (indices, material, piece))
+        })
+        .filter_map(|(indices, material, piece)| {
             let slot = material_offset + material as usize;
             let mut triangle = Triangle::new(
-                indices.map(|index| vertices[index as usize]),
+                piece,
                 if config.view == View::Material {
                     mesh.material_colors
                         .get(material as usize)
@@ -610,6 +707,169 @@ mod tests {
                     assert_eq!(pixel(&pixels, width, 49, 31), [0; 4]);
                 }
             }
+        }
+    }
+
+    fn room() -> Document {
+        let mut document = Document::new(20, 20).unwrap();
+        let wall = |id: &str, size: [f64; 3], [x, y, z]: Point| {
+            json!({"action":"create_primitive","id":id,"name":id,
+                "primitive":{"kind":"box","width":size[0],"height":size[1],"depth":size[2]},
+                "local":[[1,0,0,x],[0,1,0,y],[0,0,1,z]]})
+        };
+        document
+            .edit(&[json!({"op":"sculpt_scene","edit":{"operations":[
+                wall("floor", [10.0, 0.2, 10.0], [0.0, -0.1, 0.0]),
+                wall("roof", [10.0, 0.2, 10.0], [0.0, 4.1, 0.0]),
+                wall("left", [0.2, 4.0, 10.0], [-5.1, 2.0, 0.0]),
+                wall("right", [0.2, 4.0, 10.0], [5.1, 2.0, 0.0]),
+                wall("back", [10.0, 4.0, 0.2], [0.0, 2.0, -5.1]),
+                wall("front", [10.0, 4.0, 0.2], [0.0, 2.0, 5.1]),
+                wall("post", [0.4, 2.0, 0.4], [0.0, 1.0, 0.0])]}})])
+            .unwrap();
+        document
+    }
+
+    fn seen_from(from: Point, look_at: Point) -> SculptRenderOptions {
+        SculptRenderOptions {
+            projection: "perspective".into(),
+            view: "color".into(),
+            eye: Some(Eye {
+                from,
+                look_at,
+                fov: 50.0,
+            }),
+            ..options()
+        }
+    }
+
+    #[test]
+    fn a_camera_stands_inside_the_scene() {
+        let room = room();
+        let mut options = seen_from([3.0, 1.5, 2.0], [0.0, 1.0, 0.0]);
+        for view in ["color", "material", "ink"] {
+            options.view = view.into();
+            let (width, _, pixels) = decoded(&room.render_mesh_png(&options).unwrap());
+            assert!(
+                pixels.chunks_exact(4).all(|pixel| pixel[3] == 255),
+                "{view}"
+            );
+            assert_ne!(pixel(&pixels, width, 54, 48), pixel(&pixels, width, 5, 48));
+        }
+        // The traced picture shows the same place.
+        options.view = "material".into();
+        let traced = SculptPathOptions {
+            camera: options.clone(),
+            samples: 1,
+            bounces: 1,
+            ..SculptPathOptions::default()
+        };
+        let (png, _) = room
+            .render_sculpt_path(&traced, |_, _| {}, || false)
+            .unwrap();
+        assert!(decoded(&png).2.chunks_exact(4).all(|pixel| pixel[3] == 255));
+
+        options.eye.as_mut().unwrap().look_at = [3.0, 1.5, 2.0];
+        let error = room.render_mesh_png(&options).unwrap_err();
+        assert!(error.contains("where it stands"), "{error}");
+    }
+
+    #[test]
+    fn a_copied_camera_shows_the_same_place_in_another_scene() {
+        let room = room();
+        let mut post = room.clone();
+        let walls = ["floor", "roof", "left", "right", "back", "front"];
+        let delete = walls.map(|id| json!({"action":"delete","id":id}));
+        post.edit(&[json!({"op":"sculpt_scene","edit":{"operations":delete}})])
+            .unwrap();
+        post.edit(&[
+            json!({"op":"sculpt_camera","edit":{"action":"add","name":"Post","fields":{
+                "projection":"perspective","yaw":30,"pitch":10,"zoom":1.4,"target":[0.1,0.3,0]}}}),
+        ])
+        .unwrap();
+        let mut both = room.clone();
+        both.edit(&[post.copy_sculpt_camera("Post", "Same").unwrap()])
+            .unwrap();
+        let shot = |document: &Document, camera: &str| {
+            let options = SculptRenderOptions {
+                view: "color".into(),
+                camera: Some(camera.into()),
+                ..options()
+            };
+            decoded(&document.render_mesh_png(&options).unwrap()).2
+        };
+        // The room lies behind the post, which has another color there.
+        let [alone, inside] = [shot(&post, "Post"), shot(&both, "Same")];
+        let background = inside[..4].to_vec();
+        let differs = alone
+            .chunks_exact(4)
+            .zip(inside.chunks_exact(4))
+            .filter(|(alone, inside)| (alone[3] == 255) != (*inside != background))
+            .count();
+        let covered = alone
+            .chunks_exact(4)
+            .filter(|pixel| pixel[3] == 255)
+            .count();
+        assert!(covered > 500, "{covered}");
+        assert!(differs < covered / 10, "{differs} of {covered}");
+    }
+
+    #[test]
+    fn camera_keys_move_in_the_scene_and_come_with_a_copy() {
+        let mut document = room();
+        let camera = |edit: serde_json::Value| json!({"op":"sculpt_camera","edit":edit});
+        let eye = |x: f64| json!({"eye":{"from":[x,1.5,3],"look_at":[0,1,0]}});
+        document
+            .edit(&[
+                json!({"op":"set_timeline","fps":24,"frames":21}),
+                camera(json!({"action":"add","name":"Walk","fields":eye(-2.0)})),
+                camera(json!({"action":"set","name":"Walk","fields":eye(-2.0),"frame":0})),
+                camera(json!({"action":"set","name":"Walk","fields":eye(2.0),"frame":20})),
+            ])
+            .unwrap();
+        let mut moving = seen_from([0.0, 1.5, 3.0], [0.0, 1.0, 0.0]);
+        moving.eye.as_mut().unwrap().fov = 40.0;
+        let middle = document.render_mesh_png(&moving).unwrap();
+        let at = |document: &Document, name: &str| {
+            let options = SculptRenderOptions {
+                view: "color".into(),
+                camera: Some(name.into()),
+                frame: Some(10),
+                ..options()
+            };
+            document.render_mesh_png(&options).unwrap()
+        };
+        assert_eq!(at(&document, "Walk"), middle);
+
+        let mut other = room();
+        other
+            .edit(&[
+                json!({"op":"set_timeline","fps":24,"frames":21}),
+                document.copy_sculpt_camera("Walk", "Walk").unwrap(),
+            ])
+            .unwrap();
+        assert_eq!(at(&other, "Walk"), middle);
+        let shown = other.sculpt_cameras();
+        assert_eq!(shown["cameras"][0]["key_frames"], json!([0, 20]));
+        assert_eq!(shown["cameras"][0]["pose"].get("yaw"), None);
+
+        for (edit, expected) in [
+            (
+                json!({"action":"set","name":"Walk","frame":5,"fields":{"yaw":20}}),
+                "must all use",
+            ),
+            (
+                json!({"action":"add","name":"B","fields":{"eye":{"from":[0,1,0]}}}),
+                "both places",
+            ),
+            (
+                json!({"action":"add","name":"B","fields":{"projection":"ortho",
+                    "eye":{"from":[0,1,0],"look_at":[1,1,0]}}}),
+                "needs perspective",
+            ),
+        ] {
+            let error = other.clone().edit(&[camera(edit)]).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
         }
     }
 

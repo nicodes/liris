@@ -1,4 +1,5 @@
-//! Short commands for characters: add motion, show a moment, and hang things on bones.
+//! Short commands for characters and their films: add motion, show a moment, hang things
+//! on bones, and share a camera with another project.
 use std::{
     fs::File,
     io::{self, Read},
@@ -10,7 +11,14 @@ use serde_json::{Value, json};
 
 use crate::{Result, argument, option};
 
-pub(crate) const VERBS: &[&str] = &["add-clips", "pose", "attach", "play", "render-frames"];
+pub(crate) const VERBS: &[&str] = &[
+    "add-clips",
+    "pose",
+    "attach",
+    "play",
+    "render-frames",
+    "copy-camera",
+];
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
     let revision = || option("if-revision", "nonnegative-integer", false);
@@ -71,6 +79,19 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             json!([
                 "liris sculpt play hero.json Slash",
                 "liris sculpt play hero.json Idle --frame 24 --repeat --blend 0.2"
+            ]),
+        ),
+        "copy-camera" => (
+            "SOURCE.json NAME [--as NEW_NAME] [--if-revision N]",
+            vec![
+                argument("source", "project-file", true),
+                argument("name", "exact-camera-name", true),
+            ],
+            vec![option("as", "camera-name", false), revision()],
+            "Gives a project the same view as another project, for example a hero with a transparent background and the set behind it. The camera comes over in units of the scene, as --from, --look-at and --fov of set-camera, and it shows the same place also if the two scenes have different sizes. Its keys come with it. Keys in radii become one key for each frame. If the project has no timeline and the camera has keys, it gets the timeline of the source. A camera with the same name is replaced, so run the command again after a change. Only a perspective camera can be copied.",
+            json!([
+                "liris sculpt copy-camera hero.json set.json Close",
+                "liris sculpt render hero.json hero.png --camera Close --view ink"
             ]),
         ),
         "render-frames" => (
@@ -261,6 +282,46 @@ fn play(
     }))
 }
 
+fn copy_camera(
+    file: &ProjectFile,
+    snapshot: &Snapshot,
+    source: &str,
+    camera: &str,
+    name: &str,
+) -> Result<Value> {
+    let source = ProjectFile::new(source)
+        .read()
+        .map_err(|error| format!("{source}: {error}"))?
+        .document;
+    let copy = source.copy_sculpt_camera(camera, name)?;
+    let mut operations = Vec::new();
+    if copy["edit"]["keys"]
+        .as_array()
+        .is_some_and(|keys| !keys.is_empty())
+    {
+        let [from, to] = [&source, &snapshot.document].map(Document::timeline_clock);
+        match to {
+            None => operations.push(json!({"op":"set_timeline",
+                "fps":from.map(|clock| f64::from(clock.numerator) / f64::from(clock.denominator)),
+                "frames":source.timeline_frames()})),
+            Some(_) if to == from => {}
+            Some(_) => {
+                return Err("The camera has keys, and the two timelines have different frame rates. Give both projects the same one with set-timeline.".into());
+            }
+        }
+    }
+    operations.push(copy);
+    let batch = EditBatch::try_from(operations).map_err(|error| error.to_string())?;
+    let saved = file
+        .update(Some(snapshot.revision), ProjectEdit::Batch(batch))
+        .map_err(|error| error.to_string())?;
+    let cameras = saved.document.sculpt_cameras();
+    let camera = cameras["cameras"]
+        .as_array()
+        .and_then(|cameras| cameras.iter().find(|saved| saved["name"] == name));
+    Ok(json!({"action":"copy-camera","camera":camera,"revision":saved.revision}))
+}
+
 fn render_frames(path: &str, args: &[String]) -> Result<Value> {
     let [output, rest @ ..] = args else {
         return Err("Name a new .mov file or a new directory for the frames".into());
@@ -343,7 +404,15 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
         (_, [subject, rest @ ..]) if !subject.starts_with("--") => (subject.as_str(), rest),
         _ => return Err(usage()),
     };
+    let (camera, rest) = match (verb, rest) {
+        ("copy-camera", [camera, rest @ ..]) if !camera.starts_with("--") => {
+            (camera.as_str(), rest)
+        }
+        ("copy-camera", _) => return Err(usage()),
+        _ => ("", rest),
+    };
     let flags = match verb {
+        "copy-camera" => Flags::read(verb, rest, &["--as", "--if-revision"], &[])?,
         "add-clips" => Flags::read(verb, rest, &["--object", "--if-revision"], &[])?,
         "pose" => Flags::read(
             verb,
@@ -391,6 +460,10 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             return Err(usage());
         }
         return play(&file, &snapshot, clip, &flags).map(Some);
+    }
+    if verb == "copy-camera" {
+        let name = flags.get("--as").unwrap_or(camera);
+        return copy_camera(&file, &snapshot, subject, camera, name).map(Some);
     }
     let document = &mut snapshot.document;
     match verb {

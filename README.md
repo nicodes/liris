@@ -6740,6 +6740,24 @@ A clip goes on until the next clip of that character starts. At its end it keeps
 
 `render-frames` takes the options of `render`, and `--first` and `--last` for a part of the timeline. A name that ends in `.mov` gives a ProRes 4444 movie with alpha, of any length. Any other name gives a new directory with one PNG for each frame. `place-recording` links the movie and shows what lies under its transparent parts. `place-sequence` stores the PNG files inside the project, so use it only for short clips. A camera with keys moves as in `render --frame`.
 
+### Film a character inside a set
+
+Place a camera in units of the scene, give the hero project the same view, and lay the two pictures on each other. A GLB model counts in metres.
+
+```text
+liris sculpt set-timeline set.json --fps 30 --frames 90
+liris sculpt add-camera set.json Close --from 1.5,1.6,2.4 --look-at 0,1.2,0 --fov 35
+liris sculpt set-camera set.json Close --frame 0
+liris sculpt set-camera set.json Close --frame 89 --from -1.5,1.6,2.4
+liris sculpt copy-camera hero.json set.json Close
+liris sculpt render-frames set.json set.mov --camera Close --view ink --width 1920 --height 1080
+liris sculpt render-frames hero.json hero.mov --camera Close --view ink --width 1920 --height 1080
+```
+
+`--from` is the place of the camera, `--look-at` is the place in the middle of the picture, and `--fov` is the angle that the height of the picture covers, 40 degrees without it. The camera can stand between the objects, and does not show what is behind it. `render` and `render-frames` take the three options too. `--yaw`, `--pitch`, `--zoom`, `--target` and `--distance` are the other way to place a camera: they count from the middle of the mesh in radii, so the view changes when the scene grows. A camera uses one of the two ways.
+
+`set-camera --frame` makes a key, and the camera moves in a straight line from key to key. `copy-camera` brings the camera and its keys, and also changes a perspective camera in radii into units of the scene. Run it again after a change: it replaces the camera with the same name. `fit-camera` works only with a camera in radii.
+
 ### Capture a sculpt brush stroke for review
 
 Choose **Sculpt brushes…** in the project menu, select a brush and set its radius. Use a pointer gesture or **Try brush at center**. Inspect the preview before saving. Local refinement adds triangles near the stroke. Draw, grab, smooth and mask strokes remain individually editable until you bake the stack.

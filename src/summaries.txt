@@ -909,6 +909,7 @@ clear-physics: Remove the physics setup. | simulation
 clear-sketch-parallel: Remove a parallel relation of a sketch. | constraint cad
 clear-texture-mask: Empty the mask of a texture layer.
 connect-material: Connect two nodes of a material graph. | wire
+copy-camera: Give a project the same view as another project. | share match shot perspective
 copy-texture-mask: Copy a texture mask to another layer.
 create-sketch-arc: Add an arc from points to a sketch. | cad
 create-texture: Create a texture image for a material. | paint uv

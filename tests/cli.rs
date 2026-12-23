@@ -7517,6 +7517,35 @@ fn sculpt_named_cameras_render_exact_poses_and_survive_mesh_replacement() {
     assert_ne!(render(&["--camera", "Wing + view"]), named);
     sculpt(&["undo", PROJECT]);
     assert_eq!(render(&["--camera", "Wing + view"]), named);
+    let copied = sculpt(&[
+        "copy-camera",
+        PROJECT,
+        PROJECT,
+        "Wing + view",
+        "--as",
+        "Copy",
+    ]);
+    assert_eq!(copied["camera"]["name"], "Copy");
+    let from = copied["camera"]["pose"]["eye"]["from"].to_string();
+    let look_at = copied["camera"]["pose"]["eye"]["look_at"].to_string();
+    let fov = copied["camera"]["pose"]["eye"]["fov"].to_string();
+    assert_eq!(
+        render(&["--camera", "Copy"]),
+        render(&[
+            "--from",
+            from.trim_matches(['[', ']']),
+            "--look-at",
+            look_at.trim_matches(['[', ']']),
+            "--fov",
+            &fov,
+        ])
+    );
+    workspace.workspace_fails("sculpt", &["render", PROJECT, "-", "--from", "1,2,3"]);
+    workspace.workspace_fails(
+        "sculpt",
+        &["add-camera", PROJECT, "B", "--fov", "20", "--zoom", "2"],
+    );
+    sculpt(&["undo", PROJECT]);
     sculpt(&["rename-camera", PROJECT, "Wing + view", "Review"]);
     assert_eq!(render(&["--camera", "Review"]), named);
     sculpt(&["remove-mesh", PROJECT]);

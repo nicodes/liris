@@ -13,7 +13,8 @@ use crate::sculpt::{Point, camera::Projection, dot};
 
 /// Inner lines are thinner than the outline.
 const CREASE_WIDTH: f64 = 0.6;
-/// A step in depth that makes a line, as a part of the framed radius.
+/// A step in depth that makes a line, as a part of the framed radius. In
+/// perspective, it grows with the distance, as the frame does.
 const DEPTH_STEP: f64 = 0.012;
 
 /// The look of the `ink` view. A field that is left out keeps its default.
@@ -203,7 +204,9 @@ impl Grid {
         let gap = match config.projection {
             Projection::Ortho => gap,
             // The depth is the reciprocal of the distance.
-            Projection::Perspective => gap / f64::from(a.depth.min(b.depth)).powi(2),
+            Projection::Perspective => {
+                gap / f64::from(a.depth.min(b.depth)) * crate::sculpt::camera::fitted_distance()
+            }
         };
         if gap * config.zoom > DEPTH_STEP {
             return Line::Outline;
