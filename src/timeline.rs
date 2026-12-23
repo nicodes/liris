@@ -205,10 +205,16 @@ pub(super) enum EasingPreset {
     EaseIn,
     EaseOut,
     EaseInOut,
+    BackIn,
+    BackOut,
+    BackInOut,
+    BounceOut,
+    Spring,
 }
 
 const MAX_PROGRESS_POINTS: usize = 8;
-const PROGRESS_LIMITS: std::ops::RangeInclusive<f64> = -0.5..=1.5;
+/// How far a curve may go before its start (0) and past its end (1).
+const PROGRESS_LIMITS: std::ops::RangeInclusive<f64> = -1.0..=2.0;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -232,7 +238,7 @@ impl ProgressCurve {
         let mut previous = 0.0;
         for &[time, progress] in &self.points {
             if !(previous < time && time < 1.0 && PROGRESS_LIMITS.contains(&progress)) {
-                return Err("easing points need strictly increasing times inside (0, 1) and progress from -0.5 to 1.5".into());
+                return Err("easing points need strictly increasing times inside (0, 1) and progress from -1 to 2".into());
             }
             previous = time;
         }
@@ -255,7 +261,7 @@ impl ProgressCurve {
                     && PROGRESS_LIMITS.contains(&y1)
                     && PROGRESS_LIMITS.contains(&y2))
                 {
-                    return Err("Easing handle times must be ordered within their segment and progress must be from -0.5 to 1.5".into());
+                    return Err("Easing handle times must be ordered within their segment and progress must be from -1 to 2".into());
                 }
                 from = to;
             }
@@ -316,9 +322,70 @@ impl TimingCurve {
         matches!(self, Self::Preset(EasingPreset::Hold))
     }
 
+    /// The progress values that bound the curve, without 0 and 1 themselves.
+    fn progress_values(&self) -> Vec<f64> {
+        match self {
+            Self::Points(curve) => curve.progress_values().collect(),
+            // The first swing is the widest. See `spring`.
+            Self::Preset(EasingPreset::Spring) => vec![1.2],
+            _ => self
+                .controls()
+                .map_or(Vec::new(), |[_, first, _, second]| vec![first, second]),
+        }
+    }
+
+    /// Whether the value can leave the range between the two keys.
+    fn overshoots(&self) -> bool {
+        self.progress_values()
+            .iter()
+            .any(|progress| !(0.0..=1.0).contains(progress))
+    }
+
+    /// Checks a curve for a value that must stay between its two keys, such as a shape.
+    fn require_no_overshoot(&self, subject: &str) -> Result<(), String> {
+        if matches!(self, Self::Points(_)) || self.overshoots() {
+            return Err(format!(
+                "{subject} cannot go past its keys: use a curve with progress from 0 to 1, not points, back or spring"
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate(&self, name: &str) -> Result<(), String> {
+        match self {
+            Self::Preset(_) => Ok(()),
+            Self::Points(points) => points.validate(),
+            Self::Cubic([x1, y1, x2, y2]) => {
+                if ![x1, x2].iter().all(|time| (0.0..=1.0).contains(*time)) {
+                    return Err(format!(
+                        "keyframe {name} easing [x1,y1,x2,y2] needs times x1 and x2 from 0 to 1"
+                    ));
+                }
+                if ![y1, y2]
+                    .iter()
+                    .all(|progress| PROGRESS_LIMITS.contains(*progress))
+                {
+                    return Err(format!(
+                        "keyframe {name} easing [x1,y1,x2,y2] needs progress y1 and y2 from -1 to 2"
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn controls(&self) -> Option<[f64; 4]> {
         match self {
-            Self::Preset(EasingPreset::Linear | EasingPreset::Hold) | Self::Points(_) => None,
+            Self::Preset(
+                EasingPreset::Linear
+                | EasingPreset::Hold
+                | EasingPreset::BounceOut
+                | EasingPreset::Spring,
+            )
+            | Self::Points(_) => None,
+            Self::Preset(EasingPreset::BackIn) => Some([0.36, 0.0, 0.66, -0.56]),
+            Self::Preset(EasingPreset::BackOut) => Some([0.34, 1.56, 0.64, 1.0]),
+            Self::Preset(EasingPreset::BackInOut) => Some([0.68, -0.6, 0.32, 1.6]),
             Self::Preset(EasingPreset::EaseIn) => Some([1.0 / 3.0, 0.0, 5.0 / 6.0, 5.0 / 6.0]),
             Self::Preset(EasingPreset::EaseOut) => Some([1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0, 1.0]),
             Self::Preset(EasingPreset::EaseInOut) => Some([1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0]),
@@ -330,12 +397,38 @@ impl TimingCurve {
         if let Self::Points(curve) = self {
             return Some(curve.at(time));
         }
+        match self {
+            Self::Preset(EasingPreset::BounceOut) => return Some(bounce_out(time)),
+            Self::Preset(EasingPreset::Spring) => return Some(spring(time)),
+            _ => {}
+        }
         let [x1, y1, x2, y2] = self.controls()?;
         if x1 == y1 && x2 == y2 {
             return None;
         }
         Some(unit_cubic(cubic_time(time, x1, x2), y1, y2))
     }
+}
+
+/// Falls to the end and bounces three times, each time lower.
+fn bounce_out(time: f64) -> f64 {
+    let (centre, floor) = if time < 1.0 / 2.75 {
+        (0.0, 0.0)
+    } else if time < 2.0 / 2.75 {
+        (1.5 / 2.75, 0.75)
+    } else if time < 2.5 / 2.75 {
+        (2.25 / 2.75, 0.9375)
+    } else {
+        (2.625 / 2.75, 0.984_375)
+    };
+    let time = time - centre;
+    (7.5625 * time).mul_add(time, floor)
+}
+
+/// A damped swing: 18 percent past the end, then 3 percent short, then still.
+fn spring(time: f64) -> f64 {
+    // One and three quarters of a turn end on a zero of the cosine, so the curve ends at 1.
+    1.0 - (-6.0 * time).exp() * (std::f64::consts::PI * 3.5 * time).cos()
 }
 
 fn unit_cubic(t: f64, a: f64, b: f64) -> f64 {
@@ -679,23 +772,9 @@ impl Keyframe {
                 if missing {
                     return Err(format!("keyframe easing requires an existing {name} key"));
                 }
-                if let TimingCurve::Points(points) = curve {
-                    if !matches!(property, KeyProperty::X | KeyProperty::Y) {
-                        return Err(
-                            "Intermediate easing points are supported only for position X and Y"
-                                .into(),
-                        );
-                    }
-                    points.validate()?;
-                }
-                if curve.controls().is_some_and(|controls| {
-                    controls
-                        .into_iter()
-                        .any(|value| !(0.0..=1.0).contains(&value))
-                }) {
-                    return Err(format!(
-                        "keyframe {name} easing controls must be finite and between 0 and 1"
-                    ));
+                curve.validate(name)?;
+                if matches!(property, KeyProperty::Shape) {
+                    curve.require_no_overshoot("a shape tween")?;
                 }
             }
         }
@@ -807,7 +886,7 @@ fn validate_progress_segments(
             continue;
         };
         for to in keys {
-            if let Some(TimingCurve::Points(curve)) = property.easing(from.0) {
+            if let Some(curve) = property.easing(from.0) {
                 // The whole Bézier leg stays within the hull of knots and handles.
                 for progress in curve.progress_values() {
                     if !position_fits(interpolate_position(from.1, to.1, progress), length, raster)
@@ -1553,7 +1632,9 @@ fn sample(
                 return Some(a);
             }
             let t = f64::from(frame - from) / f64::from(to - from);
-            if let Some(TimingCurve::Points(points)) = curve {
+            if let Some(TimingCurve::Points(points)) = curve
+                && matches!(property, KeyProperty::X | KeyProperty::Y)
+            {
                 return Some(interpolate_position(a, b, points.at(t)));
             }
             let eased = curve.and_then(|curve| curve.eased(t));
@@ -1564,6 +1645,7 @@ fn sample(
                 && b != 0.0
                 && a.is_sign_negative() == b.is_sign_negative()
             {
+                // Outside 0 to 1 this approaches zero and never passes it.
                 return Some(keep_area::geometric(a, b, t));
             }
             // Opposite-signed values may have a nonrepresentable difference.
@@ -1581,7 +1663,16 @@ fn sample(
                     a.mul_add(1.0 - t, b * t)
                 }
             };
-            Some(value.clamp(a.min(b), a.max(b)))
+            if !curve.is_some_and(TimingCurve::overshoots) {
+                return Some(value.clamp(a.min(b), a.max(b)));
+            }
+            Some(match property {
+                KeyProperty::Opacity => value.clamp(0.0, 1.0),
+                // A picture that shrinks to nothing stays at nothing. It does not turn inside out.
+                KeyProperty::ScaleX | KeyProperty::ScaleY if a >= 0.0 && b >= 0.0 => value.max(0.0),
+                KeyProperty::ScaleX | KeyProperty::ScaleY if a <= 0.0 && b <= 0.0 => value.min(0.0),
+                _ => value,
+            })
         }
         (Some((_, value, _)), None) | (None, Some((_, value))) => Some(value),
         (None, None) => None,
@@ -2156,10 +2247,11 @@ mod tests {
             json!({"x":{"points":[[0.25,1],[0.25,0.8]]}}),
             json!({"x":{"points":[[0,0],[0.5,1]]}}),
             json!({"x":{"points":[[1,1]]}}),
-            json!({"x":{"points":[[0.5,1.51]]}}),
+            json!({"x":{"points":[[0.5,2.01]]}}),
+            json!({"x":[0.2,2.01,0.3,1]}),
+            json!({"x":[1.2,1,0.3,1]}),
             json!({"x":{"points":[]}}),
             json!({"x":{"points":[[0.1,0],[0.2,0],[0.3,0],[0.4,0],[0.5,0],[0.6,0],[0.7,0],[0.8,0],[0.9,0]]}}),
-            json!({"opacity":{"points":[[0.5,0.8]]}}),
         ] {
             assert!(
                 doc.edit(&[json!({"op":"set_key","id":"badge","frame":0,"easing":easing})])
@@ -2178,6 +2270,63 @@ mod tests {
                 .is_err()
         );
         assert_eq!(doc.inspect(), safe);
+    }
+
+    #[test]
+    fn curves_overshoot_except_where_a_value_has_a_limit() {
+        let at = |curve: &Value, property: &str, from: f64, to: f64, frame: u32| {
+            let mut doc = document();
+            doc.edit(&[
+                timeline(),
+                json!({"op":"set_key","id":"badge","frame":0,(property):from,"easing":{(property):curve}}),
+                json!({"op":"set_key","id":"badge","frame":20,(property):to}),
+            ])
+            .unwrap();
+            let layer = &doc.sample_frame(frame).unwrap()["layers"][0];
+            match property {
+                "x" | "opacity" => layer[property].as_f64().unwrap(),
+                _ => layer["motion"][property].as_f64().unwrap(),
+            }
+        };
+        let peak = |curve: Value, property: &str, from: f64, to: f64| {
+            (0..=20)
+                .map(|frame| at(&curve, property, from, to, frame))
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], value| {
+                    [low.min(value), high.max(value)]
+                })
+        };
+        for (curve, low, high) in [
+            (json!("back-out"), 0.0, 110.0),
+            (json!([0.34, 1.56, 0.64, 1]), 0.0, 110.0),
+            (json!("back-in"), -10.0, 100.0),
+            (json!("back-in-out"), -9.7, 109.7),
+            (json!("bounce-out"), 0.0, 100.0),
+            (json!("spring"), 0.0, 117.0),
+        ] {
+            let [bottom, top] = peak(curve.clone(), "x", 0.0, 100.0);
+            assert!((bottom - low).abs() < 2.0, "{curve}: {bottom}");
+            assert!((top - high).abs() < 2.0, "{curve}: {top}");
+            for (frame, value) in [(0, 0.0), (20, 100.0)] {
+                assert_eq!(at(&curve, "x", 0.0, 100.0, frame), value, "{curve}");
+            }
+        }
+        assert!(peak(json!("back-out"), "scale_x", 0.0, 1.0)[1] > 1.08);
+        assert!(peak(json!({"points":[[0.5,1.25]]}), "rotation", 0.0, 90.0)[1] > 110.0);
+        // Opacity has a limit, and a scale to zero does not mirror the picture.
+        assert_eq!(peak(json!("back-out"), "opacity", 0.0, 1.0), [0.0, 1.0]);
+        assert_eq!(peak(json!("back-out"), "scale_x", 1.0, 0.0), [0.0, 1.0]);
+
+        let mut doc = document();
+        let error = doc
+            .edit(&[
+                timeline(),
+                json!({"op":"set_key","id":"badge","frame":0,"shape":{"kind":"rectangle","width":4,"height":4,"fill":"#ffffff"},"easing":{"shape":"back-out"}}),
+            ])
+            .unwrap_err();
+        assert!(
+            error.contains("a shape tween cannot go past its keys"),
+            "{error}"
+        );
     }
 
     #[test]

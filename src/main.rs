@@ -4123,15 +4123,15 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["mutually_exclusive"] = json!(["--ease", "--easing"]);
             description["easing"] = video::easing_help();
             description["easing"]["position_points"] = json!({
-                "channels":["x","y"],"number_of_interior_points":[1,8],
+                "channels":"All except shape","number_of_interior_points":[1,8],
                 "time":"Strictly increasing finite times inside (0, 1)",
-                "progress":[-0.5,1.5],"endpoints":[[0,0],[1,1]],
+                "progress":[-1,2],"endpoints":[[0,0],[1,1]],
                 "interpolation":"Linear between points unless explicit Bézier handles are present. Progress outside 0 to 1 overshoots.",
                 "handles":{
                     "optional":true,
                     "wire":"handles contains one [[out-time,out-progress],[in-time,in-progress]] pair per segment, in order",
                     "coordinates":"Absolute normalized time and progress. In each segment: left time ≤ outgoing time ≤ incoming time ≤ right time.",
-                    "progress":[-0.5,1.5],
+                    "progress":[-1,2],
                     "behavior":"Handles are independently editable. A join is smooth when its incoming and outgoing tangents align.",
                     "example":{"x":{"points":[[0.5,1.25]],"handles":[[[0.18,0.32],[0.35,1.05]],[[0.66,1.48],[0.84,1.12]]]}}
                 },

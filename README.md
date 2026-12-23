@@ -286,7 +286,7 @@ Use `--scene ID` for zero-based local scene frames. A shift stops before an unse
 
 ### Shape the easing between position keys
 
-Select a Draw layer with at least two X or Y keys and choose **Edit position easing**. In the Video easing inspector choose **Curve points** and enter one to eight points. Each time must be strictly inside 0–1 and greater than the preceding time. Progress can range from −0.5 to 1.5. The curve joins the points with straight segments from the fixed start to the fixed end. A midpoint with progress 1.25 moves the object a quarter of the way beyond the destination before it returns to the end key.
+Select a Draw layer with at least two X or Y keys and choose **Edit position easing**. In the Video easing inspector choose **Curve points** and enter one to eight points. Each time must be strictly inside 0–1 and greater than the preceding time. Progress can range from −1 to 2. The curve joins the points with straight segments from the fixed start to the fixed end. A midpoint with progress 1.25 moves the object a quarter of the way beyond the destination before it returns to the end key.
 
 ```text
 liris draw set-key motion.json dot --frame 0 --easing '{"x":{"points":[[0.5,1.25],[0.875,1.02]]}}' --if-revision 4
@@ -3523,7 +3523,7 @@ liris video render scene.json timed.png --format apng
 
 Use `--ease` for all values supplied by the same command. Use `--easing` instead for a map of specific channels. A map can also update an existing key without resending its value. Use the same `easing` object in a `set_key` batch edit. Omitting a curve preserves its current setting. Setting `linear` clears it. Removing a key removes its outgoing curve.
 
-Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]` between 0 and 1. The horizontal axis represents elapsed time and the vertical axis represents progress toward the next value.
+Choose `linear` for constant speed, `hold` to keep the first value until the next key, `ease-in` for a slow start, `ease-out` for a slow finish or `ease-in-out` for both. `back-out` goes past the next value and comes back, `back-in` first moves away, and `back-in-out` does both. `spring` swings around the next value until it is still, and `bounce-out` bounces on it. A custom cubic Bézier curve takes four numbers `[x1,y1,x2,y2]`. The X values are elapsed time, from 0 to 1. The Y values are progress toward the next value, from −1 to 2. Below 0 and above 1 the value goes past its keys. Opacity stays from 0 to 1, and a scale that ends at 0 stops there. Shape tweens and motion paths need progress from 0 to 1.
 
 ### Paste selected Video animation keys
 
