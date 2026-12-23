@@ -200,6 +200,7 @@ impl Layer {
 
 impl Document {
     pub(super) fn live_effects(&self, id: &str) -> Result<&Vec<LiveEffect>, String> {
+        let id = self.effect_owner(id);
         if let Some(group) = self.groups.iter().find(|group| group.id == id) {
             return Ok(&group.effects);
         }
@@ -207,6 +208,7 @@ impl Document {
     }
 
     pub(super) fn live_effects_mut(&mut self, id: &str) -> Result<&mut Vec<LiveEffect>, String> {
+        let id = &self.effect_owner(id).to_owned();
         if let Some(index) = self.groups.iter().position(|group| group.id == id) {
             Hierarchy::new(self)?.unlocked(self, id)?;
             return Ok(&mut self.groups[index].effects);

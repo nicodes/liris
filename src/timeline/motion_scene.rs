@@ -215,7 +215,7 @@ impl MatteMode {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Matte {
-    source: String,
+    pub(crate) source: String,
     mode: MatteMode,
 }
 
@@ -526,6 +526,20 @@ impl Document {
             ));
         }
         Ok(())
+    }
+
+    /// Removes the motion effects of a deleted object.
+    pub(crate) fn forget_motion(&mut self, id: &str) {
+        let Some(scene) = &mut self.motion_scene else {
+            return;
+        };
+        if scene.layers.contains_key(id) {
+            let scene = Arc::make_mut(scene);
+            scene.layers.remove(id);
+            if scene.is_empty() {
+                self.motion_scene = None;
+            }
+        }
     }
 
     pub(crate) fn edit_motion(&mut self, edit: MotionEdit) -> Result<(), String> {

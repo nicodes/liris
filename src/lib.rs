@@ -268,6 +268,7 @@ pub use stroke_style::MAX_STROKE_DASHES;
 use stroke_style::StrokeStyle;
 mod timeline;
 mod video_adjustment;
+mod whole;
 pub use video_adjustment::MAX_VIDEO_ADJUSTMENTS;
 mod typography;
 pub use animation_export::{
@@ -2951,6 +2952,7 @@ impl Document {
                     }
                     _ => {}
                 }
+                change.name_whole_objects(&candidate);
                 if let Change::EditSmart { changes, .. } = &change {
                     smart_work += changes.len();
                     if smart_work > raster::MAX_SMART_SOURCE_EDITS {
@@ -2982,7 +2984,8 @@ impl Document {
                 } else {
                     false
                 };
-                let compound_paint = compound::affects_compound_paint(&change);
+                let compound_paint = compound::affects_compound_paint(&change)
+                    || matches!(&change, Change::Delete { .. });
                 let compound_boundary = compound_edit
                     || compound_paint
                     || matches!(
@@ -2993,10 +2996,6 @@ impl Document {
                     && candidate.settle_compounds(&compound_guard, false, &mut compound_work)?
                 {
                     compound_guard = candidate.compound_guard()?;
-                }
-                if let Change::Duplicate { id, .. } = &change {
-                    candidate.guard_component_duplicate(id)?;
-                    candidate.guard_compound_duplicate(id)?;
                 }
                 let blend_edit = matches!(&change, Change::ObjectBlend { .. });
                 if blend_edit {
@@ -3771,13 +3770,7 @@ impl Document {
                     editorial_label: None,
                 })?;
             }
-            Change::Move { id, x, y } => {
-                let index = self.unlocked_index(&id)?;
-                let layer = &mut self.layers[index];
-                layer.x = x;
-                layer.y = y;
-                layer.validate()?;
-            }
+            Change::Move { id, x, y } => self.move_object(&id, x, y)?,
             Change::MovePoint {
                 id,
                 segment,
@@ -3814,7 +3807,7 @@ impl Document {
             Change::Set {
                 id,
                 name,
-                blend,
+                mut blend,
                 fill,
                 gradient,
                 fill_rule,
@@ -3823,8 +3816,8 @@ impl Document {
                 stroke_style,
                 d,
                 points,
-                opacity,
-                visible,
+                mut opacity,
+                mut visible,
                 locked,
                 width,
                 height,
@@ -3856,6 +3849,7 @@ impl Document {
                     return Ok(());
                 }
                 let index = self.layer_index(&id)?;
+                self.set_content_presentation(&id, &mut blend, &mut opacity, &mut visible)?;
                 let layer = &mut self.layers[index];
                 if matches!(layer.kind, Shape::Raster)
                     && (fill.is_some()
@@ -3945,9 +3939,7 @@ impl Document {
                 }
                 layer.validate()?;
             }
-            Change::Delete { id } => {
-                self.delete_layer(&id)?;
-            }
+            Change::Delete { id } => self.delete_object(&id)?,
             Change::Select { id } => {
                 self.layer_index(&id)?;
                 self.selection = Some(id);
@@ -3960,15 +3952,7 @@ impl Document {
                 self.set_smart_stack_mode(&id, mode, processed_pixels)?
             }
             Change::RasterizeSmart { id } => self.rasterize_smart_object(&id)?,
-            Change::Duplicate { id, new_id } => {
-                self.require_root_layer(&id, "duplicate")?;
-                let index = self.unlocked_index(&id)?;
-                let mut layer = self.layers[index].clone();
-                layer.id = new_id.clone();
-                self.append(layer)?;
-                self.copy_linked_level_state(&id, &new_id);
-                self.copy_motion_controller_link(&id, &new_id);
-            }
+            Change::Duplicate { id, new_id } => self.duplicate_object(&id, &new_id)?,
             Change::Reorder {
                 id,
                 index,
@@ -4560,38 +4544,19 @@ impl Document {
         self.layers
             .iter()
             .position(|layer| layer.id == id)
-            .ok_or_else(|| format!("unknown layer {id:?}"))
+            .ok_or_else(|| {
+                if self.groups.iter().any(|group| group.id == id) {
+                    format!("{id:?} is a group; this command needs one layer")
+                } else {
+                    format!("unknown layer or group {id:?}")
+                }
+            })
     }
 
     fn unlocked_index(&self, id: &str) -> Result<usize, String> {
         let index = self.layer_index(id)?;
         self.layers[index].require_unlocked()?;
         Ok(index)
-    }
-
-    fn delete_layer(&mut self, id: &str) -> Result<(), String> {
-        self.require_root_layer(id, "delete")?;
-        if self.motion_controlled_layer(id) {
-            return Err("Detach the layer from its motion controller before deleting it.".into());
-        }
-        if self.has_linked_audio(id) {
-            return Err(format!("layer {id:?} has linked audio; unlink it first"));
-        }
-        let index = self.unlocked_index(id)?;
-        if self
-            .expressions
-            .get(id)
-            .is_some_and(|state| state.has_level_links())
-        {
-            Arc::make_mut(&mut self.expressions).remove(id);
-        }
-        self.remove_draw_attachment(id);
-        self.layers.remove(index);
-        self.interactions.retain(|interaction| interaction.id != id);
-        if self.selection.as_deref() == Some(id) {
-            self.selection = None;
-        }
-        Ok(())
     }
 
     fn append(&mut self, layer: Layer) -> Result<(), String> {

@@ -124,14 +124,6 @@ impl Document {
             }
         }
         if from != into {
-            if let Some(index) = from
-                && self.groups[index].members.len() == 1
-            {
-                return Err(format!(
-                    "{id:?} is the only member of group {:?}; ungroup it",
-                    self.groups[index].id
-                ));
-            }
             if let Some(index) = into {
                 hierarchy.unlocked(self, &self.groups[index].id)?;
             }
@@ -194,6 +186,17 @@ impl Document {
             siblings.len()
         };
         siblings.insert(position.max(first), id);
+        // A group without members goes, and so does a parent that is empty without it.
+        if let Some(index) = from
+            && self.groups[index].members.is_empty()
+        {
+            let empty = self.groups[index].id.clone();
+            self.drop_group(&empty);
+            roots.retain(|root| {
+                self.layers.iter().any(|layer| layer.id == *root)
+                    || self.groups.iter().any(|group| group.id == *root)
+            });
+        }
         self.reorder_leaves(&roots)
     }
 
@@ -238,12 +241,7 @@ impl Document {
                 "{id:?} is managed by a blend or a compound; release it first"
             ));
         }
-        let mut name = format!("{id}-inside");
-        let mut suffix = 2;
-        while hierarchy.nodes.contains_key(name.as_str()) {
-            name = format!("{id}-inside-{suffix}");
-            suffix += 1;
-        }
+        let name = crate::whole::content_name(id, |name| hierarchy.nodes.contains_key(name));
         if let Some(parent) = parent {
             let parent = &mut self.groups[parent];
             for member in &mut parent.members {
@@ -255,8 +253,16 @@ impl Document {
                 parent.frame_items.insert(name.clone(), rule);
             }
         }
-        // Effects see the silhouette of the shape, which its content does not change.
-        let effects = std::mem::take(&mut self.layers[index].effects);
+        // The object keeps its look: what applies to all of it moves to the group. Effects see
+        // the silhouette of the shape, which its content does not change.
+        let layer = &mut self.layers[index];
+        let effects = std::mem::take(&mut layer.effects);
+        let opacity = std::mem::replace(&mut layer.opacity, 1.0);
+        let visible = std::mem::replace(&mut layer.visible, true);
+        let blend = match std::mem::replace(&mut layer.blend, Blend::Normal) {
+            Blend::Normal => Blend::PassThrough,
+            blend => blend,
+        };
         self.groups.push(Group {
             keyframes: Vec::new(),
             effects,
@@ -269,9 +275,9 @@ impl Document {
             frame: None,
             frame_items: Default::default(),
             name: None,
-            blend: Blend::PassThrough,
-            opacity: 1.0,
-            visible: true,
+            blend,
+            opacity,
+            visible,
         });
         Ok(())
     }

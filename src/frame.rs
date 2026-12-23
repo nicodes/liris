@@ -177,6 +177,8 @@ impl Change {
                 | Self::TextOnPath(_)
                 | Self::OutlineText { .. }
                 | Self::Delete { .. }
+                | Self::Duplicate { .. }
+                | Self::Reorder { .. }
                 | Self::Group { .. }
                 | Self::Ungroup { .. }
                 | Self::Transform { .. }

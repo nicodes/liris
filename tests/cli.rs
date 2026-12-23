@@ -3207,7 +3207,7 @@ fn discovers_grouping_commands_and_batch_operations() {
         );
     }
     let group = workspace.ok(&["describe", "group"]);
-    assert_eq!(group["arguments"][2]["minimum"], 2);
+    assert_eq!(group["arguments"][2]["minimum"], 1);
     assert_eq!(group["arguments"][2]["variadic"], true);
     let transform = workspace.ok(&["describe", "transform"]);
     assert_eq!(
@@ -3403,7 +3403,7 @@ fn rejects_invalid_group_and_transform_edits_without_writing() {
     let before = fs::read(&path).unwrap();
 
     for args in [
-        &["group", PROJECT, "team", "copy"][..],
+        &["group", PROJECT, "team"][..],
         &["group", PROJECT, "team", "copy", "copy"][..],
         &["group", PROJECT, "team", "dot", "copy"][..],
         &["group", PROJECT, "team", "copy", "missing"][..],

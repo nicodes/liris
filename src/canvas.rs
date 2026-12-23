@@ -432,10 +432,10 @@ fn frame_edit(id: &str, flags: &[String], saved: Option<&Value>) -> Result<Value
 pub(super) fn add_frame(args: &[String]) -> Result<Vec<Value>> {
     let (members, flags) = args.split_at(frame_option_start(args));
     let [id, members @ ..] = members else {
-        return Err("Expected a new frame ID and at least two members".into());
+        return Err("Expected a new frame ID and its members".into());
     };
-    if members.len() < 2 {
-        return Err("Expected at least two frame members".into());
+    if members.is_empty() {
+        return Err("Expected at least one frame member".into());
     }
     Ok(vec![
         json!({"op":"group","id":id,"members":members}),

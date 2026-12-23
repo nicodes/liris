@@ -43,12 +43,12 @@ copy-revision: Copy an older revision into a new project file. | history branch 
 copy-selection: Copy layers to a fragment file for another project. | clipboard transfer between files
 create: Draw a rectangle, ellipse or path layer. | add shape circle square box line polygon curve vector draw background gradient fill ink brush taper
 create-version: Save the current state as a named version. | snapshot milestone checkpoint
-delete: Delete a layer. | remove erase
+delete: Delete a layer or a group with everything in it. | remove erase
 delete-version: Delete a named version. | snapshot
 describe: Show all details of one command. | help arguments options
 detach-motion-guide: Turn a guide-driven motion path into an independent path.
 distribute: Space layers evenly. | gap equal spacing arrange
-duplicate: Duplicate a layer. | copy clone
+duplicate: Copy a layer or a group with everything in it. | copy clone
 edit-artwork-view: Add, change or remove a saved artwork view. | zoom camera bookmark
 edit-layout-guides: Add, move, lock or remove layout guides on an artboard. | ruler snap line
 edit-symbol: Edit the layers inside a symbol with a batch of edits. | nested
@@ -59,7 +59,7 @@ export-gradient-presets: Save the gradient presets of the project to a file. | s
 export-selection: Export chosen layers as one PNG, SVG or PDF. | save layer image cutout transparent background
 find-artwork-text: Find words in the text layers of the artwork. | search copy
 gradient-presets: List the saved gradient fills. | swatches
-group: Group layers. | combine folder parent
+group: Group one or more layers or groups. | combine folder parent
 help: Show the main commands of a workspace and the names of all others.
 import-aaf: Create a project from an AAF timeline. | Avid Premiere Pro Tools interchange open
 import-gradient-presets: Load gradient presets from a file. | swatches library
@@ -74,7 +74,7 @@ list-extensions: List the installed extensions. | plugins
 list-layout-guides: List the layout guides of an artboard. | rulers
 list-revisions: List the saved revisions that undo and redo can reach. | history steps
 list-versions: List the named versions of the project. | snapshots
-move: Move a layer to an x and y position. | position place shift
+move: Move a layer or a group to an x and y position. | position place shift
 move-hint: Move one side of a shape hint. | morph tween
 move-span: Move a layer and its keys to another start frame. | timing shift retime
 move-to-track: Move a clip to another track. | lane

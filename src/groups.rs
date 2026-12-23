@@ -302,7 +302,8 @@ impl<'a> Hierarchy<'a> {
     pub(super) fn group_index(&self, id: &str) -> Result<usize, String> {
         match self.nodes.get(id) {
             Some(Node::Group(index)) => Ok(*index),
-            _ => Err(format!("unknown group {id:?}")),
+            Some(Node::Layer(_)) => Err(format!("{id:?} is a layer; this command needs a group")),
+            None => Err(format!("unknown layer or group {id:?}")),
         }
     }
 }
@@ -394,14 +395,26 @@ impl Document {
             return Err(format!("duplicate layer or group ID {id:?}"));
         }
         let requested_set: HashSet<_> = requested.iter().map(String::as_str).collect();
-        if requested_set.len() < 2 || requested_set.len() != requested.len() {
-            return Err("group requires at least two distinct members".into());
+        if requested.is_empty() {
+            return Err("a group needs at least one member".into());
+        }
+        if requested_set.len() != requested.len() {
+            return Err("a member of the group is given twice".into());
         }
         let parent = hierarchy.parents.get(requested[0].as_str()).copied();
         for member in &requested {
             hierarchy.unlocked(self, member)?;
             if hierarchy.parents.get(member.as_str()).copied() != parent {
-                return Err("group members must be siblings in the same parent".into());
+                let place = |member: &String| match hierarchy.parents.get(member.as_str()) {
+                    Some(&index) => format!("in the group {:?}", self.groups[index].id),
+                    None => "not in a group".into(),
+                };
+                return Err(format!(
+                    "group members must be in the same place, but {:?} is {} and {member:?} is {}",
+                    requested[0],
+                    place(&requested[0]),
+                    place(member)
+                ));
             }
         }
         if let Some(parent) = parent {
@@ -412,11 +425,6 @@ impl Document {
                 .is_some_and(|mask| requested_set.contains(mask))
             {
                 return Err("unclip the parent group before grouping its clip mask".into());
-            }
-            if requested_set.len() == parent.members.len() {
-                return Err(
-                    "grouping every sibling would leave their parent with only one member".into(),
-                );
             }
         }
         let mut roots: Vec<_> = hierarchy
@@ -1223,9 +1231,10 @@ mod tests {
             json!({"op":"group","id":"outer","members":["g","three"]}),
             json!({"op":"ungroup","id":"g"}),
             json!({"op":"clip","id":"g","mask":"two"}),
-            json!({"op":"delete","id":"two"}),
+            json!({"op":"delete","id":"one"}),
+            json!({"op":"delete","id":"g"}),
             json!({"op":"reorder","id":"three","inside":"g"}),
-            json!({"op":"duplicate","id":"two","new_id":"another"}),
+            json!({"op":"duplicate","id":"g","new_id":"another"}),
             json!({"op":"group","id":"g","members":["three","four"]}),
             json!({"op":"group","id":"outer","members":["one","three"]}),
             json!({"op":"transform","id":"three","matrix":[1,2,2,4,4,5]}),

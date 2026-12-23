@@ -2049,7 +2049,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             "drawing.json mark".into(),
         ),
         "move" => (
-            vec![layer()],
+            vec![argument("id", "layer-or-group-id", true)],
             vec![x(), y()],
             "ID --x X --y Y",
             "drawing.json mark --x 20 --y 12".into(),
@@ -2083,12 +2083,20 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             )
         }
         "duplicate" => (
-            vec![layer(), argument("new_id", "new-layer-id", true)],
+            vec![
+                argument("id", "layer-or-group-id", true),
+                argument("new_id", "new-layer-or-group-id", true),
+            ],
             vec![],
             "ID NEW_ID",
             "drawing.json mark copy".into(),
         ),
-        "delete" => (vec![layer()], vec![], "ID", "drawing.json mark".into()),
+        "delete" => (
+            vec![argument("id", "layer-or-group-id", true)],
+            vec![],
+            "ID",
+            "drawing.json mark".into(),
+        ),
         "reorder" => (
             vec![layer()],
             {
@@ -2102,10 +2110,10 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
         "group" => (
             vec![
                 argument("group_id", "new-group-id", true),
-                json!({"name":"members","type":"layer-or-group-id","required":true,"variadic":true,"minimum":2}),
+                json!({"name":"members","type":"layer-or-group-id","required":true,"variadic":true,"minimum":1}),
             ],
             vec![],
-            "GROUP_ID MEMBER MEMBER [MEMBER ...]",
+            "GROUP_ID MEMBER [MEMBER ...]",
             "drawing.json logo mark label".into(),
         ),
         "ungroup" | "unclip" => (
@@ -5214,10 +5222,10 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("delete" | "select" | "ungroup" | "unclip", [id]) => json!({"id":id}),
         ("duplicate", [id, new_id]) => json!({"id":id,"new_id":new_id}),
-        ("group", [id, members @ ..]) if members.len() >= 2 => {
+        ("group", [id, members @ ..]) if !members.is_empty() => {
             json!({"id":id,"members":members})
         }
-        ("group", _) => return Err("Expected a group ID and at least two members".into()),
+        ("group", _) => return Err("Expected a group ID and at least one member".into()),
         ("transform", [id, flags @ ..]) => json!({"id":id,"matrix":transform_matrix(flags)?}),
         ("clip", [id, mask]) => json!({"id":id,"mask":mask}),
         (
@@ -6133,10 +6141,17 @@ fn read_snapshot(
         }
         ("inspect", [id]) => {
             let id = resolve(&document, id)?;
-            let entry = find_entry(&document["layers"], id)
+            let mut entry = find_entry(&document["layers"], id)
                 .or_else(|| find_entry(&document["groups"], id))
+                .cloned()
                 .ok_or_else(|| format!("Unknown layer or group {id}"))?;
-            Ok(Some(entry.clone()))
+            // The place and opacity of a shape with content are on the group that holds it.
+            if let Some(group) = snapshot.document.content_group_id(id) {
+                entry["inside"] = find_entry(&document["groups"], group)
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            Ok(Some(entry))
         }
         ("points", [id]) => {
             let points = snapshot.document.points(resolve(&document, id)?)?;
@@ -7636,6 +7651,12 @@ fn run() -> Result<Option<Value>> {
         .transpose()?;
     let saved = project.update(expected, edit).map_err(|e| e.to_string())?;
     let mut result = json!({"revision":saved.revision,"action":op});
+    if let ("duplicate", [id, new_id]) = (op.as_str(), args) {
+        let ids = saved.document.copied_ids(id, new_id)?;
+        if ids.len() > 1 {
+            result["ids"] = json!(ids);
+        }
+    }
     let texts = saved.document.text_reports(&texts);
     if !texts.is_empty() {
         result["text"] = json!(texts);

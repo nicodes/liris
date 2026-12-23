@@ -1720,13 +1720,46 @@ liris draw render mug.json mug.png
 | `--inside SHAPE` | Into a shape, which cuts it to its outline. |
 | `--inside page` | Out of all groups. |
 
-`reorder` takes them for a layer or a group. `create`, `add-text`, `text-on-path`, `duplicate` and `group` take them too, and so do the same operations in a batch, for example `"inside":"cup"`.
+`reorder` takes them for a layer or a group. A group that loses its last member goes away. `create`, `add-text`, `text-on-path`, `duplicate` and `group` take them too, and so do the same operations in a batch, for example `"inside":"cup"`.
 
-A shape with content keeps its fill below the content and its stroke above it. There is one outline to change: edit the points of `cup` and the shade follows. Liris makes a group for the shape and its content, here `cup-inside`. Use that name to transform or hide them together. In the paint order, `cup` stands for the whole.
+A shape with content keeps its fill below the content and its stroke above it. There is one outline to change: edit the points of `cup` and the content is cut to the new outline.
+
+`cup` is now the cup with everything in it:
+
+```sh
+liris draw move mug.json cup --x 12 --y 0
+liris draw transform mug.json cup --rotate 4 --origin 150,120
+liris draw set mug.json cup --opacity 0.9
+liris draw duplicate mug.json cup bowl
+liris draw transform mug.json bowl --translate -60,20
+liris draw delete mug.json bowl
+```
+
+| Command on `cup` | Changes |
+| --- | --- |
+| `move`, `transform`, `align`, `distribute`, `reorder`, `group`, `duplicate`, `delete` | The shape and its content |
+| `set --opacity`, `--visible` or `--blend`, live effects, keys, expressions, a new envelope | The shape and its content |
+| `set --fill`, `--stroke`, `--points`, `--width` or `--height`, `move-point`, patterns | The outline only |
+
+Liris keeps the shape and its content in a clipped group, here `cup-inside`. You do not need that name. `inspect mug.json cup` shows the group under `inside`, with its members, transform and opacity. To cut objects with a shape that moves on its own, use `group` and `clip` as in the next section.
+
+## Copy and delete objects
+
+`duplicate` and `delete` take a layer or a group, at any depth. A group goes with everything in it. A group that loses its last member goes too.
+
+A copy is in front in the same group. `--above`, `--below`, `--to` and `--inside` give it another place. The new ID names the copy, and its members get names from it:
+
+| Original | In `duplicate drawing.json cup bowl` |
+| --- | --- |
+| `cup` | `bowl` |
+| `cup-handle` | `bowl-handle` |
+| `shade` | `bowl-shade` |
+
+If a name is taken, Liris adds a number. The answer lists all new names under `ids`.
 
 ## Group, transform and clip
 
-Group siblings by ID. Membership follows the original paint order, with the group occupying the position of its frontmost member. Groups can contain groups. Use a leaf layer for the active selection.
+Group one or more objects of the same group by ID. Membership follows the original paint order, with the group occupying the position of its frontmost member. Groups can contain groups. Use a leaf layer for the active selection.
 
 ```sh
 liris draw group lake.json landscape sun ridge

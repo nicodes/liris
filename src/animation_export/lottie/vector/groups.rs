@@ -168,6 +168,9 @@ impl<'a> Scene<'a> {
             return Ok(false);
         }
         if let Some(clip) = clip {
+            if group.outline().is_some() && !clip.keyframes.is_empty() {
+                return Err(group_error(group, "keys on a shape that holds content"));
+            }
             mask::check_paint(clip)?;
         }
         let world = parent

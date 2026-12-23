@@ -184,7 +184,7 @@ impl Document {
         if let Some(audio) = plan.audio {
             self.apply_through_audio(audio);
         }
-        self.delete_layer(&edit.right)?;
+        self.delete_object(&edit.right)?;
         self.selection = Some(edit.left);
         Ok(())
     }

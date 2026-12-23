@@ -38,7 +38,7 @@ enum Anchor {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Arrange {
-    ids: Vec<String>,
+    pub(crate) ids: Vec<String>,
     #[serde(default, deserialize_with = "present")]
     horizontal: Option<Horizontal>,
     #[serde(default, deserialize_with = "present")]
@@ -46,7 +46,7 @@ pub(super) struct Arrange {
     #[serde(default, deserialize_with = "present")]
     board: Option<String>,
     #[serde(default, deserialize_with = "present")]
-    key: Option<String>,
+    pub(crate) key: Option<String>,
     #[serde(default, deserialize_with = "present")]
     spacing: Option<f64>,
 }
