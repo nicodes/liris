@@ -5128,7 +5128,36 @@ liris video preview-episode-audio episode.json --from-sample 0 --duration-ms 150
 liris video set-episode-audio episode.json --spec '{"dialogue":{"noise":{"threshold_db":-45,"reduction_db":12},"fade_ms":12}}' --if-revision 6
 ```
 
-Episode time is measured in stereo sample frames at 48 kHz. Request 1 to 2,000 ms per preview. For music and sound effects, add tracks in Audio, read their IDs with `read-episode-audio` and assign them under **Mix**. Enable ducking to lower music during speech. The settings follow the approved program. Save them before queuing a new movie. Pass `--spec null` to `set-episode-audio` with the current revision to reset them.
+Episode time is measured in stereo sample frames at 48 kHz. Request 1 to 2,000 ms per preview. For music and sound effects, place the files in Audio. Each sound on the timeline is in the film at its own level. To change the level of a track or to duck it, read the track IDs with `read-episode-audio` and assign them under **Mix**. Enable ducking to lower music during speech. The settings follow the approved program. Save them before queuing a new movie. Pass `--spec null` to `set-episode-audio` with the current revision to reset them.
+
+### Build an episode from one file
+
+Write the full episode in one JSON file and run one command. Liris makes the project, links the recordings, cuts the clips, places graphics and sound, and writes the publication text.
+
+```json
+{
+  "width": 1920, "height": 1080, "fps": 30,
+  "media_root": "footage",
+  "recordings": {"harbor": "harbor.mp4"},
+  "clips": [
+    {"id": "dawn", "recording": "harbor", "start": 0, "end": 12.5, "chapter": "Dawn", "dissolve": 12},
+    {"id": "boats", "recording": "harbor", "start": 40, "end": 64, "speed": 2, "chapter": "The boats leave"},
+    {"id": "market", "recording": "harbor", "start": 90, "end": 104, "chapter": "The market"}
+  ],
+  "graphics": [
+    {"id": "title", "anchor": {"kind": "output", "start_frame": 0, "end_frame": 75}, "content": {"kind": "title", "title": "A harbor at work"}}
+  ],
+  "audio": [{"id": "music", "file": "music.wav", "start": 0, "gain_db": -6}],
+  "metadata": {"title": "A harbor at work", "description": "One morning in a small harbor."},
+  "captions_from_graphics": true
+}
+```
+
+```text
+liris video build-episode harbor.json harbor-plan.json
+```
+
+Change the file and run the command again. Liris changes only what differs and lists it. If nothing differs, the project keeps its revision. A part that is absent from the plan stays as it is in the project. If a part is wrong, nothing is saved, and the error names the field, for example `clips[2]`. The commands for single changes work on the same project.
 
 ### Review subtitles and publication text
 

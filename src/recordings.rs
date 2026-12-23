@@ -98,6 +98,8 @@ impl PreparedRecording {
 pub enum RecordingEdit {
     Attach(PreparedRecording),
     Relink(PreparedRecording),
+    /// Links the file under its ID, new or in place of the recording there.
+    Replace(PreparedRecording),
     Remove(String),
     SetTranscript {
         id: String,
@@ -413,6 +415,20 @@ impl crate::Document {
         let mut sources = self.recordings.to_vec();
         match edit {
             RecordingEdit::Attach(PreparedRecording(source)) => sources.push(source),
+            RecordingEdit::Replace(PreparedRecording(mut source)) => {
+                match sources.iter_mut().find(|current| current.id == source.id) {
+                    // A transcript belongs to the bytes of its recording.
+                    Some(current) => {
+                        if current.sha256 == source.sha256 {
+                            source.transcript = current.transcript.take();
+                            source.speaker_aliases = std::mem::take(&mut current.speaker_aliases);
+                        }
+                        source.slate = std::mem::take(&mut current.slate);
+                        *current = source;
+                    }
+                    None => sources.push(source),
+                }
+            }
             RecordingEdit::Relink(PreparedRecording(source)) => {
                 let current = sources
                     .iter_mut()

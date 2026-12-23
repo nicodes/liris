@@ -1950,6 +1950,9 @@ impl EditBatch {
 /// An episode edit whose local recordings were verified at the expected revision.
 pub struct VerifiedEpisodeEdit(Box<crate::episode::EpisodeEdit>, u64);
 
+/// A document that `ProjectFile::build_episode` made from an episode plan.
+pub struct BuiltEpisode(Box<Document>);
+
 /// A project mutation. A successful mutation advances the revision exactly once.
 pub enum ProjectEdit {
     PasteVideoAttributes(crate::VideoAttributePaste, String),
@@ -1989,6 +1992,7 @@ pub enum ProjectEdit {
     RecordingSlate(crate::recordings::slate::Edit),
     Episode(Box<crate::episode::EpisodeEdit>),
     VerifiedEpisode(VerifiedEpisodeEdit),
+    BuiltEpisode(BuiltEpisode),
     EpisodeBrand(crate::episode::brand::BrandEdit),
     ThumbnailCrop(crate::episode::thumbnail::ThumbnailCrop),
     EpisodeAudio(Option<Box<crate::episode::audio::EpisodeAudioSettings>>),
@@ -3132,12 +3136,43 @@ impl ProjectFile {
         Ok(project.into_snapshot())
     }
 
-    /// Updates the current project under its sibling lock. When supplied,
-    /// `expected_revision` must match the persisted revision.
-    ///
-    /// History keeps up to 50 undo snapshots. If project data exceeds 32 MiB,
-    /// it drops the oldest undo snapshots first, then the farthest redo
-    /// snapshots, until the current document and remaining history fit.
+    /// Makes the project of an episode plan, or changes only what differs from it.
+    /// The full plan is one edit. If a part is wrong, nothing is saved.
+    pub fn build_episode(
+        &self,
+        expected_revision: Option<u64>,
+        plan: crate::episode::EpisodePlan,
+    ) -> Result<(u64, crate::episode::EpisodeBuild), ProjectError> {
+        let snapshot = match self.read() {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                if self.check_new_destination().is_err() {
+                    return Err(error);
+                }
+                let mut document = plan.document().map_err(ProjectError::InvalidEdit)?;
+                let report = document
+                    .build_episode(plan, 0)
+                    .map_err(ProjectError::InvalidEdit)?;
+                return Ok((self.create(document)?.revision, report));
+            }
+        };
+        if expected_revision.is_some_and(|expected| expected != snapshot.revision) {
+            return Err(ProjectError::Conflict {
+                current_revision: snapshot.revision,
+            });
+        }
+        let mut document = snapshot.document;
+        let report = document
+            .build_episode(plan, snapshot.revision + 1)
+            .map_err(ProjectError::InvalidEdit)?;
+        if report.changed.is_empty() {
+            return Ok((snapshot.revision, report));
+        }
+        let edit = ProjectEdit::BuiltEpisode(BuiltEpisode(Box::new(document)));
+        let saved = self.update(Some(snapshot.revision), edit)?;
+        Ok((saved.revision, report))
+    }
+
     /// Verify replacement media outside the write lock, then commit against the same revision.
     pub fn update_episode(
         &self,
@@ -3298,6 +3333,12 @@ impl ProjectFile {
         Ok((reviewed.report, proof))
     }
 
+    /// Updates the current project under its sibling lock. When supplied,
+    /// `expected_revision` must match the persisted revision.
+    ///
+    /// History keeps up to 50 undo snapshots. If project data exceeds 32 MiB,
+    /// it drops the oldest undo snapshots first, then the farthest redo
+    /// snapshots, until the current document and remaining history fit.
     pub fn update(
         &self,
         expected_revision: Option<u64>,
@@ -4652,6 +4693,15 @@ impl ProjectFile {
                     .map_err(ProjectError::InvalidEdit)?;
                 edited.validate().map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
+            }
+            ProjectEdit::BuiltEpisode(BuiltEpisode(document)) => {
+                if expected_revision.is_none() {
+                    return Err(ProjectError::InvalidEdit(
+                        "A built episode requires an expected revision".into(),
+                    ));
+                }
+                document.validate().map_err(ProjectError::InvalidEdit)?;
+                project.commit_document(*document, revision);
             }
             ProjectEdit::EpisodeCaptionPass(edit) => {
                 if expected_revision.is_none() {

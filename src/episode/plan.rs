@@ -1,0 +1,722 @@
+//! One file that says what an episode is.
+//!
+//! A part of the plan that is present replaces the same part of the project. A part
+//! that is absent stays as it is. A plan that is applied twice changes nothing.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+use super::{
+    DissolveBlend, EpisodeBrief, EpisodeClip, EpisodeDecision, EpisodeEdit, EpisodePictureHold,
+    EpisodeProposal, EpisodeTransition, MetadataField, PublicationEdit, SourceRange,
+    audio::EpisodeAudioSettings,
+    brand::{BRAND_KIT_MAX_BYTES, BrandEdit, PreparedBrandKit},
+    graphics::{GraphicContent, GraphicEdit, GraphicSpec},
+};
+use crate::{
+    Change, Document, WAV_IMPORT_MAX_BYTES,
+    audio::WavPlacement,
+    recordings::{
+        PreparedRecording, RecordingEdit, RecordingRational, RecordingRoot, RecordingStatus,
+    },
+    timeline::Timeline,
+};
+
+pub const EPISODE_PLAN_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sections {
+    width: Option<u32>,
+    height: Option<u32>,
+    #[serde(default, deserialize_with = "optional_fps")]
+    fps: Option<f64>,
+    media_root: Option<String>,
+    brand_kit: Option<String>,
+    #[serde(default)]
+    recordings: BTreeMap<String, String>,
+    clips: Option<Vec<Value>>,
+    brief: Option<EpisodeBrief>,
+    graphics: Option<Vec<Value>>,
+    audio: Option<Vec<Value>>,
+    mix: Option<Value>,
+    #[serde(default)]
+    metadata: BTreeMap<MetadataField, String>,
+    captions_from_graphics: Option<bool>,
+}
+
+fn optional_fps<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f64>, D::Error> {
+    crate::timeline::deserialize_fps(input).map(Some)
+}
+
+/// A shot. Times are seconds in the recording.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shot {
+    id: Option<String>,
+    recording: String,
+    #[serde(default)]
+    start: f64,
+    end: Option<f64>,
+    speed: Option<Speed>,
+    reason: Option<String>,
+    /// Starts a chapter with this title at the shot.
+    chapter: Option<String>,
+    /// Frames of a dissolve to the next shot.
+    dissolve: Option<u32>,
+    #[serde(default)]
+    blend: DissolveBlend,
+    /// Seconds of a dip to black at the end of the shot.
+    dip_to_black: Option<f64>,
+    picture_hold: Option<EpisodePictureHold>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(untagged)]
+enum Speed {
+    Factor(f64),
+    Ratio(RecordingRational),
+}
+
+/// A sound. `start` is seconds in the film.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sound {
+    id: String,
+    file: String,
+    #[serde(default)]
+    start: f64,
+    #[serde(default)]
+    gain_db: f64,
+}
+
+pub struct EpisodePlan {
+    sections: Sections,
+    shots: Option<Vec<Shot>>,
+    graphics: Option<Vec<GraphicSpec>>,
+    sounds: Option<Vec<Sound>>,
+    mix: Option<EpisodeAudioSettings>,
+    recordings: Vec<PreparedRecording>,
+    placements: Vec<WavPlacement>,
+    brand: Option<PreparedBrandKit>,
+}
+
+/// What a plan did to a project.
+#[derive(Debug, Default, Serialize)]
+pub struct EpisodeBuild {
+    pub changed: Vec<String>,
+    pub clips: usize,
+    pub frames: u32,
+    pub seconds: f64,
+    pub graphics: usize,
+    pub chapters: usize,
+    pub problems: Vec<String>,
+}
+
+fn part<T: DeserializeOwned>(value: Value, path: &str) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|error| format!("{path}: {error}"))
+}
+
+fn list<T: DeserializeOwned>(
+    values: &mut Option<Vec<Value>>,
+    name: &str,
+) -> Result<Option<Vec<T>>, String> {
+    values
+        .take()
+        .map(|values| {
+            values
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| part(value, &format!("{name}[{index}]")))
+                .collect()
+        })
+        .transpose()
+}
+
+fn at<T>(path: impl std::fmt::Display, result: Result<T, String>) -> Result<T, String> {
+    result.map_err(|error| format!("{path}: {error}"))
+}
+
+fn microseconds(seconds: f64) -> Result<u64, String> {
+    if !(0.0..=1e9).contains(&seconds) {
+        return Err(format!("{seconds} is not a time in seconds"));
+    }
+    Ok((seconds * 1e6).round() as u64)
+}
+
+impl Speed {
+    fn ratio(self) -> Result<RecordingRational, String> {
+        let factor = match self {
+            Self::Ratio(ratio) => return Ok(ratio),
+            Self::Factor(factor) => factor,
+        };
+        let scaled = (factor * 1000.0).round();
+        if !(1.0..=1_000_000.0).contains(&scaled) {
+            return Err(format!("speed {factor} is outside 0.001 to 1000"));
+        }
+        let gcd = |mut a: u32, mut b: u32| {
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        };
+        let numerator = scaled as u32;
+        let divisor = gcd(numerator, 1000);
+        Ok(RecordingRational {
+            numerator: numerator / divisor,
+            denominator: 1000 / divisor,
+        })
+    }
+}
+
+impl EpisodePlan {
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let mut sections: Sections =
+            serde_json::from_slice(bytes).map_err(|error| format!("Episode plan: {error}"))?;
+        let shots = list(&mut sections.clips, "clips")?;
+        let graphics = list::<GraphicSpec>(&mut sections.graphics, "graphics")?;
+        if let Some(index) = graphics
+            .iter()
+            .flatten()
+            .position(|spec| matches!(spec.content, GraphicContent::Product { .. }))
+        {
+            return Err(format!(
+                "graphics[{index}]: place a Sculpt view with place-product-insert. A plan keeps it"
+            ));
+        }
+        let sounds = list(&mut sections.audio, "audio")?;
+        let mix = sections
+            .mix
+            .take()
+            .map(|value| part(value, "mix"))
+            .transpose()?;
+        Ok(Self {
+            sections,
+            shots,
+            graphics,
+            sounds,
+            mix,
+            recordings: Vec::new(),
+            placements: Vec::new(),
+            brand: None,
+        })
+    }
+
+    pub fn media_root(&self) -> Option<&str> {
+        self.sections.media_root.as_deref()
+    }
+
+    /// Reads the files that the plan names. A recording that the project already
+    /// links, with the same bytes, is not probed again.
+    pub fn prepare(
+        &mut self,
+        current: Option<&Document>,
+        root: impl FnOnce() -> Result<RecordingRoot, String>,
+        read: &mut dyn FnMut(&str, usize) -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        if !self.sections.recordings.is_empty() {
+            let root = root()?;
+            for (id, path) in &self.sections.recordings {
+                let linked = current.is_some_and(|document| {
+                    document.recording(id).is_ok_and(|source| {
+                        source.path == *path && root.status(source) == RecordingStatus::Available
+                    })
+                });
+                if !linked {
+                    let prepared = root.prepare_with_id(path, id);
+                    self.recordings
+                        .push(at(format_args!("recordings.{id}: {path}"), prepared)?);
+                }
+            }
+        }
+        if let Some(path) = &self.sections.brand_kit {
+            let kit = read(path, BRAND_KIT_MAX_BYTES).and_then(|kit| PreparedBrandKit::read(&kit));
+            self.brand = Some(at(format_args!("brand_kit: {path}"), kit)?);
+        }
+        for (index, sound) in self.sounds.iter().flatten().enumerate() {
+            let placement = read(&sound.file, WAV_IMPORT_MAX_BYTES)
+                .and_then(|bytes| WavPlacement::detect(&bytes, &sound.id, 0))
+                .and_then(|placement| placement.starting_at(sound.start));
+            self.placements.push(at(
+                format_args!("audio[{index}]: {}", sound.file),
+                placement,
+            )?);
+        }
+        Ok(())
+    }
+
+    /// An empty document of the size of the plan.
+    pub fn document(&self) -> Result<Document, String> {
+        let (Some(width), Some(height)) = (self.sections.width, self.sections.height) else {
+            return Err("A plan for a new project needs width, height, fps and clips".into());
+        };
+        if self.sections.fps.is_none() || self.shots.is_none() {
+            return Err("A plan for a new project needs width, height, fps and clips".into());
+        }
+        Document::new(width, height)
+    }
+
+    fn proposal(&self, document: &Document) -> Result<Option<EpisodeProposal>, String> {
+        let Some(shots) = &self.shots else {
+            return Ok(None);
+        };
+        let ids: Vec<_> = shots
+            .iter()
+            .enumerate()
+            .map(|(index, shot)| {
+                shot.id
+                    .clone()
+                    .unwrap_or_else(|| format!("clip-{}", index + 1))
+            })
+            .collect();
+        let mut clips = Vec::new();
+        for (index, shot) in shots.iter().enumerate() {
+            let clip = || -> Result<EpisodeClip, String> {
+                let source = document.recording(&shot.recording)?;
+                let transition = match (shot.dissolve, shot.dip_to_black) {
+                    (Some(_), Some(_)) => {
+                        return Err("choose dissolve or dip_to_black, not both".into());
+                    }
+                    (Some(frames), None) => EpisodeTransition::CrossDissolve {
+                        to: ids
+                            .get(index + 1)
+                            .ok_or("the last clip has no next clip to dissolve to")?
+                            .clone(),
+                        frames,
+                        blend: shot.blend,
+                    },
+                    (None, Some(seconds)) => EpisodeTransition::DipToBlack {
+                        duration_us: microseconds(seconds)?,
+                    },
+                    (None, None) => EpisodeTransition::Cut,
+                };
+                let range = SourceRange {
+                    recording: shot.recording.clone(),
+                    start_us: microseconds(shot.start)?,
+                    end_us: shot.end.map_or(Ok(source.duration_us), microseconds)?,
+                };
+                range.validate(document)?;
+                Ok(EpisodeClip {
+                    id: ids[index].clone(),
+                    source: range,
+                    reason: shot.reason.clone().unwrap_or_else(|| "Planned shot".into()),
+                    speed: shot.speed.map(Speed::ratio).transpose()?,
+                    picture_hold: shot.picture_hold,
+                    transition,
+                })
+            };
+            clips.push(at(format_args!("clips[{index}]"), clip())?);
+        }
+        let brief = self.sections.brief.clone().unwrap_or_else(|| EpisodeBrief {
+            audience: "Viewers".into(),
+            target_duration_us: clips
+                .iter()
+                .map(|clip| clip.source.end_us - clip.source.start_us)
+                .sum(),
+            protected: Vec::new(),
+        });
+        Ok(Some(EpisodeProposal { brief, clips }))
+    }
+
+    /// The chapter that each shot starts, by chapter ID.
+    fn chapters(&self) -> Option<BTreeMap<String, String>> {
+        let shots = self.shots.as_ref()?;
+        Some(
+            shots
+                .iter()
+                .enumerate()
+                .filter_map(|(index, shot)| {
+                    let id = shot
+                        .id
+                        .clone()
+                        .unwrap_or_else(|| format!("clip-{}", index + 1));
+                    Some((format!("clip:{id}"), shot.chapter.clone()?))
+                })
+                .collect(),
+        )
+    }
+}
+
+impl Document {
+    /// Makes the episode of the plan. `next` is the revision that will hold it.
+    pub fn build_episode(&mut self, plan: EpisodePlan, next: u64) -> Result<EpisodeBuild, String> {
+        let mut changed = Vec::new();
+        self.build_format(&plan, &mut changed)?;
+        let mut plan = plan;
+        for prepared in std::mem::take(&mut plan.recordings) {
+            let id = prepared.source().id.clone();
+            changed.push(format!("recording {id}"));
+            at(
+                format_args!("recordings.{id}"),
+                self.edit_recording(RecordingEdit::Replace(prepared)),
+            )?;
+        }
+        if let Some(kit) = plan.brand.take()
+            && !self.preview_brand_kit(&kit, true).changes.is_empty()
+        {
+            changed.push("brand kit".into());
+            let kit = Box::new(kit);
+            at(
+                "brand_kit",
+                self.edit_brand(BrandEdit::Apply { kit, replace: true }),
+            )?;
+        }
+        self.build_cut(&plan, next, &mut changed)?;
+        if self.episode_program().is_none() {
+            return Err("clips: a project without an approved episode needs clips".into());
+        }
+        self.build_sound(&mut plan, &mut changed)?;
+        if let Some(graphics) = plan.graphics.take() {
+            self.build_graphics(graphics, &mut changed)?;
+        }
+        self.build_copy(&plan, &mut changed)?;
+
+        let program = self.resolve_episode_program()?.expect("approved episode");
+        let publication = self.preview_episode_publication()?;
+        let mut problems: Vec<_> = self
+            .inspect_episode_graphics()?
+            .into_iter()
+            .flat_map(|item| {
+                let id = item.item.spec.id;
+                item.diagnostics
+                    .into_iter()
+                    .map(move |problem| format!("graphic {id}: {problem}"))
+            })
+            .collect();
+        problems.extend(publication.chapter_problems);
+        Ok(EpisodeBuild {
+            changed,
+            clips: program.clips.len(),
+            frames: program.frame_count,
+            seconds: program.duration_us as f64 / 1e6,
+            graphics: self.episode_graphics().len(),
+            chapters: publication.chapters.len(),
+            problems,
+        })
+    }
+
+    fn build_format(
+        &mut self,
+        plan: &EpisodePlan,
+        changed: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let size = [plan.sections.width, plan.sections.height].map(|side| side.map(f64::from));
+        if let [width, height] = [
+            size[0].unwrap_or(self.width),
+            size[1].unwrap_or(self.height),
+        ] && [width, height] != [self.width, self.height]
+        {
+            if self.artboards.is_some() || !self.layers.is_empty() {
+                return Err(format!(
+                    "width, height: the project has {}x{} and its own artwork, so its size stays",
+                    self.width, self.height
+                ));
+            }
+            [self.width, self.height] = [width, height];
+            changed.push(format!("size {width}x{height}"));
+        }
+        if let Some(fps) = plan.sections.fps
+            && self.timeline.is_none_or(|timeline| timeline.fps != fps)
+        {
+            let frames = self.timeline.map_or(1, |timeline| timeline.frames);
+            at("fps", self.set_timeline(Timeline { fps, frames }))?;
+            changed.push(format!("frame rate {fps}"));
+        }
+        Ok(())
+    }
+
+    fn build_cut(
+        &mut self,
+        plan: &EpisodePlan,
+        next: u64,
+        changed: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let Some(proposal) = plan.proposal(self)? else {
+            return Ok(());
+        };
+        let clock = self.episode_clock()?;
+        if self.episode_program().is_some_and(|program| {
+            program.brief == proposal.brief
+                && program.clips == proposal.clips
+                && program.clock == clock
+        }) {
+            return Ok(());
+        }
+        let ids: Vec<_> = proposal.clips.iter().map(|clip| clip.id.clone()).collect();
+        // The author of the plan is the one who approves it.
+        let mut edits = vec![EpisodeEdit::Save { proposal }];
+        edits.extend(ids.into_iter().map(|id| EpisodeEdit::Decide {
+            id,
+            decision: EpisodeDecision::Accepted,
+        }));
+        edits.push(EpisodeEdit::Apply);
+        for edit in edits {
+            at("clips", self.edit_episode(edit, next, next))?;
+        }
+        changed.push("cut".into());
+        Ok(())
+    }
+
+    fn build_sound(
+        &mut self,
+        plan: &mut EpisodePlan,
+        changed: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if let Some(sounds) = &plan.sounds {
+            let planned: BTreeSet<_> = sounds.iter().map(|sound| sound.id.as_str()).collect();
+            for id in self.audio_clip_ids() {
+                if !planned.contains(id.as_str()) {
+                    changed.push(format!("sound {id} removed"));
+                    *self = self.edited_changes([Ok(Change::RemoveClip { id })])?;
+                }
+            }
+            for (index, (sound, placement)) in sounds
+                .iter()
+                .zip(std::mem::take(&mut plan.placements))
+                .enumerate()
+            {
+                let mut place = || -> Result<(), String> {
+                    let mut differs = false;
+                    if !placement.is_in(self) {
+                        differs = true;
+                        if self.audio_clip_ids().contains(&sound.id) {
+                            let id = sound.id.clone();
+                            *self = self.edited_changes([Ok(Change::RemoveClip { id })])?;
+                        }
+                        self.apply_wav(placement)?;
+                        self.reconcile_saved_tracks()?;
+                    }
+                    if self.audio_clip_gain(&sound.id) != Some(sound.gain_db) {
+                        differs = true;
+                        *self = self.edited_changes([Ok(Change::SetClip {
+                            id: sound.id.clone(),
+                            gain_db: Some(sound.gain_db),
+                            muted: None,
+                            locked: None,
+                        })])?;
+                    }
+                    if differs {
+                        changed.push(format!("sound {}", sound.id));
+                    }
+                    Ok(())
+                };
+                at(format_args!("audio[{index}]"), place())?;
+            }
+        }
+        if let Some(mut mix) = plan.mix.take() {
+            // A role can name a sound of the plan in place of the track that holds it.
+            let routes = self.audio_mix_routes()?;
+            for role in [&mut mix.mix.music, &mut mix.mix.effects]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(route) = routes
+                    .iter()
+                    .find(|route| route.members.contains(&role.track.as_str()))
+                {
+                    role.track.clone_from(&route.id);
+                }
+            }
+            drop(routes);
+            if self.episode_audio() != Some(&mix) {
+                at("mix", self.edit_episode_audio(Some(mix)))?;
+                changed.push("mix".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn build_graphics(
+        &mut self,
+        planned: Vec<GraphicSpec>,
+        changed: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let ids: BTreeSet<_> = planned.iter().map(|spec| spec.id.clone()).collect();
+        if ids.len() != planned.len() {
+            return Err("graphics: each graphic needs its own id".into());
+        }
+        let gone: Vec<_> = self
+            .episode_graphics()
+            .iter()
+            .filter(|item| {
+                !ids.contains(&item.spec.id)
+                    && !matches!(item.spec.content, GraphicContent::Product { .. })
+            })
+            .map(|item| item.spec.id.clone())
+            .collect();
+        for id in gone {
+            changed.push(format!("graphic {id} removed"));
+            self.edit_episode_graphics(GraphicEdit::Remove { id })?;
+        }
+        for (index, spec) in planned.into_iter().enumerate() {
+            let same = self.episode_graphics().iter().any(|item| {
+                item.spec.id == spec.id
+                    && serde_json::to_value(&item.spec).ok() == serde_json::to_value(&spec).ok()
+            });
+            if !same {
+                changed.push(format!("graphic {}", spec.id));
+                let edit = GraphicEdit::Set {
+                    spec: Box::new(spec),
+                    replace: true,
+                };
+                at(
+                    format_args!("graphics[{index}]"),
+                    self.edit_episode_graphics(edit),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn build_copy(&mut self, plan: &EpisodePlan, changed: &mut Vec<String>) -> Result<(), String> {
+        let view = self.preview_episode_publication()?;
+        if let Some(enabled) = plan.sections.captions_from_graphics
+            && enabled != view.captions_from_graphics
+        {
+            self.edit_episode_publication(PublicationEdit::CaptionsFromGraphics { enabled })?;
+            changed.push("captions".into());
+        }
+        if let Some(planned) = plan.chapters() {
+            let mut saved: BTreeMap<_, _> = view
+                .chapters
+                .into_iter()
+                .filter(|chapter| chapter.id.starts_with("clip:"))
+                .map(|chapter| (chapter.id, chapter.title.text))
+                .collect();
+            saved.extend(
+                view.removed_chapters
+                    .into_iter()
+                    .map(|removed| (removed.id, removed.text)),
+            );
+            if saved != planned {
+                for id in saved.into_keys().filter(|id| !planned.contains_key(id)) {
+                    self.edit_episode_publication(PublicationEdit::Chapter { id, text: None })?;
+                }
+                for (id, title) in planned {
+                    at(
+                        format_args!("chapter of {id}"),
+                        self.edit_episode_publication(PublicationEdit::Chapter {
+                            id,
+                            text: Some(title),
+                        }),
+                    )?;
+                }
+                changed.push("chapters".into());
+            }
+        }
+        // The drafts depend on the parts above, so the words come last.
+        let fields = self.preview_episode_publication()?.fields;
+        for (field, text) in &plan.sections.metadata {
+            let saved = &fields[field];
+            if !saved.edited || saved.stale || saved.text != *text {
+                let name = serde_json::to_value(field).unwrap_or_default();
+                let name = name.as_str().unwrap_or_default().to_owned();
+                at(
+                    format_args!("metadata.{name}"),
+                    self.edit_episode_publication(PublicationEdit::Metadata {
+                        field: *field,
+                        text: Some(text.clone()),
+                    }),
+                )?;
+                changed.push(name);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn document() -> Document {
+        let mut saved = serde_json::to_value(Document::new(64, 32).unwrap()).unwrap();
+        saved["recordings"] = json!([{
+            "id":"take","path":"take.mp4","sha256":"a".repeat(64),"byte_length":8,
+            "duration_us":40_000_000,"width":64,"height":32,"rotation":0,
+            "time_base":{"numerator":1,"denominator":24},"fps":{"numerator":24,"denominator":1},
+            "video_stream_index":0
+        }]);
+        serde_json::from_value(saved).unwrap()
+    }
+
+    fn plan(input: &Value) -> EpisodePlan {
+        EpisodePlan::read(input.to_string().as_bytes()).unwrap()
+    }
+
+    fn whole() -> Value {
+        json!({
+            "fps":24,
+            "clips":[
+                {"id":"open","recording":"take","end":12,"chapter":"Start","dissolve":12},
+                {"id":"work","recording":"take","start":12,"end":32,"speed":2,"chapter":"Work"},
+                {"id":"end","recording":"take","start":28.5,"chapter":"End"}
+            ],
+            "graphics":[{"id":"title","anchor":{"kind":"output","start_frame":0,"end_frame":48},
+                "content":{"kind":"title","title":"A quiet day"}}],
+            "metadata":{"title":"A quiet day","description":"One day in one take."},
+            "captions_from_graphics":true
+        })
+    }
+
+    #[test]
+    fn a_plan_builds_once_and_then_changes_only_what_differs() {
+        let mut document = document();
+        let built = document.build_episode(plan(&whole()), 1).unwrap();
+        assert_eq!((built.clips, built.graphics, built.chapters), (3, 1, 3));
+        assert!((built.seconds - 33.5).abs() < 0.1, "{built:?}");
+        assert!(built.problems.is_empty(), "{built:?}");
+        document.validate().unwrap();
+        let copy = document.preview_episode_publication().unwrap();
+        assert!(
+            copy.sidecar(crate::CaptionFormat::Srt)
+                .unwrap()
+                .contains("A quiet day")
+        );
+        let copy = copy.metadata().unwrap();
+        assert_eq!(
+            copy["copy"]["description"],
+            "One day in one take.\n\n0:00 Start\n0:12 Work\n0:22 End"
+        );
+
+        let again = document.build_episode(plan(&whole()), 2).unwrap();
+        assert!(again.changed.is_empty(), "{again:?}");
+
+        let mut shorter = whole();
+        shorter["clips"][0]["end"] = json!(11);
+        shorter["graphics"] = json!([]);
+        let built = document.build_episode(plan(&shorter), 3).unwrap();
+        assert_eq!(built.changed, ["cut", "graphic title removed"]);
+        assert_eq!(
+            document.preview_episode_publication().unwrap().chapters[1].start_us,
+            11_000_000
+        );
+        document.validate().unwrap();
+    }
+
+    #[test]
+    fn errors_name_the_wrong_field() {
+        let failure = |change: &dyn Fn(&mut Value)| {
+            let mut input = whole();
+            change(&mut input);
+            match EpisodePlan::read(input.to_string().as_bytes()) {
+                Err(error) => error,
+                Ok(plan) => document().build_episode(plan, 1).unwrap_err(),
+            }
+        };
+        let unknown = failure(&|plan| plan["clips"][1]["sped"] = json!(2));
+        assert!(unknown.starts_with("clips[1]: unknown field"), "{unknown}");
+        let absent = failure(&|plan| plan["clips"][2]["recording"] = json!("other"));
+        assert!(absent.starts_with("clips[2]:"), "{absent}");
+        let outside = failure(&|plan| plan["clips"][1]["end"] = json!(90));
+        assert!(outside.starts_with("clips[1]: Range"), "{outside}");
+        let last = failure(&|plan| plan["clips"][2]["dissolve"] = json!(12));
+        assert!(last.contains("no next clip"), "{last}");
+        let graphic = failure(&|plan| plan["graphics"][0]["content"]["title"] = json!(""));
+        assert!(graphic.starts_with("graphics[0]:"), "{graphic}");
+    }
+}

@@ -2,6 +2,8 @@
 pub mod audio;
 pub mod brand;
 pub mod graphics;
+mod plan;
+pub use plan::{EPISODE_PLAN_MAX_BYTES, EpisodeBuild, EpisodePlan};
 mod publication;
 pub(crate) use publication::frame_at_or_after;
 mod speech;
