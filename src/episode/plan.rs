@@ -415,11 +415,11 @@ impl Document {
         changed: &mut Vec<String>,
     ) -> Result<(), String> {
         let size = [plan.sections.width, plan.sections.height].map(|side| side.map(f64::from));
-        if let [width, height] = [
+        let [width, height] = [
             size[0].unwrap_or(self.width),
             size[1].unwrap_or(self.height),
-        ] && [width, height] != [self.width, self.height]
-        {
+        ];
+        if [width, height] != [self.width, self.height] {
             if self.artboards.is_some() || !self.layers.is_empty() {
                 return Err(format!(
                     "width, height: the project has {}x{} and its own artwork, so its size stays",
@@ -489,7 +489,7 @@ impl Document {
                 .zip(std::mem::take(&mut plan.placements))
                 .enumerate()
             {
-                let mut place = || -> Result<(), String> {
+                let place = || -> Result<(), String> {
                     let mut differs = false;
                     if !placement.is_in(self) {
                         differs = true;
@@ -619,7 +619,7 @@ impl Document {
                 }
                 for (id, title) in planned {
                     at(
-                        format_args!("chapter of {id}"),
+                        format!("chapter of {id}"),
                         self.edit_episode_publication(PublicationEdit::Chapter {
                             id,
                             text: Some(title),
