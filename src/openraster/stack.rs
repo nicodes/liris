@@ -171,6 +171,7 @@ impl Importer<'_, '_> {
             return Err("OpenRaster nested stack must contain a layer or group".into());
         }
         self.document.groups.push(Group {
+            keyframes: Vec::new(),
             object_blend: None,
             id: id.clone(),
             members,

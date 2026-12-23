@@ -449,9 +449,10 @@ fn collect<'a>(
                 || group.object_blend.is_some()
                 || group.frame.is_some()
                 || group.clip.is_some()
+                || !group.keyframes.is_empty()
             {
                 return Err(format!(
-                    "Artboard paste supports visible ordinary groups. Expand or unclip {id:?} first."
+                    "Artboard paste supports visible ordinary groups without keys. Expand or unclip {id:?} first."
                 ));
             }
             for child in &group.members {

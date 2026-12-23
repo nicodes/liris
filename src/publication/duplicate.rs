@@ -210,6 +210,11 @@ fn check_nodes(
                     "Expand the editable object blend {id:?} before copying this page"
                 ));
             }
+            Node::Group(index) if !doc.groups[index].keyframes.is_empty() => {
+                return Err(format!(
+                    "Duplicate requires static publication artwork on {id:?}"
+                ));
+            }
             Node::Group(_) => {}
         }
     }

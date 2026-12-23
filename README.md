@@ -3388,7 +3388,7 @@ liris video undo scene.json
 
 At frame 9 the badge is at (56,36) with opacity 0.625. By default, each channel interpolates linearly between its own keys and holds the closest value beyond them. A channel without keys uses its base value. X and Y use the layer's local coordinates before its transform. The CLI accepts opacity from 0 to 1. Studio displays it as a percentage.
 
-Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key or an explicit layer range fails. Frame count and key indices stay fixed when changing only the rate.
+Use `set-key` to change one or more channels on a frame. Omit `--property` from `remove-key` to remove all keys for the layer at that frame. The ID can also be a group. The whole group then moves, turns, scales and fades as one. Its `x` and `y` keys are offsets from its saved place, and its anchor is the centre of its members unless a key sets it. Set a rate from 1 to 240 fps, including fractional rates such as 29.97, and a length from 1 to 1,000,000 frames. Shortening a timeline past a key or an explicit layer range fails. Frame count and key indices stay fixed when changing only the rate.
 
 These timeline commands also work in Draw. Use `sample` and `render --frame` for an evaluated frame. Ordinary inspection, SVG export and PNG rendering without a frame use base artwork. Save the project file to keep the animation.
 
@@ -3821,11 +3821,11 @@ liris video render studio-rig.json mid-rig.png --frame 6
 liris video render studio-rig.json full-rig.png --format apng
 ```
 
-Mask coordinates are relative to the layer. A track matte uses a second picture layer’s alpha or luminance and can invert that value. Choose a different layer without its own matte. Use top-level picture layers outside symbols and multicamera groups. Key interpolation supports linear changes and holds. The camera is front-facing and the light is uniform. Use `read-motion` to inspect the stored settings and the values evaluated for a single frame.
+Mask coordinates are relative to the layer. A track matte uses a second picture layer’s alpha or luminance and can invert that value. Choose a different layer without its own matte. Each effect also works on a group, a symbol or a composition, at any depth, and treats it as one picture. Clip masks and multicamera layers have no effects of their own. Key interpolation supports linear changes and holds. The camera is front-facing and the light is uniform. Use `read-motion` to inspect the stored settings and the values evaluated for a single frame.
 
 ### Animate a formula and save a render job
 
-Open **Video → Expressions and renders** with a timeline. Choose a layer and set a formula for X, Y, opacity or blur. Set a blur radius before attaching a formula to it. Use `value` for the underlying property, `frame` for the frame number and `time` for seconds. Opacity runs from zero to one. Formulas use arithmetic, `pi`, `sin`, `cos`, `abs`, `min`, `max` and `clamp`.
+Open **Video → Expressions and renders** with a timeline. Choose a layer and set a formula for X, Y, opacity or blur. Set a blur radius before attaching a formula to it. Use `value` for the underlying property, `frame` for the frame number and `time` for seconds. Opacity runs from zero to one. A blur or a formula also works on a group or a composition as one picture. Formulas use arithmetic, `pi`, `sin`, `cos`, `abs`, `min`, `max` and `clamp`.
 
 ```sh
 liris video new blink.json --width 128 --height 72

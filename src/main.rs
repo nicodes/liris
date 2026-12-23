@@ -4159,6 +4159,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 "anchor":"Local offsets from the sampled x and y. Defaults to half the layer width and height.",
                 "order":"Scale then rotate around the anchor, then apply the existing base transform."
             });
+            description["groups"] = json!(
+                "ID can be a group: the whole group moves, turns, scales and fades as one. X and y are then offsets from its saved place (0 without a key), and the anchor is a point in the coordinates of its members (the centre of the group without a key). Groups have no shape keys."
+            );
             description["batch_example"] = json!([
                 {"op":"set_key","id":"badge","frame":3,"x":8,"y":12,"opacity":1,"easing":{"x":"ease-in","y":"hold"}},
                 {"op":"set_key","id":"badge","frame":15,"rotation":90,"scale_x":-1,"scale_y":1,"anchor_x":8,"anchor_y":6},

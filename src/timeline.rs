@@ -646,6 +646,28 @@ impl Keyframe {
         {
             return Err("compound shape keys require the nonzero fill rule".into());
         }
+        self.validate_channels(
+            layer.width,
+            layer.height,
+            matches!(layer.kind, Shape::Raster),
+        )
+    }
+
+    /// A group has no outline or size of its own: its keys place, turn, scale and fade its members.
+    fn validate_on_group(&self) -> Result<(), String> {
+        if self.shape.is_some() || self.motion_path.is_some() || !self.hints.is_empty() {
+            return Err(
+                "a group takes position, rotation, scale, anchor and opacity keys; put shape keys and motion paths on its layers"
+                    .into(),
+            );
+        }
+        if self.is_empty() {
+            return Err("a keyframe must set at least one supported property".into());
+        }
+        self.validate_channels(0.0, 0.0, false)
+    }
+
+    fn validate_channels(&self, width: f64, height: f64, raster: bool) -> Result<(), String> {
         for property in KeyProperty::ALL.into_iter().chain([KeyProperty::Shape]) {
             if let Some(curve) = property.easing(self) {
                 let name = property.name();
@@ -694,9 +716,9 @@ impl Keyframe {
         {
             return Err("keyframe opacity must be between 0 and 1".into());
         }
-        for (property, value, length) in [("x", self.x, layer.width), ("y", self.y, layer.height)] {
+        for (property, value, length) in [("x", self.x, width), ("y", self.y, height)] {
             if let Some(value) = value
-                && !position_fits(value, length, matches!(layer.kind, Shape::Raster))
+                && !position_fits(value, length, raster)
             {
                 return Err(format!(
                     "keyframe {property} exceeds the layer coordinate range"
@@ -771,13 +793,14 @@ fn interpolate_position(a: f64, b: f64, t: f64) -> f64 {
     }
 }
 
-fn validate_progress_segments(layer: &Layer) -> Result<(), String> {
-    for (property, length) in [
-        (KeyProperty::X, layer.width),
-        (KeyProperty::Y, layer.height),
-    ] {
-        let mut keys = layer
-            .keyframes
+fn validate_progress_segments(
+    id: &str,
+    keyframes: &[Keyframe],
+    [width, height]: [f64; 2],
+    raster: bool,
+) -> Result<(), String> {
+    for (property, length) in [(KeyProperty::X, width), (KeyProperty::Y, height)] {
+        let mut keys = keyframes
             .iter()
             .filter_map(|key| property.get(key).map(|value| (key, value)));
         let Some(mut from) = keys.next() else {
@@ -787,15 +810,11 @@ fn validate_progress_segments(layer: &Layer) -> Result<(), String> {
             if let Some(TimingCurve::Points(curve)) = property.easing(from.0) {
                 // The whole Bézier leg stays within the hull of knots and handles.
                 for progress in curve.progress_values() {
-                    if !position_fits(
-                        interpolate_position(from.1, to.1, progress),
-                        length,
-                        matches!(layer.kind, Shape::Raster),
-                    ) {
+                    if !position_fits(interpolate_position(from.1, to.1, progress), length, raster)
+                    {
                         return Err(format!(
-                            "keyframe {} on layer {:?}: {} easing exceeds the layer coordinate range",
+                            "keyframe {} on layer {id:?}: {} easing exceeds the layer coordinate range",
                             from.0.frame,
-                            layer.id,
                             property.name()
                         ));
                     }
@@ -884,6 +903,16 @@ impl Document {
                 ));
             }
         }
+        for group in &self.groups {
+            if let Some(last) = group.keyframes.last()
+                && last.frame >= timeline.frames
+            {
+                return Err(format!(
+                    "timeline would exclude keyframe {} on group {:?}",
+                    last.frame, group.id
+                ));
+            }
+        }
         self.timeline = Some(timeline);
         Ok(())
     }
@@ -969,9 +998,7 @@ impl Document {
     }
 
     pub(super) fn set_key(&mut self, id: &str, key: Keyframe) -> Result<(), String> {
-        let index = self.unlocked_index(id)?;
         self.require_timeline()?.require_frame(key.frame)?;
-        let layer = &mut self.layers[index];
         if key.is_empty()
             && KeyProperty::ALL
                 .into_iter()
@@ -982,29 +1009,35 @@ impl Document {
                 "a keyframe edit must set at least one supported property or easing".into(),
             );
         }
+        if let Some(index) = self.unlocked_group(id)? {
+            let keys = &mut self.groups[index].keyframes;
+            return put_keyframe(keys, key, Keyframe::validate_on_group);
+        }
+        let index = self.unlocked_index(id)?;
+        let layer = &mut self.layers[index];
         if key.shape.is_some() {
             shape::protect_hinted_endpoints(&layer.keyframes, key.frame, key.shape.as_ref())?;
         }
-        match layer
-            .keyframes
-            .binary_search_by_key(&key.frame, |key| key.frame)
-        {
-            Ok(index) => {
-                let mut merged = layer.keyframes[index].clone();
-                merged.merge(key);
-                merged.validate(layer)?;
-                merged.clear_linear_easing();
-                layer.keyframes[index] = merged;
-            }
-            Err(index) => {
-                let mut key = key;
-                key.validate(layer)?;
-                key.clear_linear_easing();
-                layer.keyframes.insert(index, key);
-            }
-        }
+        let mut keys = std::mem::take(&mut layer.keyframes);
+        let result = put_keyframe(&mut keys, key, |key| key.validate(layer));
+        layer.keyframes = keys;
         layer.shape_cache.clear();
-        Ok(())
+        result
+    }
+
+    /// Finds an editable group. `None` means that the ID is not a group.
+    pub(crate) fn unlocked_group(&self, id: &str) -> Result<Option<usize>, String> {
+        let id = self.resolve_selection(id)?;
+        let Some(index) = self.groups.iter().position(|group| group.id == id) else {
+            return Ok(None);
+        };
+        crate::groups::Hierarchy::new(self)?.unlocked(self, id)?;
+        Ok(Some(index))
+    }
+
+    /// Whether a group has keys of its own, which static exchange formats cannot keep.
+    pub(crate) fn has_group_keys(&self) -> bool {
+        self.groups.iter().any(|group| !group.keyframes.is_empty())
     }
 
     pub(super) fn remove_key(
@@ -1013,11 +1046,15 @@ impl Document {
         frame: u32,
         property: Option<KeyProperty>,
     ) -> Result<(), String> {
-        let index = self.unlocked_index(id)?;
         self.require_timeline()?.require_frame(frame)?;
-        let layer = &mut self.layers[index];
-        layer.shape_cache.clear();
-        let keys = &mut layer.keyframes;
+        let keys = if let Some(index) = self.unlocked_group(id)? {
+            &mut self.groups[index].keyframes
+        } else {
+            let index = self.unlocked_index(id)?;
+            let layer = &mut self.layers[index];
+            layer.shape_cache.clear();
+            &mut layer.keyframes
+        };
         let index = keys
             .binary_search_by_key(&frame, |key| key.frame)
             .map_err(|_| format!("layer {id:?} has no keyframe at {frame}"))?;
@@ -1088,7 +1125,29 @@ impl Document {
                 }
                 previous = Some(key.frame);
             }
-            validate_progress_segments(layer)?;
+            validate_progress_segments(
+                &layer.id,
+                &layer.keyframes,
+                [layer.width, layer.height],
+                matches!(layer.kind, Shape::Raster),
+            )?;
+        }
+        for group in &self.groups {
+            let mut previous = None;
+            for key in &group.keyframes {
+                if previous.is_some_and(|previous| previous >= key.frame) {
+                    return Err(format!(
+                        "keyframes on group {:?} must have strictly increasing frames",
+                        group.id
+                    ));
+                }
+                self.require_timeline()?.require_frame(key.frame)?;
+                key.validate_on_group().map_err(|error| {
+                    format!("keyframe {} on group {:?}: {error}", key.frame, group.id)
+                })?;
+                previous = Some(key.frame);
+            }
+            validate_progress_segments(&group.id, &group.keyframes, [0.0, 0.0], false)?;
         }
         if let Some(timeline) = self.timeline {
             motion_path::validate(&self.layers, timeline)?;
@@ -1187,7 +1246,13 @@ impl Document {
             layer.y = sample.y;
             layer.opacity = sample.opacity;
             if let Some(expression) = expression
-                && let Some(blur) = expression.evaluate(self, layer, frame, timeline.fps)?
+                && let Some(blur) = expression.evaluate(
+                    self,
+                    &layer.id,
+                    [&mut layer.x, &mut layer.y, &mut layer.opacity],
+                    frame,
+                    timeline.fps,
+                )?
             {
                 evaluated.expression_blur.insert(layer.id.clone(), blur);
             }
@@ -1204,6 +1269,9 @@ impl Document {
                     motions.push((index, motion));
                 }
             }
+        }
+        for index in 0..evaluated.groups.len() {
+            self.evaluate_group(&mut evaluated, index, frame, timeline.fps)?;
         }
         if !absent.is_empty() {
             let absent: HashSet<_> = absent
@@ -1225,6 +1293,93 @@ impl Document {
         evaluated.validate_document(false)?;
         Ok((evaluated, motions))
     }
+}
+
+impl Document {
+    /// Places one group for a frame. Its keys work in the coordinates of its members, on top of
+    /// the saved transform: x and y are offsets from the saved place, 0 without a key.
+    fn evaluate_group(
+        &self,
+        evaluated: &mut Self,
+        index: usize,
+        frame: u32,
+        fps: f64,
+    ) -> Result<(), String> {
+        let saved = &self.groups[index];
+        let expression = self.expressions.get(&saved.id);
+        if saved.keyframes.is_empty() && expression.is_none() {
+            return Ok(());
+        }
+        let split = saved.keyframes.partition_point(|key| key.frame <= frame);
+        let (before, after) = saved.keyframes.split_at(split);
+        let value = |property| sample(before, after, frame, property, false);
+        let mut x = value(KeyProperty::X).unwrap_or(0.0);
+        let mut y = value(KeyProperty::Y).unwrap_or(0.0);
+        let mut opacity = value(KeyProperty::Opacity).unwrap_or(saved.opacity);
+        if let Some(expression) = expression
+            && let Some(blur) =
+                expression.evaluate(self, &saved.id, [&mut x, &mut y, &mut opacity], frame, fps)?
+        {
+            evaluated.expression_blur.insert(saved.id.clone(), blur);
+        }
+        let group = &mut evaluated.groups[index];
+        group.opacity = opacity;
+        let motion = if KeyProperty::MOTION.map(value).iter().any(Option::is_some) {
+            // Without an anchor key the group turns and scales about the centre of its saved art.
+            let centre = |low: f64, high: f64| low + (high - low) * 0.5;
+            let anchor =
+                if value(KeyProperty::AnchorX).is_some() && value(KeyProperty::AnchorY).is_some() {
+                    [0.0; 2]
+                } else {
+                    let extent = self.group_content_extent(index)?;
+                    [
+                        centre(extent.min[0], extent.max[0]),
+                        centre(extent.min[1], extent.max[1]),
+                    ]
+                };
+            Motion::sampled(value, anchor[0] * 2.0, anchor[1] * 2.0)
+        } else {
+            None
+        };
+        if motion.is_some_and(Motion::collapsed) {
+            group.visible = false;
+            return Ok(());
+        }
+        let place = Matrix([1.0, 0.0, 0.0, 1.0, x, y]);
+        let fail = |error| format!("frame {frame} group {:?}: {error}", saved.id);
+        let local = match motion {
+            Some(motion) => match motion.matrix(0.0, 0.0).map_err(fail)? {
+                Some(turned) => place.compose(turned).map_err(fail)?,
+                None => place,
+            },
+            None => place,
+        };
+        group.transform = group.transform.compose(local).map_err(fail)?;
+        Ok(())
+    }
+}
+
+/// Merges a key into an ordered list, or inserts it. The list stays as it was if the key is bad.
+fn put_keyframe(
+    keys: &mut Vec<Keyframe>,
+    mut key: Keyframe,
+    validate: impl Fn(&Keyframe) -> Result<(), String>,
+) -> Result<(), String> {
+    match keys.binary_search_by_key(&key.frame, |key| key.frame) {
+        Ok(index) => {
+            let mut merged = keys[index].clone();
+            merged.merge(key);
+            validate(&merged)?;
+            merged.clear_linear_easing();
+            keys[index] = merged;
+        }
+        Err(index) => {
+            validate(&key)?;
+            key.clear_linear_easing();
+            keys.insert(index, key);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn frame_sample(frame: i64, sample_rate: u32, fps: f64) -> f64 {
@@ -1330,6 +1485,16 @@ impl Motion {
     }
 
     fn apply(self, layer: &mut Layer) -> Result<(), String> {
+        let Some(local) = self.matrix(layer.x, layer.y)? else {
+            return Ok(());
+        };
+        let transform = layer.transform.unwrap_or(Matrix::IDENTITY).compose(local)?;
+        layer.transform = (transform != Matrix::IDENTITY).then_some(transform);
+        Ok(())
+    }
+
+    /// The turn and scale about the anchor of art whose corner is at `x`, `y`. `None` changes nothing.
+    fn matrix(self, x: f64, y: f64) -> Result<Option<Matrix>, String> {
         // Keep unwrapped channel values in state. Reduce only for trigonometry.
         let (sin, cos) = match self.rotation % 360.0 {
             0.0 => (0.0, 1.0),
@@ -1339,9 +1504,9 @@ impl Motion {
             angle => angle.to_radians().sin_cos(),
         };
         if sin == 0.0 && cos == 1.0 && self.scale_x == 1.0 && self.scale_y == 1.0 {
-            return Ok(());
+            return Ok(None);
         }
-        let (x, y) = (layer.x + self.anchor_x, layer.y + self.anchor_y);
+        let (x, y) = (x + self.anchor_x, y + self.anchor_y);
         if !x.is_finite() || !y.is_finite() {
             return Err("sampled motion anchor exceeds the layer coordinate range".into());
         }
@@ -1351,17 +1516,14 @@ impl Motion {
             -self.scale_y * sin,
             self.scale_y * cos,
         );
-        let local = Matrix([
+        Ok(Some(Matrix([
             a,
             b,
             c,
             d,
             (1.0 - a).mul_add(x, -c * y),
             (1.0 - d).mul_add(y, -b * x),
-        ]);
-        let transform = layer.transform.unwrap_or(Matrix::IDENTITY).compose(local)?;
-        layer.transform = (transform != Matrix::IDENTITY).then_some(transform);
-        Ok(())
+        ])))
     }
 }
 
