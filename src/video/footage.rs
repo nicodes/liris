@@ -48,7 +48,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 option("crop","x,y,width,height in pixels of the recording",false),
                 option("x","number",false),option("y","number",false),
                 option("width","positive-number",false),option("height","positive-number",false),
-                option("media-root","local-directory (defaults to LIRIS_MEDIA_ROOT, then the project folder)",false),
+                option("media-root",crate::video::MEDIA_ROOT,false),
                 option("if-revision","nonnegative-integer",false),
             ],
             "examples":[
@@ -129,7 +129,7 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         placement.recording.clone_from(recording);
         None
     } else {
-        let folders = root.map_or_else(|| file.media_folders(), |root| vec![root]);
+        let folders = root.map_or_else(|| file.media_folders(&before.document), |root| vec![root]);
         let (id, source) = link(&before.document, &folders, recording)?;
         placement.recording = id;
         source

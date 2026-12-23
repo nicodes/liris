@@ -3,7 +3,10 @@
 //! A part of the plan that is present replaces the same part of the project. A part
 //! that is absent stays as it is. A plan that is applied twice changes nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -20,6 +23,7 @@ use super::{
 use crate::{
     Change, Document, WAV_IMPORT_MAX_BYTES,
     audio::WavPlacement,
+    codecs::episode::{DissolvePicture, check_dissolve},
     recordings::{
         PreparedRecording, RecordingEdit, RecordingRational, RecordingRoot, RecordingStatus,
     },
@@ -192,6 +196,13 @@ pub struct EpisodePlan {
     sounds: Option<Vec<Sound>>,
     mix: Option<EpisodeAudioSettings>,
     recordings: Vec<PreparedRecording>,
+    opened_root: Option<PathBuf>,
+    /// How the project keeps the media root.
+    kept_root: Option<String>,
+    /// What the dissolves need to know of their recordings.
+    pictures: BTreeMap<String, DissolvePicture>,
+    /// Why some of them are not known.
+    unchecked: Option<String>,
     placements: Vec<WavPlacement>,
     /// The projects of the scenes, by file name.
     scenes: BTreeMap<String, Vec<u8>>,
@@ -208,6 +219,9 @@ pub struct EpisodeBuild {
     pub graphics: usize,
     pub chapters: usize,
     pub problems: Vec<String>,
+    /// What Liris assumed, or could not check.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 fn part<T: DeserializeOwned>(value: Value, path: &str) -> Result<T, String> {
@@ -309,6 +323,10 @@ impl EpisodePlan {
             sounds,
             mix,
             recordings: Vec::new(),
+            opened_root: None,
+            kept_root: None,
+            pictures: BTreeMap::new(),
+            unchecked: None,
             placements: Vec::new(),
             scenes: BTreeMap::new(),
             brand: None,
@@ -319,28 +337,86 @@ impl EpisodePlan {
         self.sections.media_root.as_deref()
     }
 
+    /// Says how the project names the media root that the plan opened.
+    pub(crate) fn keep_media_root(&mut self, name: impl FnOnce(&Path) -> Option<String>) {
+        self.kept_root = self.opened_root.as_deref().and_then(name);
+    }
+
+    /// The paths of the recordings that the plan links, below the media root.
+    pub(crate) fn linked_paths(&self) -> impl Iterator<Item = &str> {
+        self.sections.recordings.values().map(String::as_str)
+    }
+
+    /// The media root that `prepare` opened, if the plan links recordings.
+    pub fn opened_media_root(&self) -> Option<&Path> {
+        self.opened_root.as_deref()
+    }
+
+    /// The recordings of the shots that dissolve.
+    fn dissolving(&self) -> BTreeSet<&str> {
+        let shots = self.shots.as_deref().unwrap_or_default();
+        shots
+            .windows(2)
+            .filter(|pair| pair[0].dissolve.is_some())
+            .flatten()
+            .map(|shot| shot.recording.as_str())
+            .collect()
+    }
+
     /// Reads the files that the plan names. A recording that the project already
     /// links, with the same bytes, is not probed again.
     pub fn prepare(
         &mut self,
         current: Option<&Document>,
-        root: impl FnOnce() -> Result<RecordingRoot, String>,
+        root: impl FnOnce(&Self) -> Result<RecordingRoot, String>,
         read: &mut crate::raster::batch_place::ReadFile<'_>,
     ) -> Result<(), String> {
-        if !self.sections.recordings.is_empty() {
-            let root = root()?;
+        let links = !self.sections.recordings.is_empty();
+        let root = if links || !self.dissolving().is_empty() {
+            match root(self) {
+                Ok(root) => Some(root),
+                Err(error) if links => return Err(error),
+                Err(error) => {
+                    self.unchecked = Some(error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(root) = root {
+            let linked = |id: &str| current.and_then(|document| document.recording(id).ok());
             for (id, path) in &self.sections.recordings {
-                let linked = current.is_some_and(|document| {
-                    document.recording(id).is_ok_and(|source| {
-                        source.path == *path && root.status(source) == RecordingStatus::Available
-                    })
+                let same = linked(id).is_some_and(|source| {
+                    source.path == *path && root.status(source) == RecordingStatus::Available
                 });
-                if !linked {
-                    let prepared = root.prepare_with_id(path, id);
+                if !same {
+                    let prepared = root.prepare_with_id(path, id).map_err(|error| {
+                        format!("{error}. The media root is {}", root.selected().display())
+                    });
                     self.recordings
                         .push(at(format_args!("recordings.{id}: {path}"), prepared)?);
                 }
             }
+            let mut pictures = BTreeMap::new();
+            for id in self.dissolving() {
+                let new = self.recordings.iter().map(PreparedRecording::source);
+                let Some(source) = new.chain(linked(id)).find(|source| source.id == id) else {
+                    // The clip that names it gives the error.
+                    continue;
+                };
+                match DissolvePicture::read(&root, source) {
+                    Ok(picture) => {
+                        pictures.insert(id.to_owned(), picture);
+                    }
+                    Err(error) if self.sections.recordings.contains_key(id) => {
+                        return Err(format!("recordings.{id}: {error}"));
+                    }
+                    Err(error) => self.unchecked = Some(error),
+                }
+            }
+            self.pictures = pictures;
+            self.opened_root = links.then(|| root.selected().to_path_buf());
         }
         if let Some(path) = &self.sections.brand_kit {
             let kit = read(path, BRAND_KIT_MAX_BYTES).and_then(|kit| PreparedBrandKit::read(&kit));
@@ -465,6 +541,12 @@ impl Document {
         let mut changed = Vec::new();
         self.build_format(&plan, &mut changed)?;
         let mut plan = plan;
+        if let Some(folder) = plan.kept_root.take()
+            && self.media_root.as_ref() != Some(&folder)
+        {
+            changed.push(format!("media root {folder}"));
+            self.media_root = Some(folder);
+        }
         for prepared in std::mem::take(&mut plan.recordings) {
             let id = prepared.source().id.clone();
             changed.push(format!("recording {id}"));
@@ -484,6 +566,7 @@ impl Document {
             )?;
         }
         self.build_cut(&plan, next, &mut changed)?;
+        let warnings = self.check_dissolves(&plan)?;
         if self.episode_program().is_none() {
             return Err("clips: a project without an approved episode needs clips".into());
         }
@@ -514,7 +597,43 @@ impl Document {
             graphics: self.episode_graphics().len(),
             chapters: publication.chapters.len(),
             problems,
+            warnings,
         })
+    }
+
+    /// Finds a dissolve that the render would refuse. Gives the warnings.
+    fn check_dissolves(&self, plan: &EpisodePlan) -> Result<Vec<String>, String> {
+        let mut warnings = Vec::new();
+        let program = plan
+            .shots
+            .is_some()
+            .then(|| self.resolve_episode_program())
+            .transpose()?
+            .flatten();
+        let mut untagged = BTreeSet::new();
+        for dissolve in program.iter().flat_map(|program| &program.dissolves) {
+            let program = program.as_ref().expect("the program of the dissolve");
+            let index = dissolve.outgoing_index;
+            let known = program.clips[index..=index + 1]
+                .iter()
+                .all(|clip| plan.pictures.contains_key(&clip.clip.source.recording));
+            if known {
+                let picture = |id: &str| plan.pictures.get(id);
+                let checked = check_dissolve(picture, dissolve, &program.clips, program.clock);
+                let (_, assumed) = at(format_args!("clips[{index}].dissolve"), checked)?;
+                untagged.extend(assumed.into_iter().map(str::to_owned));
+            }
+        }
+        for id in untagged {
+            let path = &self.recording(&id)?.path;
+            warnings.push(format!(
+                "Recording {id:?} ({path}) has no color tag. The dissolve counts it as BT.709"
+            ));
+        }
+        if let Some(error) = &plan.unchecked {
+            warnings.push(format!("The dissolves are not checked: {error}"));
+        }
+        Ok(warnings)
     }
 
     fn build_format(
@@ -918,7 +1037,7 @@ mod tests {
             "content":{"kind":"scene","file":"tag.json","hold_at":4}}]);
         let read = |input: &Value| {
             let mut plan = plan(input);
-            plan.prepare(None, || Err("no media".into()), &mut |path, _| {
+            plan.prepare(None, |_| Err("no media".into()), &mut |path, _| {
                 assert_eq!(path, "tag.json");
                 Ok(file.clone())
             })

@@ -51,7 +51,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         "arguments":[argument("project","project-file",true),argument("job_id","completed-episode-render-job-id",true),
             argument("folder","plain-new-folder-name-beside-the-project",true)],
         "options":[option("if-revision","current-saved-video-project-revision",true),
-            option("media-root","local-directory (defaults to LIRIS_MEDIA_ROOT)",false),
+            option("media-root",crate::video::MEDIA_ROOT,false),
             option("thumbnail","saved-approved-thumbnail-project",false),
             option("thumbnail-revision","required with --thumbnail",false)],
         "examples":[format!("liris video {verb} episode.json JOB_ID YouTube-review --if-revision 22")],
@@ -120,15 +120,16 @@ pub(crate) fn execute(
     export: bool,
     cancelled: &mut impl FnMut() -> bool,
 ) -> std::result::Result<Value, ProjectError> {
-    let current_revision = ProjectFile::new(project).read()?.revision;
-    if current_revision != revision {
-        return Err(ProjectError::Conflict { current_revision });
+    let file = ProjectFile::new(project);
+    let current = file.read()?;
+    if current.revision != revision {
+        return Err(ProjectError::Conflict {
+            current_revision: current.revision,
+        });
     }
-    let root = match root {
-        Some(path) => RecordingRoot::new(path),
-        None => RecordingRoot::from_env(),
-    }
-    .map_err(ProjectError::InvalidEdit)?;
+    let root = file
+        .recording_root(&current.document, root)
+        .map_err(ProjectError::InvalidEdit)?;
     let thumbnail = thumbnail.map(|(path, revision)| {
         let saved = ProjectFile::new(path).read()?;
         if saved.revision != revision {

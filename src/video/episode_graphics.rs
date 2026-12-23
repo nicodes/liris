@@ -216,11 +216,9 @@ pub(crate) fn execute(
             let mut compositor =
                 EpisodeGraphicsCompositor::new(&snapshot.document, &program).map_err(invalid)?;
             let png = if source {
-                let root = match root {
-                    Some(path) => RecordingRoot::new(path),
-                    None => RecordingRoot::from_env(),
-                }
-                .map_err(invalid)?;
+                let root = file
+                    .recording_root(&snapshot.document, root)
+                    .map_err(invalid)?;
                 snapshot
                     .document
                     .preview_episode_graphics_source(&root, frame, [width, height], cancelled)

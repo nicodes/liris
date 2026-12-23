@@ -228,20 +228,33 @@ fn resolve_dissolves(
                     left.clip.id, to
                 )
             })?;
-        if left.clip.picture_hold.is_some() || right.clip.picture_hold.is_some() {
-            return Err("Clear a picture hold before using its shot in a centered dissolve".into());
+        let named = format!("The dissolve from {:?} to {to:?}", left.clip.id);
+        if let Some(held) = [left, right]
+            .into_iter()
+            .find(|clip| clip.clip.picture_hold.is_some())
+        {
+            return Err(format!(
+                "{named} cannot use a held picture. Clear the picture hold of shot {:?} first",
+                held.clip.id
+            ));
+        }
+        let half = frames / 2;
+        for clip in [left, right] {
+            let length = clip.end_frame - clip.start_frame;
+            if length < half {
+                return Err(format!(
+                    "{named} takes {half} frames of shot {:?}, which has only {length}",
+                    clip.clip.id
+                ));
+            }
         }
         let cut = left.end_frame;
-        let start = cut
-            .checked_sub(frames / 2)
-            .filter(|start| *start >= left.start_frame)
-            .ok_or("Dissolve exceeds its outgoing shot")?;
-        let end = cut
-            .checked_add(frames / 2)
-            .filter(|end| *end <= right.end_frame)
-            .ok_or("Dissolve exceeds its incoming shot")?;
-        if result.last().is_some_and(|prior| prior.end_frame > start) {
-            return Err("Centered dissolves cannot overlap".into());
+        let (start, end) = (cut - half, cut + half);
+        if let Some(prior) = result.last().filter(|prior| prior.end_frame > start) {
+            return Err(format!(
+                "{named} starts at frame {start}, before the dissolve from {:?} to {:?} ends at frame {}. Make one of them shorter",
+                prior.from, prior.to, prior.end_frame
+            ));
         }
         let left_dip = index
             .checked_sub(1)
@@ -267,7 +280,9 @@ fn resolve_dissolves(
         if elapsed(start - left.start_frame) < u128::from(left_dip) * u128::from(clock.numerator)
             || elapsed(right.end_frame - end) < u128::from(right_dip) * u128::from(clock.numerator)
         {
-            return Err("A centered dissolve cannot overlap a dip to black".into());
+            return Err(format!(
+                "{named} overlaps a dip to black in one of its shots. Make the dissolve or the dip shorter"
+            ));
         }
         let get_recording = |clip: &ResolvedEpisodeClip| {
             sources
@@ -284,21 +299,21 @@ fn resolve_dissolves(
                 right_source.rotation,
             )
         {
-            return Err("Recordings in a dissolve must have matching picture geometry".into());
+            let size = |source: &RecordingSource| {
+                format!(
+                    "recording {:?} has {}x{} pixels, turned by {} degrees",
+                    source.id, source.width, source.height, source.rotation
+                )
+            };
+            return Err(format!(
+                "{named} needs two recordings with the same size: {}, and {}",
+                size(left_source),
+                size(right_source)
+            ));
         }
         for (clip, source) in [(left, left_source), (right, right_source)] {
-            // Check the whole half-open source interval against the pinned recording.
-            let (first, denominator) = picture_source_phase(clip, clock, start, 0)?;
-            let (stop, _) = picture_source_phase(clip, clock, end, 0)?;
-            let last = i128::from(source.duration_us)
-                .checked_mul(denominator)
-                .ok_or(INVALID_TIMING)?;
-            if first < 0 || stop > last {
-                return Err(format!(
-                    "Shot {:?} has insufficient source handles for its centered dissolve",
-                    clip.clip.id
-                ));
-            }
+            let whole = [(0, 1), (i128::from(source.duration_us), 1)];
+            check_dissolve_handles(clip, clock, start..end, whole)?;
         }
         result.push(ResolvedEpisodeDissolve {
             from: left.clip.id.clone(),
@@ -311,6 +326,67 @@ fn resolve_dissolves(
         });
     }
     Ok(result)
+}
+
+/// Checks that a recording has a picture for each frame that a dissolve takes from it. The
+/// bounds are the first and the end time of the pictures, in microseconds as fractions.
+pub(crate) fn check_dissolve_handles(
+    clip: &ResolvedEpisodeClip,
+    clock: RecordingRational,
+    frames: std::ops::Range<u32>,
+    [low, high]: [(i128, i128); 2],
+) -> Result<(), String> {
+    let (first, base) = picture_source_phase(clip, clock, frames.start, 0)?;
+    let (stop, _) = picture_source_phase(clip, clock, frames.end, 0)?;
+    // Source time of one frame of the film.
+    let step = (stop - first) / i128::from(frames.end - frames.start).max(1);
+    // How many frames lie between a time of the shot and a bound of the recording.
+    let lacking = |early: i128, late: i128, scale: i128| {
+        let (Some(step), Some(gap)) = (step.checked_mul(scale), late.checked_sub(early)) else {
+            return Err(INVALID_TIMING.to_owned());
+        };
+        Ok(if gap > 0 {
+            (gap + step - 1) / step.max(1)
+        } else {
+            0
+        })
+    };
+    let scaled = |a: i128, b: i128| a.checked_mul(b).ok_or(INVALID_TIMING);
+    let before = lacking(scaled(first, low.1)?, scaled(low.0, base)?, low.1)?;
+    let after = lacking(scaled(high.0, base)?, scaled(stop, high.1)?, high.1)?;
+    if before == 0 && after == 0 {
+        return Ok(());
+    }
+    let source = &clip.clip.source;
+    // Seconds as people type them. A new cut stays on the safe side of the frame.
+    let seconds = |us: i128, scale: i128| (us as f64 / scale as f64 / 1e3).round() / 1e3;
+    let moved = |frames: i128| (frames * step) as f64 / base as f64;
+    let mut remedies = Vec::new();
+    if frames.end > clip.end_frame && after > 0 {
+        let at = (source.end_us as f64 - moved(after)) / 1e3;
+        remedies.push(format!("end the shot at {} s or earlier", at.floor() / 1e3));
+    } else if frames.start < clip.start_frame && before > 0 {
+        let at = (source.start_us as f64 + moved(before)) / 1e3;
+        remedies.push(format!("start the shot at {} s or later", at.ceil() / 1e3));
+    }
+    let length = frames.end - frames.start;
+    let missing = before + after;
+    let shorter = i128::from(length) - 2 * missing;
+    remedies.push(if shorter > 0 {
+        format!("make the dissolve {shorter} frames or shorter")
+    } else {
+        "leave out the dissolve".to_owned()
+    });
+    Err(format!(
+        "The dissolve of shot {:?} takes recording {:?} from {} s to {} s, but the recording has pictures from {} s to {} s: {missing} of {length} frames are missing. To repair it, {}",
+        clip.clip.id,
+        source.recording,
+        seconds(first, base),
+        seconds(stop, base),
+        seconds(low.0, low.1),
+        seconds(high.0, high.1),
+        remedies.join(", or ")
+    ))
 }
 
 pub(super) fn coverage<'a>(

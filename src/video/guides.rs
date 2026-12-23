@@ -108,7 +108,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                         .map_err(|_| "Use --replace true or false")?,
                 )
             }
-            _ => return Err("Unexpected or repeated composition guide option".into()),
+            _ => return Err(super::refused_option(verb, args, &pair[0])),
         }
     }
     let revision = revision.ok_or("Composition guides require --if-revision")?;

@@ -325,11 +325,9 @@ pub(crate) fn execute(
     }
     if let Request::PreviewPictureHold { id, hold } = request {
         let revision = require_revision()?;
-        let root = match media_root {
-            Some(path) => RecordingRoot::new(path),
-            None => RecordingRoot::from_env(),
-        }
-        .map_err(invalid)?;
+        let root = project
+            .recording_root(&snapshot.document, media_root)
+            .map_err(invalid)?;
         let preview = snapshot
             .document
             .preview_episode_picture_hold(&root, revision, &id, hold, &mut || false)

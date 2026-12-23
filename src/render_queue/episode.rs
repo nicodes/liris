@@ -195,7 +195,8 @@ pub struct EpisodeRenderQueue {
 
 impl EpisodeRenderQueue {
     pub fn new(project: &Path) -> Result<Self, String> {
-        let project_path = fs::canonicalize(project).map_err(io_error)?;
+        let project_path = fs::canonicalize(project)
+            .map_err(|error| format!("Cannot open {}: {error}", project.display()))?;
         let mut name = project_path
             .file_name()
             .ok_or("Choose a saved project")?

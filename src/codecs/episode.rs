@@ -10,7 +10,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    episode::{EPISODE_SAMPLE_RATE, EpisodeTransition, ResolvedEpisodeClip, picture_source_phase},
+    episode::{
+        EPISODE_SAMPLE_RATE, EpisodeTransition, ResolvedEpisodeClip, check_dissolve_handles,
+        picture_source_phase,
+    },
     recordings::{RecordingRational, RecordingRoot, RecordingSource, same_recording_file},
 };
 
@@ -21,7 +24,9 @@ use super::{
 };
 
 mod dissolve;
-pub(crate) use dissolve::{DissolveChunk, dissolve_chunk_limit, validate_dissolve_pair};
+pub(crate) use dissolve::{
+    DissolveChunk, check_dissolve, dissolve_chunk_limit, validate_dissolve_pair,
+};
 
 pub(crate) const MAX_CHUNK_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_MASTER_BYTES: u64 = 128 * 1024 * 1024 * 1024;
@@ -36,8 +41,55 @@ pub(crate) struct EpisodeSource {
     saved: RecordingSource,
     identity: Metadata,
     origin_us: i64,
+    picture: DissolvePicture,
+}
+
+/// What a dissolve needs to know of the pictures of a recording.
+#[derive(Clone)]
+pub(crate) struct DissolvePicture {
+    path: String,
+    origin_us: i64,
+    time_base: RecordingRational,
     color: RecordingColor,
-    video_pts_bounds: Option<(i64, i64)>,
+    pts_bounds: Option<(i64, i64)>,
+}
+
+impl DissolvePicture {
+    fn new(path: &str, probed: super::recording::Metadata) -> Self {
+        Self {
+            path: path.to_owned(),
+            origin_us: probed.start_time_us,
+            time_base: probed.time_base,
+            color: probed.color,
+            pts_bounds: probed.video_pts_bounds,
+        }
+    }
+
+    /// Reads the file without a comparison of its bytes: a render does this later.
+    pub(crate) fn read(root: &RecordingRoot, source: &RecordingSource) -> Result<Self, String> {
+        let file = root.open_linked(source)?;
+        let probed = CodecTools::discover()?.probe_recording(&file)?;
+        Ok(Self::new(&source.path, probed))
+    }
+
+    /// Checks that the recording has a picture for each frame of the dissolve.
+    fn check_handles(
+        &self,
+        clip: &ResolvedEpisodeClip,
+        clock: RecordingRational,
+        frames: Range<u32>,
+    ) -> Result<(), String> {
+        let (start, end) = self
+            .pts_bounds
+            .ok_or("Dissolve requires verified source video start and duration")?;
+        let denominator = i128::from(self.time_base.denominator);
+        let time = |pts: i64| {
+            let us = i128::from(pts) * MICROSECONDS * i128::from(self.time_base.numerator)
+                - i128::from(self.origin_us) * denominator;
+            (us, denominator)
+        };
+        check_dissolve_handles(clip, clock, frames, [time(start), time(end)])
+    }
 }
 
 impl EpisodeSource {
@@ -64,8 +116,7 @@ impl EpisodeSource {
             saved: source.clone(),
             identity,
             origin_us: probed.start_time_us,
-            color: probed.color,
-            video_pts_bounds: probed.video_pts_bounds,
+            picture: DissolvePicture::new(&source.path, probed),
         };
         source.check()?;
         Ok(source)
@@ -89,8 +140,7 @@ impl EpisodeSource {
             saved: self.saved.clone(),
             identity: self.identity.clone(),
             origin_us: self.origin_us,
-            color: self.color.clone(),
-            video_pts_bounds: self.video_pts_bounds,
+            picture: self.picture.clone(),
         })
     }
 
@@ -98,37 +148,6 @@ impl EpisodeSource {
         self.check()?;
         self.file.rewind().map_err(io_error)?;
         Ok(Stdio::from(self.file.try_clone().map_err(io_error)?))
-    }
-
-    fn verify_dissolve_handle(
-        &self,
-        clip: &ResolvedEpisodeClip,
-        clock: RecordingRational,
-        frames: Range<u32>,
-    ) -> Result<(), String> {
-        let (start_pts, end_pts) = self
-            .video_pts_bounds
-            .ok_or("Dissolve requires verified source video start and duration")?;
-        let (target, base) = picture_source_phase(clip, clock, frames.start, self.origin_us)?;
-        let (stop, _) = picture_source_phase(clip, clock, frames.end, self.origin_us)?;
-        let denominator = i128::from(self.saved.time_base.denominator);
-        let span = base
-            .checked_mul(MICROSECONDS)
-            .and_then(|value| value.checked_mul(i128::from(self.saved.time_base.numerator)))
-            .ok_or("Dissolve handle time exceeds supported bounds")?;
-        let product = |a: i128, b: i128| {
-            a.checked_mul(b)
-                .ok_or("Dissolve handle time exceeds supported bounds")
-        };
-        if product(target, denominator)? < product(i128::from(start_pts), span)?
-            || product(stop, denominator)? > product(i128::from(end_pts), span)?
-        {
-            return Err(format!(
-                "Shot {:?} has insufficient decodable video handles",
-                clip.clip.id
-            ));
-        }
-        Ok(())
     }
 
     fn seek(&self, desired_us: i128) -> Result<Option<i64>, String> {

@@ -92,7 +92,7 @@ pub(crate) fn describe() -> Value {
             option("if-revision","nonnegative-integer",true),
             option("duration-ms","integer-milliseconds",false),
             option("output","json|png|wav",false),
-            option("media-root","local-directory (defaults to LIRIS_MEDIA_ROOT)",false),
+            option("media-root",crate::video::MEDIA_ROOT,false),
             option("proxy-cache","local-directory (defaults to LIRIS_PROXY_CACHE)",false),
             option("representation","original|proxy|proxy-or-original (defaults to original)",false),
         ],
@@ -255,7 +255,8 @@ fn execute(
     let (mut reader, representation, fallback_reason) = preview_reader(
         source,
         request.representation.unwrap_or(Representation::Original),
-        location,
+        location.cache,
+        || project.recording_root(&snapshot.document, location.root),
     )
     .map_err(invalid)?;
     let picture = if matches!(output, Output::Json | Output::Png) {
@@ -295,12 +296,13 @@ fn execute(
 fn preview_reader(
     source: &RecordingSource,
     representation: Representation,
-    location: MediaLocation<'_>,
+    cache: Option<&Path>,
+    root: impl FnOnce() -> Result<RecordingRoot>,
 ) -> Result<(RecordingReader, Representation, Option<String>)> {
     let fallback = match representation {
         Representation::Original => None,
         Representation::Proxy | Representation::ProxyOrOriginal => {
-            match proxy_reader(location.cache, source) {
+            match proxy_reader(cache, source) {
                 Ok(reader) => return Ok((reader, Representation::Proxy, None)),
                 Err(error) if matches!(representation, Representation::ProxyOrOriginal) => {
                     Some(error)
@@ -309,11 +311,7 @@ fn preview_reader(
             }
         }
     };
-    let root = match location.root {
-        Some(path) => RecordingRoot::new(path),
-        None => RecordingRoot::from_env(),
-    };
-    let reader = root
+    let reader = root()
         .and_then(|root| root.preview_reader(source))
         .map_err(|error| {
             fallback.as_ref().map_or_else(

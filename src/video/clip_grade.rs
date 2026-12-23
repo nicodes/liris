@@ -111,7 +111,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
             [key, value] if key == "--reset" && value == "true" && editing && !edit.reset => {
                 edit.reset = true
             }
-            _ => return Err("Unexpected, invalid or repeated clip grade option".into()),
+            _ => return Err(super::refused_option(verb, flags, &pair[0])),
         }
     }
     let revision = revision.ok_or("Clip grade requires --if-revision")?;

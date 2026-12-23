@@ -83,11 +83,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
         options.push(option("frame", "zero-based-approved-program-frame", true));
     }
     if captures || verb == "check-thumbnail" {
-        options.push(option(
-            "media-root",
-            "local-directory (defaults to LIRIS_MEDIA_ROOT)",
-            false,
-        ));
+        options.push(option("media-root", crate::video::MEDIA_ROOT, false));
     }
     if captures || verb == "set-thumbnail-crop" {
         options.push(option(
@@ -169,14 +165,9 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let convert = |error: ProjectError| error.to_string();
     if verb == "check-thumbnail" {
         let current = guarded(&project, revision).map_err(convert)?;
-        let episode = ProjectFile::new(other.ok_or_else(invalid)?)
-            .read()
-            .map_err(convert)?;
-        let root = if root.is_some() || std::env::var_os("LIRIS_MEDIA_ROOT").is_some() {
-            Some(media_root(root)?)
-        } else {
-            None
-        };
+        let file = ProjectFile::new(other.ok_or_else(invalid)?);
+        let episode = file.read().map_err(convert)?;
+        let root = file.known_recording_root(&episode.document, root)?;
         let review = current
             .document
             .review_thumbnail(Some((&episode.document, episode.revision)), root.as_ref())?;
@@ -240,13 +231,6 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     }
 }
 
-fn media_root(root: Option<&Path>) -> Result<RecordingRoot> {
-    match root {
-        Some(path) => RecordingRoot::new(path),
-        None => RecordingRoot::from_env(),
-    }
-}
-
 fn guarded(
     project: &ProjectFile,
     revision: Option<u64>,
@@ -275,7 +259,9 @@ fn capture(
 ) -> std::result::Result<(Snapshot, CapturedThumbnailFrame), ProjectError> {
     let revision = require_revision(revision)?;
     let snapshot = guarded(project, Some(revision))?;
-    let root = media_root(root).map_err(ProjectError::InvalidEdit)?;
+    let root = project
+        .recording_root(&snapshot.document, root)
+        .map_err(ProjectError::InvalidEdit)?;
     let captured = capture_thumbnail_frame(&snapshot.document, &root, revision, frame, cancelled)
         .map_err(ProjectError::InvalidEdit)?;
     guarded(project, Some(revision))?;

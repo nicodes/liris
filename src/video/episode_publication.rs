@@ -303,11 +303,9 @@ pub(crate) fn execute(
     let invalid = ProjectError::InvalidEdit;
     let snapshot = guarded(file, revision)?;
     if let Request::Frame { frame, burn } = request {
-        let root = match root {
-            Some(path) => RecordingRoot::new(path),
-            None => RecordingRoot::from_env(),
-        }
-        .map_err(invalid)?;
+        let root = file
+            .recording_root(&snapshot.document, root)
+            .map_err(invalid)?;
         let result = snapshot
             .document
             .preview_episode_caption_frame(&root, frame, burn, cancelled)

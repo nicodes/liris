@@ -31,6 +31,8 @@ struct Command {
 struct ProjectLinks {
     project: PathBuf,
     links: Vec<Link>,
+    /// The media folders that the project keeps.
+    folders: Vec<PathBuf>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -71,13 +73,17 @@ impl Command {
         let projects = self.links.get_or_init(|| {
             let projects = self.named.iter().filter_map(|project| {
                 let project = project.clone();
-                let links = project_links(&project)?;
-                Some(ProjectLinks { project, links })
+                project_links(&project)
             });
             projects.collect()
         });
         let mut digest = None;
-        for ProjectLinks { project, links } in projects {
+        for ProjectLinks {
+            project,
+            links,
+            folders,
+        } in projects
+        {
             let media_root = std::env::var_os("LIRIS_MEDIA_ROOT").map(PathBuf::from);
             let folders: Vec<_> = self
                 .named
@@ -85,6 +91,7 @@ impl Command {
                 .map(PathBuf::as_path)
                 .chain(media_root.as_deref())
                 .chain(project.parent())
+                .chain(folders.iter().map(PathBuf::as_path))
                 .collect();
             for link in links {
                 if link.names(&path, &folders)
@@ -139,19 +146,23 @@ fn file_digest<'a>(path: &Path, digest: &'a mut Option<String>) -> io::Result<&'
 }
 
 /// Everything that a project, its saved versions and its Undo steps link to.
-fn project_links(path: &Path) -> Option<Vec<Link>> {
+fn project_links(path: &Path) -> Option<ProjectLinks> {
     if !path.is_file() || !is_project(path).ok()? {
         return None;
     }
     let project: Value = serde_json::from_reader(BufReader::new(File::open(path).ok()?)).ok()?;
-    let mut links = Vec::new();
-    collect_links(&project, &mut links);
-    Some(links)
+    let mut found = ProjectLinks {
+        project: path.to_owned(),
+        links: Vec::new(),
+        folders: Vec::new(),
+    };
+    collect_links(&project, &mut found);
+    Some(found)
 }
 
-fn collect_links(value: &Value, links: &mut Vec<Link>) {
+fn collect_links(value: &Value, found: &mut ProjectLinks) {
     match value {
-        Value::Array(values) => values.iter().for_each(|value| collect_links(value, links)),
+        Value::Array(values) => values.iter().for_each(|value| collect_links(value, found)),
         Value::Object(fields) => {
             let text = |name: &str| fields.get(name)?.as_str().map(str::to_owned);
             let link = text("sha256").and_then(|sha256| {
@@ -172,13 +183,21 @@ fn collect_links(value: &Value, links: &mut Vec<Link>) {
                 })
             });
             if let Some(link) = link
-                && !links.contains(&link)
+                && !found.links.contains(&link)
             {
-                links.push(link);
+                found.links.push(link);
+            }
+            if let Some(folder) = text("media_root")
+                && let Some(project) = found.project.parent()
+            {
+                let folder = project.join(folder);
+                if !found.folders.contains(&folder) {
+                    found.folders.push(folder);
+                }
             }
             fields
                 .values()
-                .for_each(|value| collect_links(value, links));
+                .for_each(|value| collect_links(value, found));
         }
         _ => {}
     }
@@ -391,6 +410,13 @@ mod tests {
         // A recording that changed after it was linked is still the source of the project.
         fs::write(at("media/take.mp4"), "a newer take").unwrap();
         assert!(protects(&film, "media/take.mp4"));
+
+        // The project keeps its media folder, so the command does not have to name it.
+        assert!(!protects(&film[..1], "media/take.mp4"));
+        let mut kept = project;
+        kept["document"]["media_root"] = serde_json::json!("../media");
+        fs::write(at("work/film.json"), kept.to_string()).unwrap();
+        assert!(protects(&film[..1], "media/take.mp4"));
 
         assert!(is_taken_unless(&at("work/film.json.liris-media/sound.wav"), true).unwrap());
         assert!(!is_taken_unless(&at("work/new.mp4"), true).unwrap());

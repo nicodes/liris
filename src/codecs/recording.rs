@@ -37,16 +37,54 @@ pub(crate) struct RecordingColor {
 }
 
 impl RecordingColor {
-    pub(crate) fn compatible_sdr(&self, other: &Self) -> bool {
-        self == other
-            && self.aspect_ratio.as_deref() == Some("1:1")
-            && self.primaries.as_deref() == Some("bt709")
-            && matches!(self.transfer.as_deref(), Some("bt709" | "iec61966-2-1"))
-            && matches!(
-                self.matrix.as_deref(),
-                Some("bt709" | "smpte170m" | "bt470bg")
+    /// Whether the recording does not say how its values become light. Browsers and many
+    /// screen recorders write such files.
+    pub(crate) fn untagged(&self) -> bool {
+        absent(&self.primaries) || absent(&self.transfer)
+    }
+
+    /// The same color, with BT.709 in place of a tag that the recording does not have.
+    pub(crate) fn or_bt709(&self) -> Self {
+        let mut color = self.clone();
+        for tag in [&mut color.primaries, &mut color.transfer] {
+            if absent(tag) {
+                *tag = Some("bt709".into());
+            }
+        }
+        color
+    }
+
+    /// The first value that a dissolve between two recordings cannot use: its name, what the
+    /// recording has and what is necessary. The matrix and the range can differ, because
+    /// each picture is converted to BT.709 limited range before the dissolve.
+    pub(crate) fn dissolve_problem(&self) -> Option<(&'static str, &str, &'static str)> {
+        let known = |tag: &'static str, value, allowed: &[&str], need| {
+            let value = Option::as_deref(value).filter(|value| *value != "unknown")?;
+            (!allowed.contains(&value)).then_some((tag, value, need))
+        };
+        known(
+            "pixel aspect ratio",
+            &self.aspect_ratio,
+            &["1:1", "0:1"],
+            "1:1",
+        )
+        .or_else(|| known("color primaries", &self.primaries, &["bt709"], "bt709"))
+        .or_else(|| {
+            known(
+                "color transfer",
+                &self.transfer,
+                &["bt709", "iec61966-2-1"],
+                "bt709 or iec61966-2-1 (sRGB)",
             )
-            && matches!(self.range.as_deref(), Some("tv" | "pc"))
+        })
+        .or_else(|| {
+            known(
+                "color matrix",
+                &self.matrix,
+                &["bt709", "smpte170m", "bt470bg"],
+                "bt709, smpte170m or bt470bg",
+            )
+        })
     }
 
     pub(crate) fn normalized_tags(&self) -> Result<(u16, u16), String> {
@@ -87,6 +125,10 @@ impl RecordingColor {
         };
         Ok((primaries, transfer))
     }
+}
+
+fn absent(tag: &Option<String>) -> bool {
+    matches!(tag.as_deref(), None | Some("unknown"))
 }
 
 #[derive(Deserialize)]
