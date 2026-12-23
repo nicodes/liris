@@ -2524,6 +2524,11 @@ fn find_returns_the_command_and_wrong_names_return_the_right_one() {
     let found: Value =
         serde_json::from_str(&run_text(&workspace, &["find", "crop", "a", "photo"])).unwrap();
     assert_eq!(found["matches"][0]["command"], "photo crop");
+    let movie: Value =
+        serde_json::from_str(&run_text(&workspace, &["find", "export", "mp4"])).unwrap();
+    assert_eq!(movie["matches"][0]["command"], "video render");
+    let example = movie["matches"][0]["example"].as_str().unwrap();
+    assert!(example.contains(".mp4"), "{example}");
     for (args, expected) in [
         (&["draw", "craete"][..], "Did you mean create?"),
         (&["draw", "crop"], "Did you mean liris photo crop?"),
