@@ -796,9 +796,10 @@ fn api() -> Value {
         "media_root":"Studio finds linked recordings in the folder that the project keeps, LIRIS_MEDIA_ROOT or the project folder. New paths in requests are relative to LIRIS_MEDIA_ROOT.",
         "actions":{
             "list":{},"browse":{"path":""},"probe":{"path":"take.mp4"},
-            "attach":{"path":"take.mp4","id":"optional-custom-id"},"status":{"id":"recording-id"},
+            "attach":{"path":"take.mp4","id":"optional-custom-id","matrix":"auto"},"status":{"id":"recording-id"},
             "preview_relink":{"id":"recording-id","path":"archive/take.mp4"},
             "relink":{"id":"recording-id","path":"archive/take.mp4"},
+            "set_matrix":{"id":"recording-id","matrix":"bt709"},
             "remove":{"id":"recording-id"},
         },
     });
