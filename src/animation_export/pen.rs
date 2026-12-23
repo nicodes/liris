@@ -2,7 +2,7 @@
 
 pub(crate) const PAPER: [u8; 4] = [24, 24, 27, 255];
 pub(crate) const MUTED: [u8; 4] = [161, 161, 170, 255];
-const INK: [u8; 4] = [255, 255, 255, 255];
+pub(crate) const INK: [u8; 4] = [255, 255, 255, 255];
 const DOT: u32 = 2;
 
 /// Writes labels with a small built-in dot font. It needs no font file.

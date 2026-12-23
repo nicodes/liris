@@ -161,6 +161,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::animation_export::pen::INK;
 
     #[test]
     fn a_sheet_has_labelled_frames_from_the_first_to_the_last() {

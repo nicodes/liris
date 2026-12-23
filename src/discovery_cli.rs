@@ -668,7 +668,7 @@ pub(crate) fn run(args: &[String]) -> Result<Value> {
 }
 
 /// The options of a command, for `find`. New features are often options of known commands.
-fn options(workspace: Workspace, verb: &str) -> &'static [CommandOption] {
+fn options(workspace: Workspace, verb: &'static str) -> &'static [CommandOption] {
     type Known = HashMap<(&'static str, &'static str), Vec<CommandOption>>;
     static OPTIONS: OnceLock<Known> = OnceLock::new();
     let read = |workspace, verb| {
