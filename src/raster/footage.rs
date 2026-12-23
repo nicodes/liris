@@ -239,7 +239,12 @@ impl RecordingSource {
     }
 }
 
-fn grade_rgb(grade: crate::timeline::multicam::Grade, rgb: &[u8]) -> Vec<u8> {
+fn grade_pixels(grade: crate::timeline::multicam::Grade, rgb: &[u8], size: (u32, u32)) -> Vec<u8> {
+    if color_type(size, rgb) == png::ColorType::Rgba {
+        let mut rgba = rgb.to_vec();
+        grade.apply(&mut rgba);
+        return rgba;
+    }
     let mut rgba = Vec::with_capacity(rgb.len() / 3 * 4);
     for pixel in rgb.chunks_exact(3) {
         rgba.extend_from_slice(pixel);
@@ -249,6 +254,15 @@ fn grade_rgb(grade: crate::timeline::multicam::Grade, rgb: &[u8]) -> Vec<u8> {
     rgba.chunks_exact(4)
         .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
         .collect()
+}
+
+/// Decoded footage has four bytes for each pixel if its recording has alpha.
+fn color_type((width, height): (u32, u32), pixels: &[u8]) -> png::ColorType {
+    if pixels.len() as u64 == super::pixel_count(width, height) * 4 {
+        png::ColorType::Rgba
+    } else {
+        png::ColorType::Rgb
+    }
 }
 
 /// One decoded picture. The renderer sees a PNG that ends after its header, and draws `pixels`.
@@ -262,7 +276,7 @@ impl Decoded {
         let (width, height) = (raster.width, raster.height);
         let mut png = Vec::new();
         let mut encoder = png::Encoder::new(&mut png, width, height);
-        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_color(color_type((width, height), &pixels));
         encoder
             .write_header()
             .map_err(|error| format!("cannot describe a footage picture: {error}"))?;
@@ -286,16 +300,24 @@ impl Decoded {
     }
 
     pub(super) fn png(&self) -> Option<Arc<Vec<u8>>> {
-        encode_rgb((self.header.width, self.header.height), &self.pixels, true)
+        encode_pixels((self.header.width, self.header.height), &self.pixels, true)
             .ok()
             .map(Arc::new)
     }
 }
 
-fn encode_rgb((width, height): (u32, u32), rgb: &[u8], fast: bool) -> Result<Vec<u8>, String> {
-    let mut data = Vec::with_capacity(if fast { rgb.len() + rgb.len() / 64 } else { 0 });
+fn encode_pixels(
+    (width, height): (u32, u32),
+    pixels: &[u8],
+    fast: bool,
+) -> Result<Vec<u8>, String> {
+    let mut data = Vec::with_capacity(if fast {
+        pixels.len() + pixels.len() / 64
+    } else {
+        0
+    });
     let mut encoder = png::Encoder::new(&mut data, width, height);
-    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_color(color_type((width, height), pixels));
     encoder.set_depth(png::BitDepth::Eight);
     if fast {
         encoder.set_compression(png::Compression::NoCompression);
@@ -303,7 +325,7 @@ fn encode_rgb((width, height): (u32, u32), rgb: &[u8], fast: bool) -> Result<Vec
     }
     let write = || -> Result<(), png::EncodingError> {
         let mut writer = encoder.write_header()?;
-        writer.write_image_data(rgb)?;
+        writer.write_image_data(pixels)?;
         writer.finish()
     };
     write().map_err(|error| format!("cannot pass on a footage picture: {error}"))?;
@@ -522,7 +544,7 @@ impl Document {
         let source = self.recording(&footage.recording)?;
         let picture = media.picture(source, footage, index, size)?;
         Ok(match grade {
-            Some(grade) => Arc::new(grade_rgb(grade, &picture)),
+            Some(grade) => Arc::new(grade_pixels(grade, &picture, size)),
             None => picture,
         })
     }
@@ -535,7 +557,7 @@ impl Document {
         let pixels = self.footage_picture(raster, grade)?;
         let (width, height) = (raster.width, raster.height);
         Ok(Image {
-            png: Arc::new(encode_rgb((width, height), &pixels, false)?),
+            png: Arc::new(encode_pixels((width, height), &pixels, false)?),
             white_rgb: false,
             width,
             height,

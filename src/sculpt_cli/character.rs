@@ -73,16 +73,16 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             ]),
         ),
         "render-frames" => (
-            "DIRECTORY [--first N] [--last N] [RENDER OPTION VALUE]...",
-            vec![argument("directory", "new-directory", true)],
+            "MOVIE.mov|DIRECTORY [--first N] [--last N] [RENDER OPTION VALUE]...",
+            vec![argument("output", "new-mov-file-or-directory", true)],
             vec![
                 option("first", "zero-based-timeline-frame", false),
                 option("last", "zero-based-timeline-frame", false),
             ],
-            "Renders one PNG for each frame of the timeline into a new directory. It takes every option of render, except --frame and --lighting. The background is transparent, so the pictures can go over other pictures. The answer has the command that puts them into a Video project. Use path-sequence for path-traced pictures.",
+            "Renders each frame of the timeline. A name that ends in .mov gives one ProRes 4444 movie with alpha, of any length. It needs FFmpeg. Any other name gives a new directory with one PNG for each frame. It takes every option of render, except --frame and --lighting. The background is transparent, so the pictures can go over other pictures. The answer has the command that puts them into a Video project: place-recording for a movie, place-sequence for a directory. A sequence is stored inside the project and is only for short clips. Use path-sequence for path-traced pictures.",
             json!([
-                "liris sculpt render-frames hero.json slash --view ink --width 640 --height 640",
-                "liris video place-sequence film.json hero slash --start 0"
+                "liris sculpt render-frames hero.json slash.mov --view ink --width 1080 --height 1080",
+                "liris video place-recording film.json hero slash.mov --start 0"
             ]),
         ),
         _ => return None,
@@ -257,8 +257,8 @@ fn play(
 }
 
 fn render_frames(path: &str, args: &[String]) -> Result<Value> {
-    let [directory, rest @ ..] = args else {
-        return Err("Name a new directory for the frames".into());
+    let [output, rest @ ..] = args else {
+        return Err("Name a new .mov file or a new directory for the frames".into());
     };
     if !rest.len().is_multiple_of(2) {
         return Err("Each option of render-frames needs a value".into());
@@ -298,14 +298,23 @@ fn render_frames(path: &str, args: &[String]) -> Result<Value> {
             count - 1
         ));
     }
-    let bytes = snapshot
-        .write_sculpt_frames(Path::new(directory), first, last, &options)
-        .map_err(|error| error.to_string())?;
+    let target = Path::new(output);
+    let movie = target
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mov"));
+    let (bytes, place) = if movie {
+        let bytes = snapshot.write_sculpt_movie(target, first, last, &options);
+        (bytes, "place-recording")
+    } else {
+        let bytes = snapshot.write_sculpt_frames(target, first, last, &options);
+        (bytes, "place-sequence")
+    };
+    let bytes = bytes.map_err(|error| error.to_string())?;
     Ok(json!({
-        "directory":directory,"first":first,"last":last,"frames":last - first + 1,
+        "output":output,"first":first,"last":last,"frames":last - first + 1,
         "width":options.width,"height":options.height,"view":options.view,"bytes":bytes,
         "fps":[clock.numerator,clock.denominator],"revision":snapshot.revision,
-        "next":format!("liris video place-sequence FILM.json LAYER {directory} --start 0"),
+        "next":format!("liris video {place} FILM.json LAYER {output} --start 0"),
     }))
 }
 

@@ -714,22 +714,81 @@ impl Snapshot {
         from: u32,
         to: u32,
         options: &SculptRenderOptions,
-    ) -> Result<usize, ProjectError> {
+    ) -> Result<u64, ProjectError> {
         let mut directory = SequenceDirectory::create(path)?;
         let mut size = 0;
-        for frame in from..=to {
-            let settings = SculptRenderOptions {
-                frame: Some(frame),
-                ..options.clone()
-            };
-            let bytes = self.document.render_mesh_png(&settings).map_err(|error| {
-                ProjectError::InvalidDocument(format!("Frame {frame}: {error}"))
-            })?;
-            directory.write_frame(frame, &bytes)?;
-            size += bytes.len();
+        let mut failure = None;
+        let drawn = crate::animation_export::draw::in_order(
+            to - from + 1,
+            crate::default_render_jobs(),
+            &|| Ok(()),
+            &|(), index| {
+                let pixels = self.sculpt_frame(from + index, options)?;
+                crate::png_render::encode_png(options.width, options.height, pixels)
+            },
+            &|| Ok(()),
+            &mut |index, bytes| {
+                size += bytes.len() as u64;
+                directory
+                    .write_frame(from + index, &bytes)
+                    .map_err(|error| {
+                        let message = error.to_string();
+                        failure = Some(error);
+                        message
+                    })
+            },
+        );
+        if let Some(error) = failure {
+            return Err(error);
         }
+        drawn.map_err(ProjectError::InvalidDocument)?;
         directory.completed = true;
         Ok(size)
+    }
+
+    /// Writes the same frames as one ProRes 4444 movie with alpha, of any length.
+    pub fn write_sculpt_movie(
+        &self,
+        path: &Path,
+        from: u32,
+        to: u32,
+        options: &SculptRenderOptions,
+    ) -> Result<u64, ProjectError> {
+        if export_exists(path)? {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let clock = self
+            .document
+            .timeline_clock()
+            .ok_or_else(|| ProjectError::InvalidDocument("The project has no timeline".into()))?;
+        let mut summary = crate::AnimationExport {
+            width: options.width,
+            height: options.height,
+            from,
+            to,
+            frames: to - from + 1,
+            fps: f64::from(clock.numerator) / f64::from(clock.denominator),
+            bytes: 0,
+        };
+        crate::CodecTools::discover()
+            .and_then(|tools| {
+                tools.write_transparent_prores(path, &mut summary, &|frame| {
+                    self.sculpt_frame(frame, options)
+                })
+            })
+            .map_err(ProjectError::InvalidDocument)?;
+        Ok(summary.bytes)
+    }
+
+    fn sculpt_frame(&self, frame: u32, options: &SculptRenderOptions) -> Result<Vec<u8>, String> {
+        let settings = SculptRenderOptions {
+            frame: Some(frame),
+            ..options.clone()
+        };
+        self.document
+            .render_sculpt_rgba(&settings)
+            .map(|(pixels, _)| pixels)
+            .map_err(|error| format!("Frame {frame}: {error}"))
     }
 
     /// Writes one baked Sculpt UV map without replacing an existing file.

@@ -593,5 +593,29 @@ fn sculpt_plays_clips_on_the_timeline_and_renders_the_frames() {
         document.render_mesh_png(&frame).unwrap()
     );
     std::fs::remove_dir_all(directory).unwrap();
+
+    // The movie keeps the transparent background, also as footage in a film.
+    let movie = project.with_extension("mov");
+    let _ = std::fs::remove_file(&movie);
+    let clear = SculptRenderOptions {
+        background: "transparent".into(),
+        frame: None,
+        ..frame
+    };
+    let size = file
+        .read()
+        .unwrap()
+        .write_sculpt_movie(&movie, 9, 12, &clear);
+    assert_eq!(size.unwrap(), std::fs::metadata(&movie).unwrap().len());
+    let probe = crate::CodecTools::discover()
+        .unwrap()
+        .probe_recording(&std::fs::File::open(&movie).unwrap())
+        .unwrap();
+    assert!(probe.alpha);
+    assert_eq!(
+        (probe.width, probe.height, probe.duration_us),
+        (32, 32, 500_000)
+    );
+    std::fs::remove_file(movie).unwrap();
     std::fs::remove_file(project).unwrap();
 }
