@@ -1572,7 +1572,7 @@ Widths between two points change smoothly. A width of 0 at an end makes a sharp 
 
 A path without `x`, `y`, `width` and `height` uses document pixels. In place of `points`, `d` takes any SVG path data. Liris stores it as absolute `M`, `L`, `Q`, `C` and `Z`.
 
-Four settings of `stroke_style` change the width of the stroke on every vector shape, and need no points:
+These settings of `stroke_style` make a drawn line on every vector shape, and need no points:
 
 | Setting | Behavior |
 | --- | --- |
@@ -1580,8 +1580,17 @@ Four settings of `stroke_style` change the width of the stroke on every vector s
 | `pressure` | From 0 to 1. A slow, irregular change of the width, like a hand. |
 | `seed` | Selects another pattern for `pressure`. |
 | `light` | `from` is the direction towards the light and `amount` is from 0 to 1. The outline becomes thinner on the lit side and thicker on the far side. |
+| `edge` | A second line in another `color`, only where the outline faces the light. It ends in points and follows each change of the shape. `width` is in pixels, and `offset` moves it from the middle of the outline to the outside. `from` is the direction towards the light. Without it, the edge takes the direction of `light`. |
 
-They work together with each other, and with caps and joins. They exclude dashes and need `scaling` set to `transform`. Use `outline-stroke` to turn the line into a filled path. PDF, Penpot, Sketch and Lottie exports contain the filled shape of the line.
+For a bright edge on the lit side of a shape:
+
+```sh
+liris draw new lantern.json --width 320 --height 320
+liris draw create lantern.json path lantern --points '110,90* 210,90* 240,230 160,270 80,230 z' --fill '#3d2b2f' --stroke '#120c0e' --stroke-width 10 --stroke-style '{"light":{"from":[-1,-0.3],"amount":0.45},"edge":{"color":"#ffb84d","width":6,"offset":4}}'
+liris draw render lantern.json lantern.png
+```
+
+The light belongs to the shape: if you rotate the shape with `transform`, the direction of `light` and `edge` turns with it. They work together with each other, and with caps and joins. They exclude dashes and need `scaling` set to `transform`. Use `outline-stroke` to turn the line into a filled path. PDF, Penpot, Sketch and Lottie exports contain the filled shape of the line.
 
 ## Style a stroke
 

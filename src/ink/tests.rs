@@ -253,3 +253,69 @@ fn a_closed_ink_line_reaches_sketch_as_one_contour() {
         assert_eq!(pixel(&copy, x, y), pixel(&original, x, y), "{x},{y}");
     }
 }
+
+#[test]
+fn an_edge_follows_the_lit_part_of_the_outline() {
+    let style = json!({"edge":{"color":"#ff8800","width":6,"from":[-1,0],"offset":4}});
+    let mut document = drawing(&[
+        json!({"op":"create","kind":"rectangle","id":"box","x":50,"y":50,"width":100,"height":100,
+            "fill":"#445566","stroke":"#112233","stroke_width":10,"stroke_style":style}),
+        json!({"op":"create","kind":"path","id":"turned","d":"M50 50 L50 150 L150 150 L150 50 Z",
+            "stroke":"#112233","stroke_width":10,"stroke_style":style}),
+    ]);
+    for layer in &document.layers {
+        let (color, edge) = layer.edge_outline().unwrap().unwrap();
+        assert_eq!(color, "#ff8800");
+        let painted = |x: f64, y: f64| edge.winding(Point::new(x, y)) != 0;
+        // The middle is 4 pixels outside of the outline, and 6 pixels wide.
+        assert!(painted(44.0, 100.0) && painted(48.0, 100.0), "{}", layer.id);
+        assert!(!painted(42.0, 100.0) && !painted(50.0, 100.0));
+        for (x, y) in [
+            (154.0, 100.0),
+            (100.0, 46.0),
+            (100.0, 154.0),
+            (100.0, 100.0),
+        ] {
+            assert!(!painted(x, y), "{}: {x},{y}", layer.id);
+        }
+        let bounds = layer.ink_bounds(Matrix::IDENTITY).unwrap();
+        assert!((42.5..43.5).contains(&bounds.x0), "{bounds:?}");
+    }
+
+    // The edge moves with the shape, and formats without it get a filled path.
+    let plain = document.project_ink().unwrap();
+    plain.validate().unwrap();
+    assert_eq!(
+        plain.inspect()["groups"][0]["members"],
+        json!(["box", "box-ink", "box-edge"])
+    );
+    assert_eq!(
+        plain.render_png(None, 1, None).unwrap(),
+        document.render_png(None, 1, None).unwrap()
+    );
+    assert!(document.ink_outlines().unwrap()["box"]["edge"].is_string());
+    document
+        .edit(&[json!({"op":"move","id":"box","x":80,"y":50})])
+        .unwrap();
+    let (_, edge) = document.layers[0].edge_outline().unwrap().unwrap();
+    assert!(edge.winding(Point::new(76.0, 100.0)) != 0);
+
+    let set = |style| json!({"op":"set","id":"box","stroke_style":style});
+    // An edge takes the direction of the light.
+    document
+        .edit(&[set(
+            json!({"light":{"from":[1,0],"amount":0.4},"edge":{"color":"#fff","width":4}}),
+        )])
+        .unwrap();
+    let (_, edge) = document.layers[0].edge_outline().unwrap().unwrap();
+    assert!(edge.winding(Point::new(180.0, 100.0)) != 0);
+    for style in [
+        json!({"edge":{"color":"#fff","width":4}}),
+        json!({"edge":{"color":"white","width":4,"from":[1,0]}}),
+        json!({"edge":{"color":"#fff","width":0,"from":[1,0]}}),
+        json!({"edge":{"color":"#fff","width":4,"from":[0,0]}}),
+        json!({"edge":{"color":"#fff","width":4,"from":[1,0]},"dashes":[4,4]}),
+    ] {
+        assert!(document.edit(&[set(style)]).is_err());
+    }
+}

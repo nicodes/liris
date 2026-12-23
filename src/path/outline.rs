@@ -76,6 +76,9 @@ impl Document {
 
         let parent = parent_transform(self, &hierarchy, id)?;
         let world = Affine::new(layer.stroke_geometry_matrix(parent)?.0);
+        if layer.stroke_style.edge.is_some() {
+            return Err("A stroke with an edge has two colors. Remove the edge before you outline the stroke".into());
+        }
         let outline = if layer.has_ink() {
             layer.ink_outline()?
         } else {

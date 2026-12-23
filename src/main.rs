@@ -297,7 +297,9 @@ fn stroke_style_help() -> Value {
         "seed":{"type":"nonnegative-integer","default":0},
         "light":{"type":"object","default":null,"example":{"from":[-1,-1],"amount":0.4},
             "behavior":"Makes an outline thinner where it faces the light and thicker on the other side. From points to the light."},
-        "ink":"Profile, pressure, light and widths in --points work with caps and joins. They exclude dashes and need scaling transform.",
+        "edge":{"type":"object","default":null,"example":{"color":"#ffb84d","width":6,"from":[-1,-0.3],"offset":3},
+            "behavior":"Draws a second line over the outline, only where the outline faces the light. It ends in points and follows each change of the shape. From points to the light. Without it, the edge takes the direction of light. Offset moves the edge to the outside, in pixels from the middle of the outline."},
+        "ink":"Profile, pressure, light, edge and widths in --points work with caps and joins. They exclude dashes and need scaling transform.",
         "scaling":{"type":"string","default":"transform","values":["transform","fixed","uniform"],"behavior":"Transform scales the stroke with artwork. Fixed keeps width, dash lengths, and dash offset in document pixels. Uniform scales those measurements by the square root of the absolute determinant of the artwork transform, including reflections. Use Lottie frames mode for painted fixed or uniform strokes."},
     })
 }
