@@ -283,6 +283,11 @@ impl Root {
         label("nodes", index, name)
     }
 
+    pub(super) fn skin_label(&self, index: usize) -> String {
+        let name = self.skins.get(index).and_then(|skin| skin.name.as_deref());
+        label("skins", index, name)
+    }
+
     pub(super) fn mesh_label(&self, index: usize) -> String {
         let name = self.meshes.get(index).and_then(|mesh| mesh.name.as_deref());
         label("meshes", index, name)
@@ -318,6 +323,7 @@ pub(super) struct Scene {
 pub(super) struct Skin {
     pub(super) name: Option<String>,
     pub(super) joints: Vec<usize>,
+    pub(super) inverse_bind_matrices: Option<usize>,
 }
 
 #[derive(Deserialize)]

@@ -3483,7 +3483,7 @@ impl Studio {
             }
             Post::PlaceMesh(format, project, revision) => {
                 let (_, path) = self.map_project(project.as_deref())?;
-                let edit = format.place(&body).map_err(ApiError::edit)?;
+                let edit = format.place(&body, None).map_err(ApiError::edit)?;
                 let saved = ProjectFile::new(path)
                     .update(Some(revision), edit)
                     .map_err(ApiError::edit)?;

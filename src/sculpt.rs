@@ -32,9 +32,9 @@ pub use mesh_map::{
 };
 mod obj;
 pub use glb::{
-    AnimatedGlbImportSummary, AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary,
-    GLB_MAX_BYTES, GlbPlacement, ModelClip, ModelObject, ModelReport, SceneGlbExport,
-    SceneGlbSummary, SkippedFeature,
+    AddedClip, AddedClips, AnimatedGlbImportSummary, AnimatedGlbRange, AnimatedSceneGlbExport,
+    AnimatedSceneGlbSummary, ClipPlacement, GLB_MAX_BYTES, GlbPlacement, ModelClip, ModelObject,
+    ModelReport, SceneGlbExport, SceneGlbSummary, SkippedFeature,
 };
 pub(crate) mod motion_review;
 pub(crate) mod procedural;

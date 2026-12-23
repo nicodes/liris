@@ -8,12 +8,13 @@ use super::super::{
     dot, normalize,
     obj::{material_name_valid, projected_uv},
     pool::MeshAsset,
+    rigging::data::VertexWeights,
     sub,
     surface::{MaterialSurface, TextureWrap},
     vertex_key,
 };
 use super::{
-    accessor,
+    accessor, character,
     image::{Images, Pixels},
     read::{Primitive, Root, Skipped, TextureInfo, TextureTransform},
     srgb_to_linear,
@@ -50,7 +51,10 @@ impl<'a> ModelFile<'a> {
         keep_alpha: bool,
         use_of: &str,
     ) -> Result<Image, String> {
-        let key = (texture.index, factor.map(f64::to_bits), keep_alpha);
+        // Several textures often name one picture, and to encode it is slow.
+        let picture = self.root.textures.get(texture.index);
+        let picture = picture.and_then(|entry| entry.source).unwrap_or(usize::MAX);
+        let key = (picture, factor.map(f64::to_bits), keep_alpha);
         if let Some(image) = self.colors.get(&key) {
             return Ok(image.clone());
         }
@@ -94,6 +98,17 @@ struct Attributes {
     positions: Vec<Point>,
     normals: Option<Vec<Point>>,
     uvs: Option<Vec<Uv>>,
+    /// Empty for a mesh without a skeleton.
+    weights: Vec<VertexWeights>,
+}
+
+/// The parts of one corner of a triangle that make it a vertex of its own.
+struct Corner {
+    position: Point,
+    uv: Uv,
+    normal: Point,
+    material: u32,
+    weights: Option<VertexWeights>,
 }
 
 /// Collects primitives into one mesh with its materials.
@@ -105,6 +120,8 @@ pub(super) struct MeshBuilder {
     materials: HashMap<Option<usize>, MaterialUse>,
     names: HashSet<String>,
     vertices: HashMap<([u64; 8], u32), u32>,
+    /// One entry for each vertex of a character, and empty for other models.
+    weights: Vec<VertexWeights>,
     generated_bounds: Option<Bounds>,
 }
 
@@ -126,16 +143,19 @@ impl MeshBuilder {
             materials: HashMap::new(),
             names: HashSet::new(),
             vertices: HashMap::new(),
+            weights: Vec::new(),
             generated_bounds: None,
         }
     }
 
-    /// Adds one mesh of the file. `weights` are the morph target weights of its node.
+    /// Adds one mesh of the file. `weights` are the morph target weights of its
+    /// node, and `slots` the place of each joint of its skin in the character.
     pub(super) fn add(
         &mut self,
         file: &mut ModelFile<'_>,
         index: usize,
         weights: Option<&[f64]>,
+        slots: Option<&[u16]>,
     ) -> Result<(), String> {
         let root = file.root;
         let label = root.mesh_label(index);
@@ -153,7 +173,18 @@ impl MeshBuilder {
                 continue;
             }
             let material = self.material(file, primitive.material)?;
-            let attributes = read_attributes(file, primitive, &material, weights, &at)?;
+            let mut attributes = read_attributes(file, primitive, &material, weights, &at)?;
+            if let Some(slots) = slots {
+                attributes.weights = character::vertex_weights(
+                    root,
+                    file.binary,
+                    primitive,
+                    slots,
+                    attributes.positions.len(),
+                    &at,
+                    &mut file.skipped,
+                )?;
+            }
             if attributes.uvs.is_none() && self.generated_bounds.is_none() {
                 self.generated_bounds = Some(Bounds::of(attributes.positions.iter().copied())?);
             }
@@ -220,8 +251,14 @@ impl MeshBuilder {
                     .as_ref()
                     .and_then(|normals| normalize(normals[corner as usize]))
                     .unwrap_or(face);
-                triangle[index] =
-                    self.vertex(points[index], uvs[index], normal, material.slot, at)?;
+                let corner = Corner {
+                    position: points[index],
+                    uv: uvs[index],
+                    normal,
+                    material: material.slot,
+                    weights: attributes.weights.get(corner as usize).copied(),
+                };
+                triangle[index] = self.vertex(corner, at)?;
             }
             self.mesh.triangles.push(triangle);
             self.mesh.material_indices.push(material.slot);
@@ -271,14 +308,27 @@ impl MeshBuilder {
         uvs
     }
 
-    fn vertex(
-        &mut self,
-        position: Point,
-        uv: Uv,
-        normal: Point,
-        material: u32,
-        at: &str,
-    ) -> Result<u32, String> {
+    fn vertex(&mut self, corner: Corner, at: &str) -> Result<u32, String> {
+        let Corner {
+            position,
+            mut uv,
+            normal,
+            material,
+            weights,
+        } = corner;
+        // Two closed lips can touch and still follow different bones. A mesh keeps
+        // equal vertices one time, so a hair of texture distance holds them apart.
+        while let Some(weights) = weights {
+            let saved = self
+                .vertices
+                .get(&(vertex_key(position, uv, normal), material));
+            match saved {
+                Some(&index) if self.weights[index as usize] != weights => {
+                    uv[0] += if uv[0] > 0.5 { -1e-9 } else { 1e-9 };
+                }
+                _ => break,
+            }
+        }
         let next = self.mesh.positions.len();
         match self
             .vertices
@@ -294,6 +344,7 @@ impl MeshBuilder {
                 self.mesh.positions.push(position);
                 self.mesh.normals.push(normal);
                 self.mesh.uvs.push(uv);
+                self.weights.extend(weights);
                 Ok(*slot.insert(next as u32))
             }
         }
@@ -443,6 +494,11 @@ impl MeshBuilder {
         self.mesh.triangles.is_empty()
     }
 
+    /// The weights of all vertices, in the order of the mesh.
+    pub(super) fn take_weights(&mut self) -> Vec<VertexWeights> {
+        std::mem::take(&mut self.weights)
+    }
+
     /// Stores the mesh and its textures as the active mesh of `document`.
     pub(super) fn place(self, document: &mut Document) -> Result<(), String> {
         let names = self.mesh.materials.clone();
@@ -466,7 +522,7 @@ impl MeshBuilder {
 }
 
 /// The longest start of `text` with at most `limit` bytes.
-pub(super) fn clip(text: &str, limit: usize) -> &str {
+pub(in crate::sculpt) fn clip(text: &str, limit: usize) -> &str {
     let end = (0..=limit.min(text.len()))
         .rev()
         .find(|&end| text.is_char_boundary(end))
@@ -619,6 +675,7 @@ fn read_attributes(
         positions,
         normals,
         uvs,
+        weights: Vec::new(),
     })
 }
 

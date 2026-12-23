@@ -880,6 +880,7 @@ sync-catalog: Copy settings from one photo to others. | develop batch metadata
 
 [sculpt]
 add-camera: Add a named camera. | view
+add-clips: Give a character the animation clips of a GLB file. | animation motion moves gltf
 add-dimension: Add a length that drives a sketch. | parametric cad
 add-material-comment: Add a comment to a material graph.
 add-material-node: Add a node to a material graph. | procedural texture
@@ -899,6 +900,7 @@ apply-stencil-placement: Repeat or mirror stencil pieces on a sheet. | array
 arrange-material: Arrange the nodes of a material graph. | tidy layout
 assign-material-output: Connect a node to a material output channel. | roughness color normal
 assign-stencil-mat: Put a stencil piece on a cutting mat. | plotter
+attach: Hang an object on a bone, such as a sword on a hand. | parent weapon hold carry
 bake: Bake a normal, occlusion or other map from the mesh. | texture ao
 bake-physics: Calculate the physics animation. | simulation cloth rigid
 capture-sculpt-stroke: Convert a pointer gesture into a sculpt stroke. | brush
@@ -945,7 +947,7 @@ fill-texture-channel: Fill a texture channel with one value. | roughness metalli
 fit-camera: Find a camera position that shows the whole mesh. | frame view zoom
 flatten-texture: Merge all layers of a texture.
 geometry-template: Print a ready example of procedural geometry. | vase
-import: Create a project from an OBJ mesh or a GLB scene. | open model 3d gltf blender
+import: Create a project from an OBJ mesh, or a GLB model or character. | open 3d scene gltf blender
 import-animated-scene-glb: Create a project from an animated GLB scene. | gltf 3d
 import-dense-mesh: Import a very large OBJ mesh. | high poly scan
 import-dwg: Import a DWG drawing as a sketch. | autocad
@@ -978,6 +980,7 @@ pick-texture-layer: Find the texture layer under a pixel.
 pick-texture-ray: Find the texture layer under a point in the view.
 place: Add an OBJ or GLB model to a scene. | insert mesh 3d gltf
 plot-sketch: Export the sketch sheet as SVG, PDF or PNG. | cad print
+pose: Show one moment of an animation clip on a character. | play frame rig skeleton action
 preflight-dense-mesh: Check the size of a large OBJ before import. | high poly
 preview-component-edit: Preview an edit of vertices, edges or faces. | extrude bevel
 preview-geometry: Preview procedural geometry.

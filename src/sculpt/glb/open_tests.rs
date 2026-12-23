@@ -19,7 +19,7 @@ fn rewrite(source: &[u8], mut change: impl FnMut(&mut Value, &mut Vec<u8>)) -> V
     encode(&root, &bin)
 }
 
-fn encode(root: &Value, bin: &[u8]) -> Vec<u8> {
+pub(super) fn encode(root: &Value, bin: &[u8]) -> Vec<u8> {
     let mut json = serde_json::to_vec(root).unwrap();
     json.resize(json.len().next_multiple_of(4), b' ');
     let size = (28 + json.len() + bin.len()) as u32;
@@ -69,7 +69,7 @@ fn shared_and_unindexed_vertices_are_canonical_and_colors_survive_reload() {
     let file = ProjectFile::new(&path);
     file.create(Document::new(20, 20).unwrap()).unwrap();
     let result = file
-        .update(Some(0), ProjectEdit::place_glb(&imported).unwrap())
+        .update(Some(0), ProjectEdit::place_glb(&imported, None).unwrap())
         .unwrap();
     assert_eq!(
         result.document.mesh_json().unwrap(),
@@ -194,7 +194,7 @@ fn packed_maps_share_atlas_and_apply_factors_before_editable_storage() {
     let file = ProjectFile::new(&path);
     file.create(Document::new(20, 20).unwrap()).unwrap();
     let placed = file
-        .update(Some(0), ProjectEdit::place_glb(&asset).unwrap())
+        .update(Some(0), ProjectEdit::place_glb(&asset, None).unwrap())
         .unwrap();
     assert_eq!(
         samples(&placed.document, "metallic"),
@@ -291,7 +291,7 @@ fn names_the_part_of_a_file_that_cannot_be_opened() {
             }),
         ),
         (
-            r#"nodes[0] "Coat" is a part of a character with a skeleton"#,
+            "it has no JOINTS_0. Bind the mesh to the armature",
             error(&|root, _| {
                 root["nodes"] = json!([{"mesh":0,"skin":0,"name":"Coat"}]);
                 root["skins"] = json!([{"name":"Rig","joints":[0]}]);
@@ -418,7 +418,7 @@ fn opens_optional_content_and_reports_what_it_leaves_out() {
             .unwrap()
             .push(lines);
     });
-    let (doc, report) = Document::from_glb_with_report(&glb).unwrap();
+    let (doc, report) = Document::from_glb_with_report(&glb, None).unwrap();
     let scene = doc.inspect_sculpt_scene().unwrap();
     assert_eq!(scene.objects.len(), 2);
     assert_eq!(scene.objects[0].id, "front-sign");
@@ -430,7 +430,10 @@ fn opens_optional_content_and_reports_what_it_leaves_out() {
     assert_eq!(report["object_count"], 2);
     assert_eq!(report["triangles"], 4);
     assert_eq!(report["bounds"]["max"], json!([9.0, 1.0, 0.0]));
-    assert_eq!(report["clips"], json!([{"name":"Turn","channels":0}]));
+    assert_eq!(
+        report["clips"],
+        json!([{"name":"Turn","seconds":0.0,"channels":0,"objects":[]}])
+    );
     let features: Vec<_> = report["skipped"]
         .as_array()
         .unwrap()
@@ -444,6 +447,7 @@ fn opens_optional_content_and_reports_what_it_leaves_out() {
             "VENDOR_note",
             "cameras",
             "emission",
+            "motion of objects",
             "points and lines",
             "vertex attribute _WEAR",
             "vertex colors"
@@ -589,7 +593,7 @@ fn repeated_palette_and_transformed_textures_keep_their_place() {
                 json!({"KHR_texture_transform":{"offset":[0.5,0]}});
         },
     );
-    let (doc, report) = Document::from_glb_with_report(&glb).unwrap();
+    let (doc, report) = Document::from_glb_with_report(&glb, None).unwrap();
     assert!(report.skipped.is_empty());
     assert_eq!(pixel(&front(&doc, "color", 0.0), 20, 20), [0, 0, 200, 255]);
 }
@@ -598,7 +602,7 @@ fn repeated_palette_and_transformed_textures_keep_their_place() {
 fn a_second_model_joins_the_scene_with_its_own_ids() {
     let glb = squares(json!([{"name":"Paint"}]), None, UNIT);
     let mut doc = Document::from_glb(&glb).unwrap();
-    doc.apply_glb(super::GlbPlacement::new(&glb).unwrap())
+    doc.apply_glb(super::GlbPlacement::new(&glb, None).unwrap())
         .unwrap();
     let ids: Vec<_> = doc
         .inspect_sculpt_scene()

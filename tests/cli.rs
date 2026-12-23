@@ -20629,6 +20629,75 @@ fn sculpt_scene_glb_cli_uses_guarded_export_and_opens_named_objects() {
 }
 
 #[test]
+fn sculpt_attach_moves_all_parts_of_a_placed_model() {
+    let workspace = Workspace::new();
+    let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
+    sculpt(&["new", "tool.json"]);
+    let parts = json!({"operations":[
+        {"action":"create_primitive","id":"blade","name":"Blade","primitive":{"kind":"box","width":1,"height":2,"depth":1}},
+        {"action":"create_primitive","id":"handle","name":"Handle","primitive":{"kind":"box","width":1,"height":1,"depth":1},
+            "local":[[1,0,0,0],[0,1,0,-2],[0,0,1,0]]}
+    ]});
+    sculpt(&[
+        "edit-scene",
+        "tool.json",
+        &parts.to_string(),
+        "--if-revision",
+        "0",
+    ]);
+    sculpt(&["export-scene-glb", "tool.json", "garden-tool.glb"]);
+
+    sculpt(&["new", PROJECT]);
+    let arm = json!({"operations":[{"action":"create_primitive","id":"arm","name":"Arm",
+        "primitive":{"kind":"box","width":1,"height":2,"depth":1}}]});
+    let scene = sculpt(&[
+        "edit-scene",
+        PROJECT,
+        &arm.to_string(),
+        "--if-revision",
+        "0",
+    ]);
+    let asset = &scene["scene"]["objects"][0]["asset"];
+    let rig = json!({"object":"arm","expected_asset":asset,"operations":[
+        {"action":"set_bone","bone":{"id":"wrist","name":"Wrist","length":1,
+            "rest":{"translation":[0,5,0],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]}}}]});
+    sculpt(&[
+        "edit-rig",
+        PROJECT,
+        "--if-revision",
+        "1",
+        "--spec",
+        &rig.to_string(),
+    ]);
+
+    let placed = sculpt(&["place", PROJECT, "garden-tool.glb"]);
+    assert_eq!(placed["model"], "garden-tool");
+    let one = sculpt(&["attach", PROJECT, "blade", "--bone", "Wrist"]);
+    assert_eq!(one["not_attached"], json!(["handle"]));
+    sculpt(&["undo", PROJECT]);
+    let all = sculpt(&["attach", PROJECT, "garden-tool", "--bone", "Wrist"]);
+    assert_eq!(all["objects"][0]["id"], "blade");
+    assert_eq!(all["objects"][1]["id"], "handle");
+    assert_eq!(all["bone"], "wrist");
+    assert!(all.get("not_attached").is_none());
+    let scene = sculpt(&["read-scene", PROJECT]);
+    for (object, height) in scene["objects"].as_array().unwrap()[1..]
+        .iter()
+        .zip([5.0, 3.0])
+    {
+        assert_eq!(object["parent"], "arm");
+        assert_eq!(object["world"][1][3], height);
+    }
+    let failed = workspace
+        .workspace_command("sculpt", &["attach", PROJECT, "spade", "--bone", "Wrist"])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let message = String::from_utf8_lossy(&failed.stderr);
+    assert!(message.contains("garden-tool"), "{message}");
+}
+
+#[test]
 fn sculpt_glb_import_reopens_mesh_and_places_stdin_atomically() {
     let workspace = Workspace::new();
     let sculpt = |args: &[&str]| workspace.workspace_ok("sculpt", args);
@@ -20678,7 +20747,7 @@ fn sculpt_glb_import_reopens_mesh_and_places_stdin_atomically() {
     );
     assert_eq!(sculpt(&["mesh", PROJECT]), mesh);
     let second = sculpt(&["place", PROJECT, "asset.GLB"]);
-    assert_eq!(second["objects"][0]["id"], "object-2");
+    assert_eq!(second["objects"][0]["id"], "asset");
     sculpt(&["undo", PROJECT]);
     assert_eq!(sculpt(&["mesh", PROJECT]), mesh);
     sculpt(&["undo", PROJECT]);

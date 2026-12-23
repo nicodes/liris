@@ -1,45 +1,75 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::sculpt::{
-    Bounds, MAX_COORD, Mesh, Point, bounded,
+    Bounds, MAX_COORD, Mesh, MeshPool, Point, bounded,
     components::{VertexId, point_key},
     cross, dot, normalize,
-    scene::SceneBounds,
-    sub,
+    scene::{SceneBounds, SceneTransform},
+    sub, vertex_key,
 };
 
 use super::{
     MAX_WEIGHT_ROWS, RigAutomaticWeights, RigBinding, RigInfluence, RigVertexInspection,
-    pose::Skeleton,
+    data::Skin, pose::Skeleton,
 };
+
+fn saved_skin<'a>(binding: &RigBinding, assets: &'a MeshPool) -> Result<Option<&'a Skin>, String> {
+    let RigAutomaticWeights::Mesh { skin, .. } = &binding.automatic else {
+        return Ok(None);
+    };
+    let skin = assets.rig_data(skin)?.as_skin();
+    Ok(Some(skin.ok_or("The rig has no skin weights")?))
+}
 
 pub(super) struct Weld {
     pub vertices: Vec<Point>,
     mapping: Vec<usize>,
+    /// One mesh vertex for each welded vertex.
+    first: Vec<usize>,
 }
 
 pub(super) fn weld(mesh: &Mesh) -> Weld {
     let mut ids = HashMap::with_capacity(mesh.positions.len());
     let mut vertices = Vec::new();
+    let mut first = Vec::new();
     let mapping = mesh
         .positions
         .iter()
-        .map(|&point| {
+        .enumerate()
+        .map(|(render, &point)| {
             *ids.entry(point_key(point)).or_insert_with(|| {
                 let index = vertices.len();
                 vertices.push(point);
+                first.push(render);
                 index
             })
         })
         .collect();
-    Weld { vertices, mapping }
+    Weld {
+        vertices,
+        mapping,
+        first,
+    }
 }
 
 pub(super) fn validate(
     binding: &RigBinding,
     pose: &Skeleton<'_>,
     mesh: &Mesh,
+    assets: &MeshPool,
 ) -> Result<(), String> {
+    if let Some(skin) = saved_skin(binding, assets)? {
+        if skin.vertices.len() != mesh.positions.len() {
+            return Err("The skin weights belong to another mesh".into());
+        }
+        if let Some(slot) = skin
+            .slots
+            .iter()
+            .find(|slot| !pose.indices.contains_key(slot.bone.as_str()))
+        {
+            return Err(format!("The skin needs the bone {:?}", slot.bone));
+        }
+    }
     if binding.weights.len() > MAX_WEIGHT_ROWS {
         return Err("A skin binding supports at most 2048 explicit vertex weight overrides".into());
     }
@@ -52,6 +82,10 @@ pub(super) fn validate(
         && !pose.is_root(bone)
     {
         return Err("Root skin weights require the rig's root bone".into());
+    }
+    // This runs for each saved revision when a project opens, so it must be quick.
+    if binding.weights.is_empty() {
+        return Ok(());
     }
     let count = weld(mesh).vertices.len();
     for (&vertex, influences) in &binding.weights {
@@ -106,11 +140,34 @@ struct WeightReader<'a, 'b> {
     pose: &'a Skeleton<'b>,
     lengths: Vec<f64>,
     positions: Vec<(Point, Point)>,
+    skin: Option<&'a Skin>,
+    /// The movement of each bone, then of each slot of the skin.
+    movements: Vec<SceneTransform>,
+    turns: Vec<[Point; 3]>,
     names: Vec<&'a str>,
 }
 
+/// The matrix that turns normals. It differs from the movement only under a scale.
+fn normal_matrix(movement: SceneTransform) -> [Point; 3] {
+    let rows = movement.0.map(|[x, y, z, _]| [x, y, z]);
+    if rows.iter().all(|&row| (dot(row, row) - 1.0).abs() < 1e-9) {
+        return rows;
+    }
+    let [a, b, c] = rows;
+    let area = [cross(b, c), cross(c, a), cross(a, b)];
+    if dot(a, area[0]) < 0.0 {
+        area.map(|row| row.map(|value| -value))
+    } else {
+        area
+    }
+}
+
 impl<'a, 'b> WeightReader<'a, 'b> {
-    fn new(binding: &'a RigBinding, pose: &'a Skeleton<'b>) -> Self {
+    fn new(
+        binding: &'a RigBinding,
+        pose: &'a Skeleton<'b>,
+        assets: &'a MeshPool,
+    ) -> Result<Self, String> {
         let lengths: Vec<_> = pose.lengths().collect();
         let positions = pose
             .rest
@@ -121,16 +178,31 @@ impl<'a, 'b> WeightReader<'a, 'b> {
                 (head, sub(matrix.position([0.0, *length, 0.0]), head))
             })
             .collect();
-        Self {
+        let mut names: Vec<_> = pose.names().collect();
+        let mut movements = pose.skin.clone();
+        let skin = saved_skin(binding, assets)?;
+        for slot in skin.iter().flat_map(|skin| &skin.slots) {
+            let bone = pose
+                .indices
+                .get(slot.bone.as_str())
+                .ok_or("The skin needs a bone that the rig does not have")?;
+            names.push(&slot.bone);
+            movements.push(pose.posed[*bone].compose(slot.bind));
+        }
+        Ok(Self {
             binding,
             pose,
             lengths,
             positions,
-            names: pose.names().collect(),
-        }
+            skin,
+            turns: movements.iter().copied().map(normal_matrix).collect(),
+            movements,
+            names,
+        })
     }
 
-    fn get(&self, vertex: usize, point: Point) -> Weights {
+    /// The weights of a welded vertex, which `render` is one mesh vertex of.
+    fn get(&self, vertex: usize, render: usize, point: Point) -> Weights {
         if let Some(influences) = self.binding.weights.get(&(vertex as VertexId)) {
             let total = influences
                 .iter()
@@ -145,6 +217,20 @@ impl<'a, 'b> WeightReader<'a, 'b> {
                     self.pose.indices[influence.bone.as_str()],
                     influence.weight / total,
                 );
+            }
+            return weights;
+        }
+        if let Some(skin) = self.skin {
+            let mut weights = Weights {
+                values: [(0, 0.0); 4],
+                len: 0,
+            };
+            let used = skin.vertices[render].iter().filter(|(_, part)| *part > 0.0);
+            let total: f64 = used.clone().map(|(_, part)| f64::from(*part)).sum();
+            for (slot, part) in used {
+                let index = self.pose.skin.len() + usize::from(*slot);
+                weights.values[weights.len] = (index, f64::from(*part) / total);
+                weights.len += 1;
             }
             return weights;
         }
@@ -184,7 +270,7 @@ impl<'a, 'b> WeightReader<'a, 'b> {
     fn point(&self, point: Point, weights: &Weights) -> Point {
         let mut output = [0.0; 3];
         for (index, weight) in weights.iter() {
-            let position = self.pose.skin[index].position(point);
+            let position = self.movements[index].position(point);
             for i in 0..3 {
                 output[i] += weight * position[i];
             }
@@ -192,16 +278,15 @@ impl<'a, 'b> WeightReader<'a, 'b> {
         output
     }
 
-    fn normal(&self, point: Point, weights: &Weights) -> Result<Point, String> {
+    fn normal(&self, normal: Point, weights: &Weights) -> Point {
         let mut output = [0.0; 3];
         for (index, weight) in weights.iter() {
-            let matrix = self.pose.skin[index].0;
-            for i in 0..3 {
-                let [x, y, z, _] = matrix[i];
-                output[i] += weight * dot([x, y, z], point);
+            for (value, row) in output.iter_mut().zip(self.turns[index]) {
+                *value += weight * dot(row, normal);
             }
         }
-        normalize(output).ok_or_else(|| "Skin weights produced a collapsed mesh normal".into())
+        // Opposite turns can cancel each other. Any direction is as good then.
+        normalize(output).unwrap_or(normal)
     }
 
     fn read(&self, weights: &Weights) -> Vec<RigInfluence> {
@@ -220,13 +305,14 @@ pub(super) fn inspect(
     pose: &Skeleton<'_>,
     weld: &Weld,
     ids: &[VertexId],
+    assets: &MeshPool,
 ) -> Result<(SceneBounds, Vec<RigVertexInspection>), String> {
-    let weights = WeightReader::new(binding, pose);
+    let weights = WeightReader::new(binding, pose, assets)?;
     let bounded = Bounds::of(
         weld.vertices
             .iter()
             .enumerate()
-            .map(|(id, &point)| weights.point(point, &weights.get(id, point))),
+            .map(|(id, &point)| weights.point(point, &weights.get(id, weld.first[id], point))),
     )?;
     let mut views = Vec::new();
     for &vertex in ids {
@@ -235,7 +321,7 @@ pub(super) fn inspect(
             .vertices
             .get(id)
             .ok_or("Unknown Sculpt skin vertex ID")?;
-        let influence = weights.get(id, rest);
+        let influence = weights.get(id, weld.first[id], rest);
         views.push(RigVertexInspection {
             vertex,
             rest,
@@ -250,34 +336,102 @@ pub(super) fn deform(
     binding: &RigBinding,
     pose: &Skeleton<'_>,
     mesh: &Mesh,
+    assets: &MeshPool,
 ) -> Result<Mesh, String> {
     let weld = weld(mesh);
-    let reader = WeightReader::new(binding, pose);
-    let weights: Vec<_> = weld
-        .vertices
-        .iter()
-        .enumerate()
-        .map(|(id, &point)| reader.get(id, point))
-        .collect();
-    let points: Vec<_> = weld
-        .vertices
-        .iter()
-        .zip(&weights)
-        .map(|(&point, weights)| reader.point(point, weights))
-        .collect();
-    if points.iter().any(|&point| !bounded(point, MAX_COORD)) {
-        return Err("The rig pose exceeds the Sculpt coordinate limit".into());
-    }
+    let reader = WeightReader::new(binding, pose, assets)?;
     let mut deformed = mesh.clone();
+    // Only a saved skin can give two mesh vertices at one point different weights.
+    let welded: Vec<_> = if reader.skin.is_none() {
+        let points = weld.vertices.iter().enumerate();
+        points
+            .map(|(id, &point)| reader.get(id, weld.first[id], point))
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (render, &id) in weld.mapping.iter().enumerate() {
-        deformed.positions[render] = points[id];
-        deformed.normals[render] = reader.normal(mesh.normals[render], &weights[id])?;
+        let weights = match welded.get(id) {
+            Some(weights) => *weights,
+            None => reader.get(id, render, weld.vertices[id]),
+        };
+        let point = reader.point(weld.vertices[id], &weights);
+        if !bounded(point, MAX_COORD) {
+            return Err("The rig pose exceeds the Sculpt coordinate limit".into());
+        }
+        deformed.positions[render] = point;
+        deformed.normals[render] = reader.normal(mesh.normals[render], &weights);
     }
-    for triangle in &deformed.triangles {
+    let flat = |triangle: &[u32; 3]| {
         let [a, b, c] = triangle.map(|index| deformed.positions[index as usize]);
-        if normalize(cross(sub(b, a), sub(c, a))).is_none() {
-            return Err("The rig pose collapses a triangle at mesh precision".into());
+        normalize(cross(sub(b, a), sub(c, a))).is_none()
+    };
+    let collapsed: Vec<_> = deformed.triangles.iter().map(flat).collect();
+    // A pose can also bring two vertices together that differed at rest.
+    let mut seen = HashSet::with_capacity(deformed.positions.len());
+    let mut owners = vec![0; deformed.positions.len()];
+    for (triangle, &material) in deformed.triangles.iter().zip(&deformed.material_indices) {
+        for &index in triangle {
+            owners[index as usize] = material;
         }
     }
-    Ok(deformed)
+    let distinct = (0..deformed.positions.len()).all(|index| {
+        let key = vertex_key(
+            deformed.positions[index],
+            deformed.uvs[index],
+            deformed.normals[index],
+        );
+        seen.insert((key, owners[index]))
+    });
+    if distinct && !collapsed.contains(&true) {
+        return Ok(deformed);
+    }
+    if !collapsed.contains(&false) {
+        return Err("The rig pose collapses the whole mesh to nothing".into());
+    }
+    Ok(without(&deformed, &collapsed))
+}
+
+/// The mesh without some triangles, and without what only they used.
+fn without(mesh: &Mesh, dropped: &[bool]) -> Mesh {
+    let mut result = Mesh {
+        positions: Vec::new(),
+        normals: Vec::new(),
+        uvs: Vec::new(),
+        triangles: Vec::new(),
+        material_indices: Vec::new(),
+        materials: Vec::new(),
+        uv_generated: mesh.uv_generated,
+    };
+    let mut materials = vec![None; mesh.materials.len()];
+    let mut vertices = HashMap::new();
+    for ((triangle, &material), _) in mesh
+        .triangles
+        .iter()
+        .zip(&mesh.material_indices)
+        .zip(dropped)
+        .filter(|(_, dropped)| !**dropped)
+    {
+        let material = *materials[material as usize].get_or_insert_with(|| {
+            result
+                .materials
+                .push(mesh.materials[material as usize].clone());
+            result.materials.len() as u32 - 1
+        });
+        result.triangles.push(triangle.map(|index| {
+            let index = index as usize;
+            let [position, normal] = [mesh.positions[index], mesh.normals[index]];
+            let uv = mesh.uvs[index];
+            *vertices
+                .entry((vertex_key(position, uv, normal), material))
+                .or_insert_with(|| {
+                    result.positions.push(position);
+                    result.normals.push(normal);
+                    result.uvs.push(uv);
+                    result.positions.len() as u32 - 1
+                })
+        }));
+        result.material_indices.push(material);
+    }
+    result
 }
