@@ -544,7 +544,7 @@ impl Document {
                 }
                 let guide = Spine::from_layer(&self.layers[self.layer_index(&path)?])?;
                 self.install_blend_spine(index, Some(guide))?;
-                self.delete_layer(&path)?;
+                self.delete_object(&path)?;
             }
             ObjectBlendEdit::ReverseSpine { id } => {
                 let index = Hierarchy::new(self)?.group_index(&id)?;

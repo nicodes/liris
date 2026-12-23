@@ -51,6 +51,12 @@ impl Document {
     }
 
     pub(super) fn group_with_id(&self, id: &str) -> Option<usize> {
+        // A shape with content bends as a whole, unless only its outline was bent before.
+        let bent = |layer: &crate::Layer| layer.id == id && layer.envelope.is_some();
+        if self.layers.iter().any(bent) {
+            return None;
+        }
+        let id = self.whole_id(id);
         self.groups.iter().position(|group| group.id == id)
     }
 

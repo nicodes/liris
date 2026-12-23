@@ -587,7 +587,7 @@ impl Document {
             self.layers[index] = second;
         }
         if let Some(id) = plan.remove {
-            self.delete_layer(&id)?;
+            self.delete_object(&id)?;
         }
         self.selection = Some(selection);
         Ok(())

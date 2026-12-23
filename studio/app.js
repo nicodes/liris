@@ -324,7 +324,7 @@ function indexScene() {
 
 function groupingProblem() {
   const picks = [...groupPicks]
-  if (picks.length < 2) return 'Select two or more layers or groups.'
+  if (!picks.length) return 'Select one or more layers or groups.'
   if (picks.some(id => parents.get(id) !== parents.get(picks[0]))) return 'Select items from the same group, or items at the top level.'
   if (picks.some(id => lockedNodes.has(id))) return 'Unlock the selected items and their children.'
   if (picks.some(id => groups.get(parents.get(id))?.clip === id)) return 'Clear clipping before grouping the mask.'
@@ -1703,13 +1703,14 @@ function toggle(layer, key) {
 
 function layerControls() {
   const layer = displayedLayer(), index = roots.indexOf(layer?.id)
-  const unavailable = !layer || itemLocked(layer) || parents.has(layer.id)
+  const locked = !layer || itemLocked(layer)
+  const unavailable = locked || parents.has(layer.id)
   const controls = [
-    ['duplicate', 'copy', 'Duplicate layer', 'Control+d Meta+d', unavailable],
+    ['duplicate', 'copy', 'Duplicate layer', 'Control+d Meta+d', locked],
     ['forward', 'chevron-up', 'Bring layer forward', 'Alt+ArrowUp', unavailable || index === roots.length - 1],
     ['backward', 'chevron-down', 'Send layer backward', 'Alt+ArrowDown', unavailable || index === 0],
     ['delete', 'trash-2', linkedAudioForLayer(layer?.id) ? 'Unlink audio in Video before deleting' : 'Delete layer',
-      'Delete Backspace', unavailable || Boolean(linkedAudioForLayer(layer?.id))],
+      'Delete Backspace', locked || Boolean(linkedAudioForLayer(layer?.id))],
   ]
   return `<div class="layer-controls" role="group" aria-label="Layer actions" tabindex="-1">
     ${controls.map(([action, glyph, label, key, disabled]) => button(
@@ -38505,7 +38506,8 @@ async function boardAction(action) {
 
 function layerChange(action) {
   const layer = displayedLayer()
-  if (!layer || itemLocked(layer) || parents.has(layer.id) || busy || drag || pen) return false
+  if (!layer || itemLocked(layer) || busy || drag || pen) return false
+  if (parents.has(layer.id) && !['duplicate', 'delete'].includes(action)) return false
   const id = layer.id
   if (action === 'duplicate') {
     const newId = uniqueLayerId(id + '-copy')

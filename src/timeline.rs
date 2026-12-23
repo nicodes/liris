@@ -1360,6 +1360,7 @@ impl Document {
         for index in 0..evaluated.groups.len() {
             self.evaluate_group(&mut evaluated, index, frame, timeline.fps)?;
         }
+        self.carry_content(&mut evaluated)?;
         if !absent.is_empty() {
             let absent: HashSet<_> = absent
                 .into_iter()

@@ -117,7 +117,7 @@ impl Document {
         if ids.is_empty() || ids.len() > MAX_NODES {
             return Err("Select at least one layer or group to copy".into());
         }
-        let requested: HashSet<_> = ids.iter().map(String::as_str).collect();
+        let requested: HashSet<_> = ids.iter().map(|id| self.whole_id(id)).collect();
         let mut roots = HashSet::new();
         for id in requested.iter().copied() {
             if !hierarchy.nodes.contains_key(id) {
@@ -289,7 +289,7 @@ impl Document {
             .chain(self.groups.iter().map(|group| group.id.clone()))
             .collect();
         let mut serial = 0;
-        let ids: BTreeMap<_, _> = fragment
+        let mut ids: BTreeMap<_, _> = fragment
             .layers
             .iter()
             .map(|layer| &layer.id)
@@ -307,6 +307,14 @@ impl Document {
                 (id.clone(), fresh)
             })
             .collect();
+        // A pasted shape and its content stay one object.
+        for group in &fragment.groups {
+            if let Some(shape) = group.outline() {
+                let name = crate::whole::content_name(&ids[shape], |name| occupied.contains(name));
+                occupied.insert(name.clone());
+                ids.insert(group.id.clone(), name);
+            }
+        }
         let shift = Matrix([1.0, 0.0, 0.0, 1.0, offset[0], offset[1]]);
         drop(hierarchy);
         for layer in &mut fragment.layers {

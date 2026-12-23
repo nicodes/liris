@@ -109,6 +109,7 @@ impl Document {
         let hierarchy = Hierarchy::new(self)?;
         let extent = match target {
             Some(id) => {
+                let id = self.whole_id(id);
                 let node = hierarchy
                     .nodes
                     .get(id)
