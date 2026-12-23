@@ -5585,7 +5585,7 @@ A graphic can be a Liris project. Draw a name tag, an arrow or a full title in C
 ```
 
 - Transparent parts of the drawing show the film.
-- The drawing can show a recording, also a transparent one. Render a character with `liris sculpt render-frames hero.json hero.mov --background transparent`, put it into the drawing with `liris video place-recording name-tag.json hero hero.mov`, and use the drawing as the scene. The movie stays where it is, and the episode keeps a link to it. If the file changed or is not there, the build and the render stop and name it.
+- The drawing can show a recording, also a transparent one. Render a character with `liris sculpt render-frames hero.json hero.mov`, put it into the drawing with `liris video place-recording name-tag.json hero hero.mov`, and use the drawing as the scene. The movie stays where it is, and the episode keeps a link to it. If the file changed or is not there, the build and the render stop and name it.
 - `text` gives new words to editable text layers, by layer ID. One name tag serves each name.
 - With `hold_at` the drawing waits on this frame. The frames after it play at the end of the graphic, so one animation fits each length. Without it the drawing stays on its last frame. `"playback": "loop"` repeats it.
 - The drawing fills the picture by default and keeps its proportions. Use `placement` for a smaller box.
