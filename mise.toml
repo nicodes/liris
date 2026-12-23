@@ -1,5 +1,5 @@
 [tools]
-"github:nicodes/akros" = "0.8.0"
+"github:nicodes/akros" = "0.10.0"
 rust = { version = "1.94.0", profile = "minimal", components = ["clippy", "rustfmt"] }
 gh = "2.83.0"
 actionlint = "1.7.12"
