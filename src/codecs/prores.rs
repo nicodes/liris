@@ -1,7 +1,8 @@
 use std::{
-    fs::{self, File},
-    io::{BufWriter, Write},
-    path::Path,
+    cell::RefCell,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
@@ -9,12 +10,16 @@ use serde::{Deserialize, Serialize};
 use super::{
     CodecTools,
     decode::{rational, units},
-    encode::{check_cancelled, movie_timescale},
+    encode::{ENCODER_THREADS, check_cancelled, movie_timescale, picture_input, publish},
     process::{Scratch, io_error},
 };
 use crate::{
     AnimationExport, AnimationOptions, Document, MOV_MAX_BYTES, WavDepth,
-    animation_export::{AnimationPlan, frame_rate},
+    animation_export::{
+        AnimationPlan,
+        draw::{Scene, draw_frames, stepped},
+        frame_rate,
+    },
     png_render::parse_background,
     raster::depth::{linear_to_srgb, srgb_to_linear},
 };
@@ -114,15 +119,57 @@ impl ProResOptions {
 }
 
 impl CodecTools {
-    /// Encodes ProRes and optional stereo 24-bit PCM into a bounded QuickTime movie.
+    /// Encodes ProRes and optional stereo 24-bit PCM in memory.
     pub fn render_prores(
         &self,
         document: &Document,
         options: AnimationOptions<'_>,
         export: ProResOptions,
         captions: Option<&str>,
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<(Vec<u8>, AnimationExport), String> {
+        let scratch = Scratch::new()?;
+        let (output, summary) = self.encode_prores(
+            &scratch,
+            document,
+            options,
+            export,
+            captions,
+            Some(MOV_MAX_BYTES),
+            cancelled,
+        )?;
+        Ok((fs::read(output).map_err(io_error)?, summary))
+    }
+
+    /// Encodes a ProRes QuickTime movie of any length into a new file.
+    pub fn write_prores(
+        &self,
+        path: &Path,
+        document: &Document,
+        options: AnimationOptions<'_>,
+        export: ProResOptions,
+        captions: Option<&str>,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<AnimationExport, String> {
+        let scratch = Scratch::beside(path)?;
+        let (output, summary) = self.encode_prores(
+            &scratch, document, options, export, captions, None, cancelled,
+        )?;
+        publish(&output, path)?;
+        Ok(summary)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_prores(
+        &self,
+        scratch: &Scratch,
+        document: &Document,
+        options: AnimationOptions<'_>,
+        export: ProResOptions,
+        captions: Option<&str>,
+        limit: Option<u64>,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<(PathBuf, AnimationExport), String> {
         export.validate(options.background)?;
         let matte = if export.alpha {
             None
@@ -130,59 +177,26 @@ impl CodecTools {
             let color = parse_background(options.background.unwrap_or("#000000"))?;
             Some(matte_lookup([color.red(), color.green(), color.blue()]))
         };
-        let mut plan = AnimationPlan::for_movie(
-            document,
-            AnimationOptions {
-                background: None,
-                ..options
-            },
-        )?;
-        let mut summary = plan.summary;
-        let scratch = Scratch::new()?;
-        let source = scratch.path("picture.rgba");
-        let mut picture = BufWriter::new(File::create(&source).map_err(io_error)?);
-        let mut captions = captions
-            .map(|track| {
-                crate::timeline::captions::CaptionOverlay::new(document, options.board, track)
-            })
-            .transpose()?;
-        for frame in summary.from..=summary.to {
-            check_cancelled(&mut cancelled)?;
-            let mut rgba = plan.frame_pixels_with_captions(document, frame, captions.as_mut())?;
-            if let Some(matte) = &matte {
-                apply_matte(&mut rgba, matte);
-            }
-            picture.write_all(&rgba).map_err(io_error)?;
-        }
-        picture.flush().map_err(io_error)?;
-        drop(picture);
-
+        let options = AnimationOptions {
+            background: None,
+            ..options
+        };
+        let mut summary = AnimationPlan::for_video(document, options)?.summary;
+        let cancelled = RefCell::new(cancelled);
+        let cancelled = || (*cancelled.borrow_mut())();
+        let check = || check_cancelled(&mut || cancelled());
         let rate = frame_rate(summary.fps);
         summary.fps = f64::from(rate.0) / f64::from(rate.1);
         let audio = document.mov_audio_track(options.from, options.to, export.include_audio)?;
         let mut command = self.ffmpeg();
-        command
-            .args([
-                "-protocol_whitelist",
-                "file",
-                "-f",
-                "rawvideo",
-                "-pixel_format",
-                "rgba",
-                "-video_size",
-            ])
-            .arg(format!("{}x{}", summary.width, summary.height))
-            .arg("-framerate")
-            .arg(format!("{}/{}", rate.0, rate.1))
-            .arg("-i")
-            .arg(source);
+        picture_input(&mut command, &summary, rate);
         if audio.is_some() {
             let range = document.video_audio_range(options.from, options.to)?;
             let wav = document.bounce_wav_checked(
                 Some(range.start),
                 Some(range.end),
                 WavDepth::Pcm24,
-                || check_cancelled(&mut cancelled),
+                check,
             )?;
             command
                 .args(["-protocol_whitelist", "file", "-f", "wav", "-i"])
@@ -195,7 +209,7 @@ impl CodecTools {
                 "-c:v",
                 "prores_ks",
                 "-threads",
-                "1",
+                ENCODER_THREADS,
                 "-profile:v",
                 export.profile.number(),
                 "-tag:v",
@@ -237,15 +251,40 @@ impl CodecTools {
                 "0",
                 "-movie_timescale",
             ])
-            .arg(timescale.to_string())
-            .args(["-fs", &MOV_MAX_BYTES.to_string(), "-f", "mov"])
-            .arg(&output);
+            .arg(timescale.to_string());
+        if let Some(limit) = limit {
+            command.args(["-fs", &limit.to_string()]);
+        }
+        command.args(["-f", "mov"]).arg(&output);
+        let frames = stepped(summary.from, summary.to, options.step);
+        let finish = |mut rgba: Vec<u8>| {
+            if let Some(matte) = &matte {
+                apply_matte(&mut rgba, matte);
+            }
+            Ok(rgba)
+        };
         scratch
-            .run(
+            .feed(
                 &mut command,
-                None,
-                Some((&output, MOV_MAX_BYTES)),
-                &mut cancelled,
+                (&output, limit.unwrap_or(u64::MAX)),
+                &cancelled,
+                |send| {
+                    draw_frames(
+                        Scene {
+                            document,
+                            options,
+                            plan: AnimationPlan::for_video,
+                            captions,
+                        },
+                        &frames,
+                        &finish,
+                        &check,
+                        &mut |frame, pixels| {
+                            let pixels = Arc::new(pixels);
+                            (0..frame.hold).try_for_each(|_| send(Arc::clone(&pixels)))
+                        },
+                    )
+                },
             )
             .map_err(|error| {
                 if error.contains("Unknown encoder") && error.contains("prores_ks") {
@@ -254,16 +293,15 @@ impl CodecTools {
                     error
                 }
             })?;
-        let probe = self.probe_prores(&scratch, &output, &mut cancelled)?;
+        let probe = self.probe_prores(scratch, &output, &mut || cancelled())?;
         probe.validate(
             summary,
             rate,
             export,
             audio.map(|track| (track.sample_frames, track.sample_rate)),
         )?;
-        let bytes = fs::read(output).map_err(io_error)?;
-        summary.bytes = bytes.len() as u64;
-        Ok((bytes, summary))
+        summary.bytes = fs::metadata(&output).map_err(io_error)?.len();
+        Ok((output, summary))
     }
 
     fn probe_prores(

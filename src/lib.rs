@@ -70,7 +70,8 @@ pub use draw_appearance::{MAX_DRAW_EFFECTS, MAX_DRAW_PATTERNS};
 pub use envelope::MAX_ENVELOPE_PINS;
 mod color_tokens;
 pub use codecs::{
-    CODEC_INPUT_MAX_BYTES, CodecAudio, CodecMovie, CodecTools, ProResOptions, ProResProfile,
+    CODEC_INPUT_MAX_BYTES, CodecAudio, CodecMovie, CodecTools, Mp4Options, ProResOptions,
+    ProResProfile,
 };
 mod pdf_file;
 mod vector_pdf;
@@ -260,10 +261,11 @@ pub use video_adjustment::MAX_VIDEO_ADJUSTMENTS;
 mod typography;
 pub use animation_export::{
     ANIMATION_MAX_FRAMES, ANIMATION_MAX_PIXELS, APNG_MAX_BYTES, AnimationExport, AnimationOptions,
-    GIF_MAX_BYTES, GIF_MAX_FPS, GIF_MAX_LOOPS, LOTTIE_MAX_BYTES, LottieMode, MOV_MAX_BYTES,
-    MOVIE_MAX_FRAMES, MovAudioTrack, SPRITE_SHEET_MAX_PADDING, SPRITE_SHEET_MAX_ZIP_BYTES,
-    SpriteSheet, SpriteSheetExport, SpriteSheetOptions, WEBP_MAX_BYTES, WEBP_MAX_LOOPS,
-    WebpDirection, WebpExport,
+    CONTACT_SHEET_MAX_FRAMES, ContactSheet, ContactSheetOptions, GIF_MAX_BYTES, GIF_MAX_FPS,
+    GIF_MAX_LOOPS, LOTTIE_MAX_BYTES, LottieMode, MOV_MAX_BYTES, MovAudioTrack, RENDER_MAX_JOBS,
+    SPRITE_SHEET_MAX_PADDING, SPRITE_SHEET_MAX_ZIP_BYTES, SpriteSheet, SpriteSheetExport,
+    SpriteSheetOptions, WEBP_MAX_BYTES, WEBP_MAX_LOOPS, WebpDirection, WebpExport,
+    default_render_jobs,
 };
 use arrange::Arrange;
 pub use artboards::Artboard;
@@ -317,7 +319,9 @@ pub use path::{
 pub use png_render::monitor::{MonitorChannel, VideoMonitorOptions, VideoMonitorReport};
 pub use png_render::scopes::{ScopeAlpha, VIDEO_SCOPE_MAX_COLUMNS, VideoScopes};
 pub use png_render::snapshot::{VIDEO_SNAPSHOT_MAX_BYTES, VideoFrameSnapshot, VideoSnapshotView};
-pub use png_render::{PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES};
+pub use png_render::{
+    PNG_MAX_DIMENSION, PNG_MAX_PIXELS, PNG_MAX_SCALE, PNG_MAX_SURFACE_BYTES, PNG_MIN_SCALE,
+};
 use presentation::Blend;
 pub use presentation::{BLEND_MODES, MAX_DISPLAY_NAME_BYTES};
 pub use project::{

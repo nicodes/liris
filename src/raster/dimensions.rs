@@ -53,14 +53,15 @@ impl PrintDensity {
         Ok(())
     }
 
-    pub(crate) fn png(self, scale: u32) -> Result<png::PixelDimensions, String> {
+    pub(crate) fn png(self, scale: f64) -> Result<png::PixelDimensions, String> {
         let (unit, multiplier) = match self.unit {
-            DensityUnit::Unknown => (png::Unit::Unspecified, 1),
+            DensityUnit::Unknown => (png::Unit::Unspecified, 1.0),
             DensityUnit::Meter => (png::Unit::Meter, scale),
         };
         let scale_axis = |value: u32| {
-            value
-                .checked_mul(multiplier)
+            let scaled = (f64::from(value) * multiplier).round().max(1.0);
+            (scaled <= f64::from(u32::MAX))
+                .then_some(scaled as u32)
                 .ok_or("PNG density exceeds the format limit at this export scale")
         };
         Ok(png::PixelDimensions {

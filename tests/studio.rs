@@ -1856,7 +1856,7 @@ fn rejects_malformed_png_queries_unknown_boards_and_oversized_renders() {
         "board=main&board=main",
         "scale=0",
         "scale=9",
-        "scale=1.5",
+        "scale=0.05",
         "scale=%2B1",
         "scale=",
         "scale=1&%73cale=2",

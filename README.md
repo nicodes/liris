@@ -2683,7 +2683,7 @@ Import accepts one DTCG JSON collection up to 8 MiB. Use opaque sRGB values, `#R
 
 ## Render a PNG
 
-Draw, Canvas, Photo and Video use the same renderer. Choose a scale from 1 to 8 in whole numbers. Each raster dimension is rounded to the nearest pixel after scaling, with halves rounded up. For example, a 31.25 × 20.25 frame produces 31 × 20 pixels at scale 1 and 63 × 41 at scale 2. The outermost pixel can include artwork just beyond the fractional edge. Animated PNGs and frame sequences follow the same rule. The background is transparent unless you specify a solid hex color.
+Draw, Canvas, Photo and Video use the same renderer. Choose a scale from 0.1 to 8. A scale below 1 gives a small draft. Each raster dimension is rounded to the nearest pixel after scaling, with halves rounded up. For example, a 31.25 × 20.25 frame produces 31 × 20 pixels at scale 1 and 63 × 41 at scale 2. The outermost pixel can include artwork just beyond the fractional edge. Animated PNGs and frame sequences follow the same rule. The background is transparent unless you specify a solid hex color.
 
 ```sh
 liris draw render lake.json lake.png --scale 2
@@ -3909,6 +3909,9 @@ liris video list-renders blink.json
 Choose **Export video** in Video or the arrow beside **Export SVG** in Draw to download a still PNG or JPEG, animated PNG (APNG), GIF or WebP. For animation, choose the first and last frames, scale, background and play count. A play count of zero repeats forever. Each export reads one saved project revision.
 
 ```sh
+liris video render scene.json movie.mp4
+liris video render scene.json draft.mp4 --scale 0.5 --step 2
+liris video render scene.json shot.png --format contact-sheet --from 0 --to 119
 liris video render scene.json frame-9.jpg --frame 9 --quality 95
 liris video render scene.json motion.png --format apng
 liris draw render scene.json badge.webp --from 6 --to 11 --direction ping-pong --loop 3
@@ -3925,7 +3928,13 @@ GIF stores one image per frame with a palette of up to 256 colors. A transparent
 
 GIF delays use hundredths of a second. Liris rounds the accumulated time at each frame boundary. Above 50 fps, GIF keeps every frame and plays at 50 fps, so the animation lasts longer. Use APNG for the original speed. GIF accepts a play count of 0 for continuous playback or 1 through 65,536 for a finite number of plays.
 
-A movie export accepts up to 1,024 frames. Other animated exports accept up to 600 frames. Both have limits of 240 million output pixels and 240 million input image pixels across the range. The usual per-frame PNG limits apply. GIF and APNG files are limited to 32 MiB each. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data and blend processing. Each additional pixel processed for hue, saturation, color or luminosity counts as one byte toward that budget. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo accepts JPEGs, static PNGs and layered OpenRaster files.
+MP4, ProRes and PNG sequence exports have no limit of length when you write to a file. Only the usual limits for one PNG frame apply. Motion JPEG MOV files, and any movie written to standard output or downloaded from Studio, are limited to 32 MiB. A render that takes longer than ten seconds reports its progress as JSON lines on standard error.
+
+Liris draws the frames of movies, sequences and contact sheets on several threads. The default is half of the processor cores. Use `--jobs N` to change it. The result does not depend on it.
+
+To check a draft faster, use a scale below 1, such as `--scale 0.5`. Add `--step N` to draw only each Nth frame of a movie or a sequence. A movie holds each drawn frame, so its length and its sound stay correct. For a look at a whole shot in one picture, use `--format contact-sheet` with a PNG or JPEG file. It shows 12 frames, evenly spread from the first to the last, with the frame number and the time under each. Use `--count` for 1 to 64 frames, and `--columns` or `--scale` for another layout.
+
+GIF, APNG, WebP, sprite sheet and Lottie exports keep all frames in memory. They accept up to 600 frames, 240 million output pixels and 240 million input image pixels across the range. If a range is too long, the error names the last frame that fits. GIF and APNG files are limited to 32 MiB each. Very complex projects can also exceed the 256 MiB budget for intermediate SVG data and blend processing. For movies and sequences this budget applies to each frame. Each additional pixel processed for hue, saturation, color or luminosity counts as one byte toward that budget. Shorten the range or use a smaller artboard if necessary. Keep the project for editing. Photo accepts JPEGs, static PNGs and layered OpenRaster files.
 
 ### Export a sprite sheet and frame map
 

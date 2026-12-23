@@ -5,10 +5,14 @@ use super::{
     timeline::KeyProperty,
 };
 
+mod contact_sheet;
+pub(crate) mod draw;
 mod gif_export;
 mod lottie;
 mod mov_export;
 mod webp;
+pub use contact_sheet::{CONTACT_SHEET_MAX_FRAMES, ContactSheet, ContactSheetOptions};
+pub use draw::{RENDER_MAX_JOBS, default_render_jobs};
 pub use lottie::{LOTTIE_MAX_BYTES, LottieMode};
 pub use webp::{WEBP_MAX_BYTES, WEBP_MAX_LOOPS, WebpDirection, WebpExport};
 mod sprite_sheet;
@@ -23,9 +27,8 @@ pub use sprite_sheet::{
 
 /// Maximum number of frames in one animated export.
 pub const ANIMATION_MAX_FRAMES: u32 = 600;
-/// Maximum frames in a bounded QuickTime or H.264 movie export.
-pub const MOVIE_MAX_FRAMES: u32 = crate::SEQUENCE_MAX_FRAMES as u32;
-/// Maximum total output pixel count in one animated export.
+/// Maximum total output pixel count in one animated image. Movies and frame
+/// sequences leave memory frame by frame and have no such limit.
 pub const ANIMATION_MAX_PIXELS: u64 = 240_000_000;
 /// Maximum compressed APNG byte size.
 pub const APNG_MAX_BYTES: u64 = MAX_FILE_BYTES;
@@ -35,20 +38,30 @@ pub(super) const MAX_SVG_WORK_BYTES: usize = 256 * 1024 * 1024;
 #[derive(Clone, Copy, Debug)]
 pub struct AnimationOptions<'a> {
     pub board: Option<&'a str>,
-    pub scale: u32,
+    pub scale: f64,
     pub background: Option<&'a str>,
     pub from: Option<u32>,
     pub to: Option<u32>,
+    /// Draw only each `step`-th frame. A movie holds it, so the length stays.
+    pub step: u32,
+    /// Threads that draw frames. The default is half of the processor cores.
+    pub jobs: Option<u32>,
+    /// Called after each drawn frame with the number of drawn frames and of all
+    /// frames to draw.
+    pub progress: Option<fn(u32, u32)>,
 }
 
 impl Default for AnimationOptions<'_> {
     fn default() -> Self {
         Self {
             board: None,
-            scale: 1,
+            scale: 1.0,
             background: None,
             from: None,
             to: None,
+            step: 1,
+            jobs: None,
+            progress: None,
         }
     }
 }
@@ -69,24 +82,38 @@ pub(super) struct AnimationPlan<'a> {
     png: PngPlan<'a>,
     pub(super) summary: AnimationExport,
     svg_budget: usize,
+    streamed: bool,
 }
 
 impl<'a> AnimationPlan<'a> {
     pub(super) fn new(document: &Document, options: AnimationOptions<'a>) -> Result<Self, String> {
-        Self::with_limit(document, options, ANIMATION_MAX_FRAMES)
+        if options.step != 1 {
+            return Err("A step applies only to movies and frame sequences".into());
+        }
+        let plan = Self::for_movie(document, options)?;
+        let summary = plan.summary;
+        let pixels = plan.png.pixels.max(plan.png.source_pixels).max(1);
+        let most = u64::from(ANIMATION_MAX_FRAMES).min(ANIMATION_MAX_PIXELS / pixels);
+        if u64::from(summary.frames) > most {
+            return Err(format!(
+                "This format holds all frames in memory. {} frames of {}x{} are too many. The limit is {most} frames at this size. Use --to {}, a smaller --scale, or .mp4, which has no limit",
+                summary.frames,
+                summary.width,
+                summary.height,
+                (u64::from(summary.from) + most).saturating_sub(1),
+            ));
+        }
+        Ok(Self {
+            streamed: false,
+            ..plan
+        })
     }
 
+    /// Plans an export that keeps only a few frames in memory. Only the size of
+    /// one frame has a limit.
     pub(crate) fn for_movie(
         document: &Document,
         options: AnimationOptions<'a>,
-    ) -> Result<Self, String> {
-        Self::with_limit(document, options, MOVIE_MAX_FRAMES)
-    }
-
-    fn with_limit(
-        document: &Document,
-        options: AnimationOptions<'a>,
-        maximum_frames: u32,
     ) -> Result<Self, String> {
         let timeline = document.require_timeline()?;
         let from = options.from.unwrap_or(0);
@@ -98,20 +125,20 @@ impl<'a> AnimationPlan<'a> {
             ));
         }
         let frames = to - from + 1;
-        if frames > maximum_frames {
-            return Err(format!("animated export exceeds {maximum_frames} frames"));
+        if options.step == 0 || options.step > frames {
+            return Err(format!(
+                "The step must be from 1 to {frames} for this range"
+            ));
+        }
+        if options
+            .jobs
+            .is_some_and(|jobs| !(1..=RENDER_MAX_JOBS).contains(&jobs))
+        {
+            return Err(format!(
+                "The number of jobs must be from 1 to {RENDER_MAX_JOBS}"
+            ));
         }
         let png = PngPlan::new(document, options.board, options.scale, options.background)?;
-        if u64::from(frames) * png.pixels > ANIMATION_MAX_PIXELS {
-            return Err(format!(
-                "animated export exceeds {ANIMATION_MAX_PIXELS} total output pixels"
-            ));
-        }
-        if u64::from(frames) * png.source_pixels > ANIMATION_MAX_PIXELS {
-            return Err(format!(
-                "animated export exceeds {ANIMATION_MAX_PIXELS} total source image pixels"
-            ));
-        }
         Ok(Self {
             summary: AnimationExport {
                 width: png.width,
@@ -124,7 +151,23 @@ impl<'a> AnimationPlan<'a> {
             },
             png,
             svg_budget: MAX_SVG_WORK_BYTES,
+            streamed: true,
         })
+    }
+
+    /// Plans a movie whose codec needs an even width and height. A draft scale
+    /// can give an odd size. Then the last column or row is left out.
+    pub(crate) fn for_video(
+        document: &Document,
+        options: AnimationOptions<'a>,
+    ) -> Result<Self, String> {
+        let mut plan = Self::for_movie(document, options)?;
+        if options.scale.fract() != 0.0 {
+            plan.png.crop_to_even();
+            plan.summary.width = plan.png.width;
+            plan.summary.height = plan.png.height;
+        }
+        Ok(plan)
     }
 
     fn frame_pixels(&mut self, document: &Document, frame: u32) -> Result<Vec<u8>, String> {
@@ -137,6 +180,9 @@ impl<'a> AnimationPlan<'a> {
         frame: u32,
         captions: Option<&mut crate::timeline::captions::CaptionOverlay<'_>>,
     ) -> Result<Vec<u8>, String> {
+        if self.streamed {
+            self.svg_budget = MAX_SVG_WORK_BYTES;
+        }
         document
             .at_frame(frame)
             .and_then(|mut evaluated| {
@@ -147,11 +193,6 @@ impl<'a> AnimationPlan<'a> {
                     .render_pixels(&evaluated, Some(&mut self.svg_budget))
             })
             .map_err(|error| format!("cannot render frame {frame}: {error}"))
-    }
-
-    pub(super) fn frame_png(&mut self, document: &Document, frame: u32) -> Result<Vec<u8>, String> {
-        let pixels = self.frame_pixels(document, frame)?;
-        super::png_render::encode_png(self.summary.width, self.summary.height, pixels)
     }
 }
 
@@ -481,7 +522,7 @@ mod tests {
         let doc = scene(29.97);
         let options = AnimationOptions {
             board: Some("strip"),
-            scale: 2,
+            scale: 2.0,
             from: Some(1),
             to: Some(4),
             ..Default::default()
@@ -720,7 +761,7 @@ mod tests {
                 ..Default::default()
             },
             AnimationOptions {
-                scale: 9,
+                scale: 9.0,
                 ..Default::default()
             },
             AnimationOptions {
@@ -744,7 +785,7 @@ mod tests {
         doc.edit(&[json!({"op":"set_timeline","fps":24,"frames":601})])
             .unwrap();
         let result = doc.render_apng(AnimationOptions::default(), 0).unwrap_err();
-        assert!(result.contains("600 frames"));
+        assert!(result.contains("The limit is 240 frames"));
         let result = doc
             .render_apng(
                 AnimationOptions {
@@ -754,7 +795,7 @@ mod tests {
                 0,
             )
             .unwrap_err();
-        assert!(result.contains("total output pixels"));
+        assert!(result.contains("The limit is 240 frames"));
 
         let rgba = vec![0; 700 * 700 * 4];
         let image = crate::png_render::encode_png(700, 700, rgba).unwrap();
@@ -768,7 +809,7 @@ mod tests {
         let result = raster
             .render_apng(AnimationOptions::default(), 0)
             .unwrap_err();
-        assert!(result.contains("total source image pixels"));
+        assert!(result.contains("The limit is 489 frames"));
         let mut plan = AnimationPlan::new(
             &doc,
             AnimationOptions {

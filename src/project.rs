@@ -19,11 +19,14 @@ use serde_json::Value;
 
 use crate::episode::brand::{BrandAsset, BrandAssetReader, brand_logo_limits};
 use crate::{
-    AnimationExport, AnimationOptions, AssetStores, Change, Delimiter, Document, DocumentData,
-    DocumentView, LottieMode, MIDI_MAX_BYTES, MergeFormat, MidiImport, MidiOptions, MidiSplitMode,
-    SPRITE_SHEET_MAX_ZIP_BYTES, STEMS_MAX_BYTES, SpriteSheetExport, SpriteSheetOptions,
-    StemsOptions,
-    animation_export::AnimationPlan,
+    AnimationExport, AnimationOptions, AssetStores, Change, ContactSheet, ContactSheetOptions,
+    Delimiter, Document, DocumentData, DocumentView, LottieMode, MIDI_MAX_BYTES, MergeFormat,
+    MidiImport, MidiOptions, MidiSplitMode, SPRITE_SHEET_MAX_ZIP_BYTES, STEMS_MAX_BYTES,
+    SpriteSheetExport, SpriteSheetOptions, StemsOptions,
+    animation_export::{
+        AnimationPlan,
+        draw::{Scene, draw_frames, stepped},
+    },
     audio::{WavDepth, WavPlacement, WavePool, WaveRecord},
     docs::SheetImport,
     mov_import::MovPlacement,
@@ -1255,7 +1258,7 @@ impl Snapshot {
         &self,
         path: &Path,
         board: Option<&str>,
-        scale: u32,
+        scale: impl Into<f64>,
         background: Option<&str>,
     ) -> Result<usize, ProjectError> {
         let png = self
@@ -1271,7 +1274,7 @@ impl Snapshot {
         &self,
         path: &Path,
         board: Option<&str>,
-        scale: u32,
+        scale: impl Into<f64>,
         background: Option<&str>,
         quality: u8,
     ) -> Result<usize, ProjectError> {
@@ -1553,20 +1556,14 @@ impl Snapshot {
         if optional_metadata(path)?.is_some() {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
-        let (bytes, summary) = crate::CodecTools::discover()
-            .and_then(|tools| {
-                tools.render_mp4(
-                    &self.document,
-                    options,
-                    quality,
-                    include_audio,
-                    track,
-                    || false,
-                )
-            })
-            .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
-        Ok(summary)
+        let export = crate::Mp4Options {
+            quality,
+            include_audio,
+            captions: track,
+        };
+        crate::CodecTools::discover()
+            .and_then(|tools| tools.write_mp4(path, &self.document, options, export, || false))
+            .map_err(ProjectError::InvalidDocument)
     }
 
     /// Writes a ProRes QuickTime movie without replacing an existing file.
@@ -1580,11 +1577,11 @@ impl Snapshot {
         if optional_metadata(path)?.is_some() {
             return Err(ProjectError::AlreadyExists(path.to_owned()));
         }
-        let (bytes, summary) = crate::CodecTools::discover()
-            .and_then(|tools| tools.render_prores(&self.document, options, export, track, || false))
-            .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
-        Ok(summary)
+        crate::CodecTools::discover()
+            .and_then(|tools| {
+                tools.write_prores(path, &self.document, options, export, track, || false)
+            })
+            .map_err(ProjectError::InvalidDocument)
     }
 
     /// Writes an AAC mix in an M4A without replacing an existing file.
@@ -1657,16 +1654,37 @@ impl Snapshot {
         path: &Path,
         options: AnimationOptions<'_>,
     ) -> Result<AnimationExport, ProjectError> {
-        let mut plan =
-            AnimationPlan::new(&self.document, options).map_err(ProjectError::InvalidDocument)?;
-        let mut summary = plan.summary;
+        let mut summary = AnimationPlan::for_movie(&self.document, options)
+            .map_err(ProjectError::InvalidDocument)?
+            .summary;
         let mut directory = SequenceDirectory::create(path)?;
-        for frame in summary.from..=summary.to {
-            let bytes = plan
-                .frame_png(&self.document, frame)
-                .map_err(ProjectError::InvalidDocument)?;
-            directory.write_frame(frame, &bytes)?;
-            summary.bytes += bytes.len() as u64;
+        let (width, height) = (summary.width, summary.height);
+        let mut failure = None;
+        summary.frames = 0;
+        let drawn = draw_frames(
+            Scene {
+                document: &self.document,
+                options,
+                plan: AnimationPlan::for_movie,
+                captions: None,
+            },
+            &stepped(summary.from, summary.to, options.step),
+            &|pixels| crate::png_render::encode_png(width, height, pixels),
+            &|| Ok(()),
+            &mut |frame, bytes| {
+                summary.frames += 1;
+                summary.bytes += bytes.len() as u64;
+                directory
+                    .write_frame(frame.number, &bytes)
+                    .map_err(|error| {
+                        let message = error.to_string();
+                        failure = Some(error);
+                        message
+                    })
+            },
+        );
+        if let Err(message) = drawn {
+            return Err(failure.unwrap_or(ProjectError::InvalidDocument(message)));
         }
         if !directory.is_current() {
             return Err(ProjectError::InvalidPath(
@@ -1675,6 +1693,23 @@ impl Snapshot {
         }
         directory.completed = true;
         Ok(summary)
+    }
+
+    /// Writes a contact sheet of the timeline without replacing an existing file.
+    pub fn write_contact_sheet(
+        &self,
+        path: &Path,
+        options: ContactSheetOptions<'_>,
+    ) -> Result<ContactSheet, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        let (bytes, sheet) = self
+            .document
+            .render_contact_sheet(options)
+            .map_err(ProjectError::InvalidDocument)?;
+        store(path, &bytes, false)?;
+        Ok(sheet)
     }
 
     /// Writes the editor's onion-skin preview without replacing an existing file.

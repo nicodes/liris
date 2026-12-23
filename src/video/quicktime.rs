@@ -5,7 +5,7 @@ use liris::{
 };
 use serde_json::{Value, json};
 
-use crate::{Result, jpeg_cli, write_binary_stdout};
+use crate::{Result, jpeg_cli, scale_value, write_binary_stdout};
 
 pub(crate) const AUDIO_MODES: &[&str] = &["auto", "none"];
 
@@ -31,9 +31,8 @@ pub(crate) fn has_mp4_extension(path: &str) -> bool {
 
 pub(crate) fn mp4_help() -> Value {
     json!({"format":"mp4","media_type":"video/mp4","video_codec":"H.264","audio_codec":"AAC-LC",
-        "behavior":"Renders an inclusive zero-based range to 8-bit SDR H.264 with optional AAC sound. Use an .mp4 filename or --format mp4 with - for stdout. Requires local FFmpeg with libx264 and FFprobe.",
-        "availability":liris::CodecTools::availability(),"maximum_bytes":MOV_MAX_BYTES,
-        "maximum_frames":liris::MOVIE_MAX_FRAMES,"maximum_total_pixels":liris::ANIMATION_MAX_PIXELS,
+        "behavior":"Renders an inclusive zero-based range of any length to 8-bit SDR H.264 with optional AAC sound. Use an .mp4 filename or --format mp4 with - for stdout. Requires local FFmpeg with libx264 and FFprobe.",
+        "availability":liris::CodecTools::availability(),"maximum_bytes":{"file":null,"stdout":MOV_MAX_BYTES},"maximum_frames":null,
         "audio":{"values":AUDIO_MODES,"default":"auto"},"quality":jpeg_cli::quality_info()})
 }
 
@@ -48,7 +47,7 @@ pub(crate) fn prores_help() -> Value {
         "alpha_profiles":["4444","4444xq"],"default_alpha":false,
         "color":"SDR Rec. 709 with limited-range Y′CbCr",
         "audio":{"values":AUDIO_MODES,"default":"auto","codec":"pcm_s24le","channels":2},
-        "limits":{"bytes":MOV_MAX_BYTES,"frames":liris::MOVIE_MAX_FRAMES,"total_pixels":liris::ANIMATION_MAX_PIXELS},
+        "limits":{"file_bytes":null,"stdout_bytes":MOV_MAX_BYTES,"frames":null},
         "behavior":"Use --format prores and a .mov filename or -. Saved ranges use inclusive picture frames and exact audio sample boundaries. Requires local FFmpeg with prores_ks and FFprobe.",
         "availability":availability
     })
@@ -89,7 +88,7 @@ pub(crate) fn render_prores(
     result["video_codec"] = json!("prores");
     result["profile"] = json!(export.profile);
     result["alpha"] = json!(export.alpha);
-    result["scale"] = json!(options.scale);
+    result["scale"] = scale_value(options.scale);
     result["audio_track"] = audio.map_or(Value::Null, |track| {
         json!({
             "codec":"pcm_s24le","bit_depth":24,"channels":track.channels,
@@ -115,8 +114,7 @@ pub(crate) fn help() -> Value {
         "audio":{"values":AUDIO_MODES,"default":"auto","auto":"Mixes the saved audio session as stereo PCM16 when present.","none":"Exports video only."},
         "background":{"default":"#000000","type":"hex-rgb"},
         "maximum_bytes":MOV_MAX_BYTES,
-        "maximum_frames":liris::MOVIE_MAX_FRAMES,
-        "maximum_total_pixels":liris::ANIMATION_MAX_PIXELS,
+        "maximum_frames":null,
         "file_response":["revision","output","format","width","height","from","to","frames","bytes","fps","scale","quality","audio","audio_track","board"],
         "audio_track":"Reports the encoded channels, sample_rate, sample_frames and bit_depth, or null for video only.",
         "behavior":"Use a .mov filename or --format mov with - for stdout. Use --board, --scale, --background, --quality, --audio, --from or --to to customize export. QuickTime output requires an existing timeline."
@@ -149,12 +147,15 @@ pub(crate) fn render(
     let include_audio = include_audio.unwrap_or(true);
     if target == "-" {
         if compressed {
+            let export = liris::Mp4Options {
+                quality,
+                include_audio,
+                captions: burn_captions,
+            };
             let (bytes, _) = liris::CodecTools::discover()?.render_mp4(
                 &snapshot.document,
                 options,
-                quality,
-                include_audio,
-                burn_captions,
+                export,
                 || false,
             )?;
             return write_binary_stdout(&bytes);
@@ -187,7 +188,7 @@ pub(crate) fn render(
     result["revision"] = json!(snapshot.revision);
     result["output"] = json!(target);
     result["format"] = json!(if compressed { "mp4" } else { "mov" });
-    result["scale"] = json!(options.scale);
+    result["scale"] = scale_value(options.scale);
     result["quality"] = json!(quality);
     result["audio"] = json!(if include_audio { "auto" } else { "none" });
     result["audio_track"] = if compressed {

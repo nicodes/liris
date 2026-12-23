@@ -9,6 +9,141 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const PROJECT: &str = "drawing.json";
 
+fn moving_scene(workspace: &Workspace, width: u32, height: u32, frames: u32) {
+    let edits = format!(
+        r##"[{{"op":"create","kind":"rectangle","id":"bar","x":0,"y":0,"width":40,"height":{height},"fill":"#d04020"}},
+        {{"op":"set_timeline","fps":60,"frames":{frames}}},
+        {{"op":"set_key","id":"bar","frame":0,"x":0}},
+        {{"op":"set_key","id":"bar","frame":{},"x":{}}}]"##,
+        frames - 1,
+        width - 40
+    );
+    let (width, height) = (width.to_string(), height.to_string());
+    workspace.workspace_ok(
+        "video",
+        &["new", PROJECT, "--width", &width, "--height", &height],
+    );
+    workspace.workspace_ok("video", &["apply", PROJECT, &edits]);
+}
+
+#[test]
+fn draft_scales_steps_and_contact_sheets_show_motion_cheaply() {
+    let workspace = Workspace::new();
+    moving_scene(&workspace, 320, 180, 40);
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let still = video(&["render", PROJECT, "half.png", "--scale", "0.5"]);
+    assert_eq!(still["scale"], 0.5);
+    let half = fs::read(workspace.0.join("half.png")).unwrap();
+    assert_eq!(&half[16..24], [0, 0, 0, 160, 0, 0, 0, 90]);
+
+    let sheet = video(&[
+        "render",
+        PROJECT,
+        "shot.png",
+        "--format",
+        "contact-sheet",
+        "--count",
+        "5",
+        "--columns",
+        "2",
+        "--from",
+        "4",
+    ]);
+    assert_eq!((&sheet["columns"], &sheet["rows"]), (&json!(2), &json!(3)));
+    let frames: Vec<_> = sheet["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| frame["frame"].as_u64().unwrap())
+        .collect();
+    assert_eq!(frames, [4, 13, 22, 30, 39]);
+    assert_eq!(sheet["frames"][4]["seconds"], 0.65);
+    video(&["render", PROJECT, "shot.jpg", "--format", "contact-sheet"]);
+
+    let one = video(&[
+        "render", PROJECT, "one", "--format", "sequence", "--from", "4", "--jobs", "1",
+    ]);
+    assert_eq!(one["frames"], 36);
+    let steps = video(&[
+        "render", PROJECT, "steps", "--format", "sequence", "--from", "4", "--step", "10",
+        "--jobs", "4",
+    ]);
+    assert_eq!(steps["frames"], 4);
+    for frame in [5, 15, 25, 35] {
+        let name = format!("frame_{frame:05}.png");
+        assert_eq!(
+            fs::read(workspace.0.join("one").join(&name)).unwrap(),
+            fs::read(workspace.0.join("steps").join(&name)).unwrap(),
+        );
+    }
+    for args in [
+        &["bad.png", "--step", "2"][..],
+        &["bad.gif", "--jobs", "2"],
+        &["bad.gif", "--step", "2"],
+        &["bad.png", "--count", "4"],
+        &["bad.mov", "--step", "0"],
+        &["bad.mov", "--jobs", "0"],
+        &["bad.gif", "--format", "contact-sheet"],
+        &["bad.png", "--format", "contact-sheet", "--count", "41"],
+    ] {
+        let mut full = vec!["render", PROJECT];
+        full.extend(args);
+        workspace.workspace_fails("video", &full);
+        assert!(!workspace.0.join(args[0]).exists(), "{args:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires FFmpeg with libx264 and prores_ks, and FFprobe"]
+fn long_movies_stream_to_a_file_with_the_same_bytes_for_any_number_of_jobs() {
+    let workspace = Workspace::new();
+    // 240 million pixels end after 115 frames of this size.
+    moving_scene(&workspace, 1920, 1080, 180);
+    let video = |args: &[&str]| workspace.workspace_ok("video", args);
+    let movie = video(&["render", PROJECT, "all.mp4", "--jobs", "4"]);
+    assert_eq!(movie["frames"], 180);
+    assert_eq!(
+        movie["bytes"],
+        fs::metadata(workspace.0.join("all.mp4")).unwrap().len()
+    );
+    for (name, jobs) in [("one.mp4", "1"), ("many.mp4", "6")] {
+        video(&["render", PROJECT, name, "--to", "20", "--jobs", jobs]);
+    }
+    assert_eq!(
+        fs::read(workspace.0.join("one.mp4")).unwrap(),
+        fs::read(workspace.0.join("many.mp4")).unwrap()
+    );
+    // The codec needs even sizes, so an odd draft size loses one column or row.
+    let draft = video(&[
+        "render",
+        PROJECT,
+        "draft.mp4",
+        "--scale",
+        "0.33",
+        "--step",
+        "4",
+    ]);
+    assert_eq!(
+        (&draft["width"], &draft["height"]),
+        (&json!(634), &json!(356))
+    );
+    assert_eq!(draft["frames"], 180);
+    let master = video(&["render", PROJECT, "master.mov", "--format", "prores"]);
+    assert_eq!(master["frames"], 180);
+    let output = workspace
+        .workspace_command("video", &["render", PROJECT, "all.gif"])
+        .output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(message.contains("--to 114"), "{message}");
+    let left: Vec<_> = fs::read_dir(&workspace.0)
+        .unwrap()
+        .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+        .filter(|name| name.contains("liris-codec"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 #[test]
 #[ignore = "requires FFmpeg with MJPEG, libx264, native AAC and FFprobe"]
 fn episode_full_range_quicktime_round_trips_into_delivery_preset() {
@@ -2359,6 +2494,11 @@ fn find_returns_the_command_and_wrong_names_return_the_right_one() {
     let found: Value =
         serde_json::from_str(&run_text(&workspace, &["find", "crop", "a", "photo"])).unwrap();
     assert_eq!(found["matches"][0]["command"], "photo crop");
+    let movie: Value =
+        serde_json::from_str(&run_text(&workspace, &["find", "export", "mp4"])).unwrap();
+    assert_eq!(movie["matches"][0]["command"], "video render");
+    let example = movie["matches"][0]["example"].as_str().unwrap();
+    assert!(example.contains(".mp4"), "{example}");
     for (args, expected) in [
         (&["draw", "craete"][..], "Did you mean create?"),
         (&["draw", "crop"], "Did you mean liris photo crop?"),
@@ -3876,7 +4016,7 @@ fn discovers_png_render_for_draw_and_canvas() {
         };
         assert_eq!(info["arguments"][1]["type"], output);
         assert_eq!(info["options"][0]["name"], "--board");
-        assert_eq!(info["options"][1]["minimum"], 1);
+        assert_eq!(info["options"][1]["minimum"], 0.1);
         assert_eq!(info["options"][1]["maximum"], 8);
         assert_eq!(info["options"][1]["default"], 1);
         assert_eq!(info["options"][2]["type"], "hex-rgb");
@@ -3975,7 +4115,8 @@ fn png_render_refuses_invalid_options_overlarge_artboards_and_existing_outputs()
         &["--board", "missing"][..],
         &["--scale", "0"][..],
         &["--scale", "9"][..],
-        &["--scale", "1.5"][..],
+        &["--scale", "0.05"][..],
+        &["--scale", "nan"][..],
         &["--scale", "2", "--scale", "3"][..],
         &["--board", "main", "--board", "main"][..],
         &["--background", "#f00"][..],
@@ -4900,6 +5041,7 @@ fn renders_an_animated_range_and_one_based_png_sequence_from_the_same_snapshot()
             "webp",
             "sequence",
             "sprite-sheet",
+            "contact-sheet",
             "lottie",
             "jpeg",
             "jpg",
@@ -5122,8 +5264,7 @@ fn rejects_invalid_animation_options_and_limits_before_publishing_output() {
         &["--format", "apng", "--from", "4", "--to", "3"][..],
         &["--format", "apng", "--to", "601"][..],
         &["--format", "apng"][..],
-        &["--format", "sequence"][..],
-        &["--format", "sequence", "--to", "240"][..],
+        &["--format", "sequence", "--to", "601"][..],
         &["--format", "apng", "--to", "240"][..],
         &["--from", "0"][..],
         &["--loop", "0"][..],

@@ -85,6 +85,11 @@ use std::{
     io::{self, Read, Write},
     path::Path,
     process::ExitCode,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -2509,11 +2514,11 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
         "render" => {
             let mut options = vec![
                 option("board", "board-id", false),
-                json!({"name":"--scale","type":"integer","required":false,"minimum":1,"maximum":PNG_MAX_SCALE,"default":1}),
+                json!({"name":"--scale","type":"number","required":false,"minimum":liris::PNG_MIN_SCALE,"maximum":PNG_MAX_SCALE,"default":1,"note":"0.5 gives a draft of half the width and height"}),
                 option("background", "hex-rgb", false),
             ];
             let syntax = if workspace.supports_timeline() {
-                let mut formats = vec!["apng", "gif", "webp", "sequence", "sprite-sheet", "lottie", "jpeg", "jpg", "png"];
+                let mut formats = vec!["apng", "gif", "webp", "sequence", "sprite-sheet", "contact-sheet", "lottie", "jpeg", "jpg", "png"];
                 if workspace == Workspace::Video {
                     formats.push("mov");
                     formats.push("mp4");
@@ -2532,9 +2537,9 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                         json!({"name":"--prores-profile","type":"enum","values":liris::ProResProfile::VALUES,"required":false,"default":"hq","formats":["prores"]}),
                         json!({"name":"--alpha","type":"boolean","required":false,"default":false,"formats":["prores"],"profiles":["4444","4444xq"]}),
                     ]);
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.mov|OUTPUT.mp4|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|lottie|mov|mp4|prores] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong] [--audio auto|none] [--burn-captions TRACK] [--prores-profile PROFILE] [--alpha BOOL]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.mov|OUTPUT.mp4|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|contact-sheet|lottie|mov|mp4|prores] [--quality N] [--from N] [--to N] [--step N] [--jobs N] [--count N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong] [--audio auto|none] [--burn-captions TRACK] [--prores-profile PROFILE] [--alpha BOOL]"
                 } else {
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|lottie] [--quality N] [--from N] [--to N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|contact-sheet|lottie] [--quality N] [--from N] [--to N] [--step N] [--jobs N] [--count N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong]"
                 }
             } else {
                 options.push(json!({"name":"--format","type":"enum","required":false,"values":["png","jpeg","jpg"]}));
@@ -2546,7 +2551,10 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             options.push(quality);
             if workspace.supports_timeline() {
                 options.extend([
-                    json!({"name":"--columns","type":"integer","minimum":1,"maximum":ANIMATION_MAX_FRAMES,"requires_format":"sprite-sheet","required":false}),
+                    json!({"name":"--columns","type":"integer","minimum":1,"maximum":ANIMATION_MAX_FRAMES,"requires_format":["sprite-sheet","contact-sheet"],"required":false}),
+                    json!({"name":"--count","type":"integer","minimum":1,"maximum":liris::CONTACT_SHEET_MAX_FRAMES,"default":12,"requires_format":"contact-sheet","required":false}),
+                    json!({"name":"--step","type":"integer","minimum":1,"default":1,"formats":["mp4","mov","prores","sequence"],"required":false,"note":"Draws each Nth frame. A movie holds it, so its length and sound stay correct"}),
+                    json!({"name":"--jobs","type":"integer","minimum":1,"maximum":liris::RENDER_MAX_JOBS,"default":liris::default_render_jobs(),"formats":["mp4","mov","prores","sequence","contact-sheet"],"required":false,"note":"Threads that draw frames. The default is half of the processor cores. The picture does not depend on it"}),
                     json!({"name":"--padding","type":"integer","minimum":0,"maximum":liris::SPRITE_SHEET_MAX_PADDING,"default":0,"requires_format":"sprite-sheet","required":false}),
                     json!({"name":"--direction","type":"enum","values":["forward","reverse","ping-pong"],"default":"forward","requires_format":"webp","required":false}),
                     json!({"name":"--lottie-mode","type":"enum","values":video::lottie::MODES,"default":"vector","requires_format":"lottie","required":false}),
@@ -4270,6 +4278,16 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                 description["quicktime"] = video::quicktime::help();
                 description["mp4"] = video::quicktime::mp4_help();
                 description["prores"] = video::quicktime::prores_help();
+                description["examples"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("liris video render scene.json movie.mp4"));
+                description["examples"].as_array_mut().unwrap().push(json!(
+                    "liris video render scene.json draft.mp4 --scale 0.5 --step 2"
+                ));
+                description["examples"].as_array_mut().unwrap().push(json!(
+                    "liris video render scene.json shot.png --format contact-sheet --from 0 --to 119"
+                ));
                 description["examples"].as_array_mut().unwrap().push(json!(
                     "liris video render scene.json movie.mov --from 4 --to 15 --quality 85 --audio none"
                 ));
@@ -4279,6 +4297,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             }
             if workspace.supports_timeline() {
                 description["sprite_sheet"] = video::sprite_sheet::help();
+                description["contact_sheet"] = video::contact_sheet::help();
                 description["lottie"] = video::lottie::help();
                 description["frame_behavior"] = json!(
                     "The default renders the base artwork. Supply --frame N to evaluate an existing timeline at a zero-based frame below the frame count."
@@ -4286,7 +4305,11 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                 description["animation_behavior"] = json!(
                     "Use an .apng, .gif or .webp suffix (case insensitive) or set --format apng, gif, webp or sequence. Use --from and --to for an inclusive zero-based range. Each frame uses the same fractional dimension rounding as PNG. APNG, GIF and WebP use --loop for total plays, with 0 repeating forever. Use - for animated image bytes on stdout. Sequences require a new directory and use one-based filenames such as frame_00001.png."
                 );
+                description["movies_and_sequences"] = json!(
+                    "MP4, ProRes and PNG sequences have no limit of length. Motion JPEG MOV files and every movie on stdout end at 32 MiB. Long renders report progress as JSON lines on stderr, about every 10 seconds."
+                );
                 description["animation_limits"] = json!({
+                    "applies_to": ["apng", "gif", "webp", "sprite-sheet", "lottie"],
                     "maximum_frames": ANIMATION_MAX_FRAMES,
                     "maximum_total_pixels": ANIMATION_MAX_PIXELS,
                     "maximum_apng_bytes": APNG_MAX_BYTES,
@@ -5284,6 +5307,47 @@ fn write_binary_stdout(data: &[u8]) -> Result<Option<Value>> {
     Ok(None)
 }
 
+/// Reads a render scale such as 2 or 0.5.
+fn render_scale(value: &str) -> Result<f64> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|_| value.starts_with(|first: char| first.is_ascii_digit()))
+        .filter(|scale| (liris::PNG_MIN_SCALE..=f64::from(PNG_MAX_SCALE)).contains(scale))
+        .ok_or_else(|| {
+            format!(
+                "Render scale must be a number from {} to {PNG_MAX_SCALE}",
+                liris::PNG_MIN_SCALE
+            )
+        })
+}
+
+/// A whole scale stays an integer in the JSON result.
+pub(crate) fn scale_value(scale: f64) -> Value {
+    if scale.fract() == 0.0 {
+        json!(scale as u64)
+    } else {
+        json!(scale)
+    }
+}
+
+/// Tells an agent that a long render still runs. Short renders print nothing.
+fn report_progress(drawn: u32, frames: u32) {
+    static STARTED: OnceLock<Instant> = OnceLock::new();
+    static REPORTED: AtomicU64 = AtomicU64::new(0);
+    const SECONDS: u64 = 10;
+    let elapsed = STARTED.get_or_init(Instant::now).elapsed().as_secs();
+    if elapsed >= REPORTED.load(Ordering::Relaxed) + SECONDS && drawn < frames {
+        REPORTED.store(elapsed, Ordering::Relaxed);
+        let left = elapsed * u64::from(frames - drawn) / u64::from(drawn);
+        let _ = writeln!(
+            io::stderr().lock(),
+            "{}",
+            json!({"progress":{"drawn":drawn,"frames":frames,"seconds":elapsed,"seconds_left":left}})
+        );
+    }
+}
+
 fn render_image(
     workspace: Workspace,
     mut snapshot: Snapshot,
@@ -5317,6 +5381,9 @@ fn render_image(
     let mut direction = None;
     let mut sheet_columns = None;
     let mut sheet_padding = None;
+    let mut sheet_count = None;
+    let mut contact_sheet = false;
+    let mut step = None;
     let mut sprite_sheet = false;
     let mut lottie = false;
     let mut lottie_mode = None;
@@ -5328,9 +5395,7 @@ fn render_image(
             "--board" if options.board.is_none() => options.board = Some(value),
             "--background" if options.background.is_none() => options.background = Some(value),
             "--scale" if scale.is_none() => {
-                scale = Some(value.parse::<u32>().map_err(|_| {
-                    format!("PNG scale must be an integer from 1 to {PNG_MAX_SCALE}")
-                })?);
+                scale = Some(render_scale(value)?);
             }
             "--frame" if animated && frame.is_none() => frame = Some(video::frame_number(value)?),
             "--from" if animated && options.from.is_none() => {
@@ -5346,6 +5411,13 @@ fn render_image(
             "--columns" if animated && sheet_columns.is_none() => {
                 sheet_columns = Some(video::sprite_sheet::columns(value)?)
             }
+            "--count" if animated && sheet_count.is_none() => {
+                sheet_count = Some(video::frame_number(value)?)
+            }
+            "--step" if animated && step.is_none() => step = Some(video::frame_number(value)?),
+            "--jobs" if animated && options.jobs.is_none() => {
+                options.jobs = Some(video::frame_number(value)?)
+            }
             "--padding" if animated && sheet_padding.is_none() => {
                 sheet_padding = Some(video::sprite_sheet::padding(value)?)
             }
@@ -5359,8 +5431,11 @@ fn render_image(
                 mp4 = value == "mp4" && workspace == Workspace::Video;
                 prores = value == "prores" && workspace == Workspace::Video;
                 sprite_sheet = animated && value == "sprite-sheet";
+                contact_sheet = animated && value == video::contact_sheet::FORMAT;
                 lottie = animated && value == "lottie";
-                if value != "png" && !jpeg && !mov && !mp4 && !prores && !sprite_sheet && !lottie {
+                if value != "png"
+                    && !(jpeg || mov || mp4 || prores || sprite_sheet || contact_sheet || lottie)
+                {
                     animation = Some(match value {
                         "apng" if animated => AnimationFormat::Apng,
                         "gif" if animated => AnimationFormat::Gif,
@@ -5368,13 +5443,13 @@ fn render_image(
                         "sequence" if animated => AnimationFormat::Sequence,
                         _ if workspace == Workspace::Video => {
                             return Err(
-                                "Render format must be png, jpeg, jpg, apng, gif, webp, sequence, sprite-sheet, lottie, mov, mp4, or prores"
+                                "Render format must be png, jpeg, jpg, apng, gif, webp, sequence, sprite-sheet, contact-sheet, lottie, mov, mp4, or prores"
                                     .into(),
                             );
                         }
                         _ if animated => {
                             return Err(
-                                "Render format must be png, jpeg, jpg, apng, gif, webp, sequence, sprite-sheet, or lottie".into()
+                                "Render format must be png, jpeg, jpg, apng, gif, webp, sequence, sprite-sheet, contact-sheet, or lottie".into()
                             );
                         }
                         _ => return Err("Render format must be png, jpeg, or jpg".into()),
@@ -5408,7 +5483,7 @@ fn render_image(
                 return Err(format!("Repeated render option {flag}"));
             }
             flag @ ("--frame" | "--from" | "--to" | "--loop" | "--columns" | "--padding"
-            | "--lottie-mode" | "--direction")
+            | "--lottie-mode" | "--direction" | "--count" | "--step" | "--jobs")
                 if animated =>
             {
                 return Err(format!("Repeated render option {flag}"));
@@ -5438,15 +5513,48 @@ fn render_image(
     if animation == Some(AnimationFormat::Webp) && target != "-" && inferred != animation {
         return Err("WebP output requires a .webp extension or - for stdout".into());
     }
-    options.scale = scale.unwrap_or(1);
+    options.scale = scale.unwrap_or(1.0);
+    options.step = step.unwrap_or(1);
+    options.progress = Some(report_progress);
+    let movie = mov || mp4 || prores;
+    let sequence = animation == Some(AnimationFormat::Sequence);
+    if step.is_some() && !movie && !sequence {
+        return Err("--step requires a movie or --format sequence".into());
+    }
+    if options.jobs.is_some() && !movie && !sequence && !contact_sheet {
+        return Err("--jobs requires a movie, --format sequence or --format contact-sheet".into());
+    }
+    if sheet_count.is_some() && !contact_sheet {
+        return Err("--count requires --format contact-sheet".into());
+    }
     if !prores && (prores_profile.is_some() || prores_alpha.is_some()) {
         return Err("--prores-profile and --alpha require --format prores".into());
     }
     if burn_captions.is_some()
-        && !(mov || mp4 || prores)
+        && !(movie || contact_sheet)
         && (frame.is_none() || animation.is_some() || lottie || sprite_sheet)
     {
         return Err("--burn-captions requires a still --frame or a movie export".into());
+    }
+    if contact_sheet {
+        if frame.is_some() || loops.is_some() || include_audio.is_some() || sheet_padding.is_some()
+        {
+            return Err(
+                "A contact sheet accepts neither --frame, --loop, --audio, nor --padding".into(),
+            );
+        }
+        return video::contact_sheet::render(
+            &snapshot,
+            target,
+            liris::ContactSheetOptions {
+                animation: options,
+                scale,
+                count: sheet_count,
+                columns: sheet_columns,
+                captions: burn_captions,
+                quality,
+            },
+        );
     }
     if lottie {
         if frame.is_some()
@@ -5481,7 +5589,10 @@ fn render_image(
         );
     }
     if sheet_columns.is_some() || sheet_padding.is_some() {
-        return Err("--columns and --padding require --format sprite-sheet".into());
+        return Err(
+            "--columns requires --format sprite-sheet or contact-sheet, and --padding a sprite-sheet"
+                .into(),
+        );
     }
     if prores {
         if frame.is_some() || loops.is_some() || quality.is_some() {
@@ -5578,8 +5689,7 @@ fn render_image(
         snapshot.write_png(path, board, scale, background)
     }
     .map_err(|error| error.to_string())?;
-    let mut result =
-        json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"scale":scale});
+    let mut result = json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"scale":scale_value(scale)});
     if jpeg {
         result["format"] = json!("jpeg");
         result["quality"] = json!(quality);
@@ -5660,7 +5770,7 @@ fn render_animation(
     result["revision"] = json!(snapshot.revision);
     result["output"] = json!(target);
     result["format"] = json!(name);
-    result["scale"] = json!(options.scale);
+    result["scale"] = scale_value(options.scale);
     if let Some(board) = options.board {
         result["board"] = json!(board);
     }

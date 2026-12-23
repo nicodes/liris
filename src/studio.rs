@@ -72,7 +72,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use liris::{
     AnimationOptions, Artboard, DELIMITED_IMPORT_MAX_BYTES, DOCX_IMPORT_MAX_BYTES, Delimiter,
     Document, EditBatch, JPEG_IMPORT_MAX_BYTES, MAX_FILE_BYTES, MergeFormat, OBJ_IMPORT_MAX_BYTES,
-    ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, PNG_MAX_SCALE, ProjectEdit, ProjectError, ProjectFile,
+    ORA_MAX_BYTES, PNG_IMPORT_MAX_BYTES, ProjectEdit, ProjectError, ProjectFile,
     SculptRenderOptions, TXT_IMPORT_MAX_BYTES, WAV_IMPORT_MAX_BYTES, WavDepth,
     XLSX_IMPORT_MAX_BYTES,
 };
@@ -3551,6 +3551,7 @@ impl Studio {
                     background,
                     from,
                     to,
+                    ..AnimationOptions::default()
                 };
                 let cancelled = || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed));
                 let document = &snapshot.document;
@@ -3628,14 +3629,12 @@ impl Studio {
                         ".mp4",
                         liris::CodecTools::discover()
                             .and_then(|tools| {
-                                tools.render_mp4(
-                                    document,
-                                    animation,
+                                let export = liris::Mp4Options {
                                     quality,
                                     include_audio,
-                                    burn_captions,
-                                    cancelled,
-                                )
+                                    captions: burn_captions,
+                                };
+                                tools.render_mp4(document, animation, export, cancelled)
                             })
                             .map_err(render_error)?
                             .0,
@@ -8176,7 +8175,7 @@ struct ImageOptions {
     board: Option<String>,
     source: ImageSource,
     burn_captions: Option<String>,
-    scale: u32,
+    scale: f64,
     background: Option<String>,
 }
 
@@ -8499,15 +8498,7 @@ fn parse_image_query(
                     burn_captions = Some(value.into_owned());
                 }
                 "scale" if scale.is_none() => {
-                    scale = value.parse::<u32>().ok().filter(|parsed| {
-                        value.bytes().all(|byte| byte.is_ascii_digit())
-                            && (1..=PNG_MAX_SCALE).contains(parsed)
-                    });
-                    if scale.is_none() {
-                        return Err(ApiError::invalid(format!(
-                            "{media} scale must be an integer from 1 to {PNG_MAX_SCALE}"
-                        )));
-                    }
+                    scale = Some(crate::render_scale(&value).map_err(ApiError::invalid)?);
                 }
                 "background" if background.is_none() => {
                     if !value.strip_prefix('#').is_some_and(|hex| {
@@ -8703,7 +8694,7 @@ fn parse_image_query(
         board,
         source,
         burn_captions,
-        scale: scale.unwrap_or(1),
+        scale: scale.unwrap_or(1.0),
         background,
     })
 }

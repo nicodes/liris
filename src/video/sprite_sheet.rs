@@ -6,7 +6,7 @@ use liris::{
 };
 use serde_json::{Value, json};
 
-use crate::{Result, write_binary_stdout};
+use crate::{Result, scale_value, write_binary_stdout};
 
 pub(super) const FORMAT: &str = "sprite-sheet";
 
@@ -78,7 +78,7 @@ pub(crate) fn render(
     report["revision"] = json!(snapshot.revision);
     report["output"] = json!(target);
     report["format"] = json!(FORMAT);
-    report["scale"] = json!(options.animation.scale);
+    report["scale"] = scale_value(options.animation.scale);
     if let Some(board) = options.animation.board {
         report["board"] = json!(board);
     }
