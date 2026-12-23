@@ -1,5 +1,6 @@
 # Build and test a branch on demand, before its pull request is ready.
 #   gh workflow run try.yml --ref BRANCH -f tests='sculpt'
+#   gh workflow run try.yml --ref BRANCH -f tests=check    (compiler errors only)
 #   gh run download RUN_ID --name liris-linux
 name: try
 run-name: try ${{ github.ref_name }}${{ inputs.tests != '' && format(' ({0})', inputs.tests) || '' }}
@@ -7,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: Test name filter for cargo test, "all", or empty to skip the tests
+        description: Test name filter for cargo test, "all", "check" for compiler errors only, or empty for the program only
         type: string
 
 permissions: {}
@@ -25,8 +26,26 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
+  check:
+    name: Check
+    if: inputs.tests == 'check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.akros
+        with:
+          cache: cargo
+      - name: Check
+        run: mise exec -- cargo check --locked --workspace --all-targets --message-format short
+
   program:
     name: Program
+    if: inputs.tests != 'check'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -49,9 +68,28 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  lint:
+    name: Lint
+    if: inputs.tests != '' && inputs.tests != 'check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.akros
+        with:
+          cache: cargo
+      - name: Setup
+        run: mise run setup
+      - name: Lint
+        run: mise run test:lint
+
   tests:
     name: Tests
-    if: inputs.tests != ''
+    if: inputs.tests != '' && inputs.tests != 'check'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
