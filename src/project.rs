@@ -1587,6 +1587,15 @@ impl Snapshot {
         Ok(summary)
     }
 
+    /// Writes finished bytes without replacing an existing file.
+    pub fn write_export(&self, path: &Path, bytes: &[u8]) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        store(path, bytes, false)?;
+        Ok(bytes.len())
+    }
+
     /// Writes an AAC mix in an M4A without replacing an existing file.
     pub fn write_aac(
         &self,

@@ -691,6 +691,7 @@
     "workspace": "audio",
     "sections": [
       "Measure a mix without hearing it",
+      "Master a mix to a loudness",
       "Reuse a mixer strip preset",
       "Lower a track when another plays",
       "Split a stereo track into mono tracks",

@@ -27,6 +27,8 @@ pub mod consolidate;
 pub(crate) mod episode_bed;
 pub(crate) mod fade;
 mod fft;
+pub(crate) mod mastering;
+use mastering::Master;
 mod fir;
 mod flac;
 pub mod punch;
@@ -484,6 +486,15 @@ fn decode_sound(bytes: &[u8]) -> Result<(Format, Cow<'_, [u8]>), String> {
     };
     let samples = wave.samples(0, wave.format.frames).to_vec();
     Ok((wave.format, Cow::Owned(samples)))
+}
+/// File type of a mastered bounce.
+#[derive(Clone, Copy, Debug)]
+pub enum MasteredFile<'a> {
+    Wav,
+    Aiff,
+    Flac,
+    /// Broadcast Wave with the metadata of a clip.
+    Bwf(Option<&'a str>),
 }
 
 enum BounceContainer<'a> {
@@ -998,7 +1009,9 @@ impl Document {
         end: Option<u32>,
         depth: WavDepth,
     ) -> Result<Vec<u8>, String> {
-        self.bounce_audio_checked(start, end, depth, BounceContainer::Aiff, None, || Ok(()))
+        self.bounce_audio_checked(start, end, depth, BounceContainer::Aiff, None, None, || {
+            Ok(())
+        })
     }
 
     /// Mixes a half-open range into stereo PCM16 or PCM24 FLAC.
@@ -1011,7 +1024,9 @@ impl Document {
         if depth == WavDepth::Float32 {
             return Err("FLAC output accepts only PCM16 or PCM24".into());
         }
-        self.bounce_audio_checked(start, end, depth, BounceContainer::Flac, None, || Ok(()))
+        self.bounce_audio_checked(start, end, depth, BounceContainer::Flac, None, None, || {
+            Ok(())
+        })
     }
 
     /// Mixes a half-open range into Broadcast Wave with opt-in clip metadata.
@@ -1028,8 +1043,31 @@ impl Document {
             depth,
             BounceContainer::Bwf(bwf_from),
             None,
+            None,
             || Ok(()),
         )
+    }
+
+    /// Mixes a range and multiplies it with the gain that `master_audio` found
+    /// for the same range.
+    pub fn bounce_mastered(
+        &self,
+        start: Option<u32>,
+        end: Option<u32>,
+        depth: WavDepth,
+        file: MasteredFile<'_>,
+        master: &Master,
+    ) -> Result<Vec<u8>, String> {
+        if matches!(file, MasteredFile::Flac) && depth == WavDepth::Float32 {
+            return Err("FLAC output accepts only PCM16 or PCM24".into());
+        }
+        let container = match file {
+            MasteredFile::Wav => BounceContainer::Wav,
+            MasteredFile::Aiff => BounceContainer::Aiff,
+            MasteredFile::Flac => BounceContainer::Flac,
+            MasteredFile::Bwf(source) => BounceContainer::Bwf(source),
+        };
+        self.bounce_audio_checked(start, end, depth, container, None, Some(master), || Ok(()))
     }
 
     pub(super) fn bounce_wav_checked(
@@ -1045,10 +1083,12 @@ impl Document {
             depth,
             BounceContainer::Wav,
             None,
+            None,
             check_cancelled,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bounce_audio_checked(
         &self,
         start: Option<u32>,
@@ -1056,6 +1096,7 @@ impl Document {
         depth: WavDepth,
         container: BounceContainer<'_>,
         source: Option<StemSource<'_>>,
+        master: Option<&Master>,
         mut check_cancelled: impl FnMut() -> Result<(), String>,
     ) -> Result<Vec<u8>, String> {
         let audio = self.audio.as_ref().ok_or("document has no audio session")?;
@@ -1079,6 +1120,9 @@ impl Document {
         } else {
             None
         };
+        if master.is_some_and(|master| master.gains.len() != frames as usize) {
+            return Err("the mastering gain belongs to a different range".into());
+        }
         let mut mixer = mixer::Render::new(self, audio, start, end, source)?;
         let render_start = mixer.as_ref().map_or(start, |render| render.start);
         let mut patterns = if mixer.is_some() || matches!(source, Some(StemSource::Clip(_))) {
@@ -1182,7 +1226,14 @@ impl Document {
             if until <= start {
                 continue;
             }
-            let mix = &mix[start.saturating_sub(block) as usize..];
+            let first = block.max(start);
+            let mix = &mut mix[(first - block) as usize..];
+            if let Some(master) = master {
+                let gains = &master.gains[(first - start) as usize..];
+                for (frame, gain) in mix.iter_mut().zip(gains) {
+                    *frame = frame.map(|sample| sample * f64::from(*gain));
+                }
+            }
             if let Some(flac) = &mut flac {
                 flac.push(mix)?;
                 continue;

@@ -5,7 +5,11 @@ use std::io::Write;
 use serde::Serialize;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-use super::{BounceContainer, Document, WavDepth, sequence::Voice};
+use super::{
+    BounceContainer, Document, WavDepth,
+    mastering::{LoudnessTarget, Master},
+    sequence::Voice,
+};
 use crate::bounded_output::LimitedOutput;
 
 /// Maximum encoded size of a stems ZIP.
@@ -27,6 +31,8 @@ pub struct StemsOptions {
     pub depth: WavDepth,
     pub start: Option<u32>,
     pub end: Option<u32>,
+    /// Gives each stem the gain that brings the complete mix to this loudness.
+    pub target: LoudnessTarget,
 }
 
 impl Default for StemsOptions {
@@ -36,6 +42,7 @@ impl Default for StemsOptions {
             depth: WavDepth::Float32,
             start: None,
             end: None,
+            target: LoudnessTarget::default(),
         }
     }
 }
@@ -57,6 +64,8 @@ struct Manifest<'a> {
     end: u32,
     frames: u32,
     group: StemsGroup,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mastering: Option<&'a serde_json::Value>,
     stems: Vec<Stem<'a>>,
 }
 
@@ -166,6 +175,10 @@ impl Document {
         if one_wav * stems.len() as u64 > STEMS_MAX_WAV_BYTES as u64 {
             return Err("stems export exceeds the 128 MiB aggregate WAV limit".into());
         }
+        let master = (!options.target.is_none())
+            .then(|| self.master_audio(Some(start), Some(end), options.target))
+            .transpose()?;
+        check(&mut is_cancelled)?;
         let manifest = Manifest {
             sample_rate: audio.sample_rate,
             channels: 2,
@@ -174,6 +187,7 @@ impl Document {
             end,
             frames,
             group: options.group,
+            mastering: master.as_ref().map(Master::report),
             stems,
         };
         let buffer = LimitedOutput::new(STEMS_MAX_BYTES as u64, "stems ZIP");
@@ -192,6 +206,7 @@ impl Document {
                 options.depth,
                 BounceContainer::Wav,
                 Some(stem.kind.source()),
+                master.as_ref(),
                 || check(&mut is_cancelled),
             )?;
             zip.start_file(&stem.file, config).map_err(zip_error)?;
@@ -307,6 +322,57 @@ mod tests {
             assert_eq!(zip.len(), if group == StemsGroup::Voice { 6 } else { 5 });
         }
         assert_eq!(serde_json::to_value(&doc).unwrap(), before);
+    }
+
+    #[test]
+    fn mastered_stems_add_up_to_the_mastered_mix() {
+        let doc = project();
+        let target = LoudnessTarget {
+            lufs: None,
+            true_peak_db: Some(-12.0),
+        };
+        let encoded = doc
+            .export_stems(StemsOptions {
+                target,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut zip = ZipArchive::new(Cursor::new(encoded)).unwrap();
+        let manifest: Value = serde_json::from_slice(&member(&mut zip, "manifest.json")).unwrap();
+        assert!(
+            manifest["mastering"]["largest_reduction_db"]
+                .as_f64()
+                .unwrap()
+                > 1.0
+        );
+        let master = doc.master_audio(None, None, target).unwrap();
+        let mix = doc
+            .bounce_mastered(
+                None,
+                None,
+                WavDepth::Float32,
+                crate::MasteredFile::Wav,
+                &master,
+            )
+            .unwrap();
+        let samples = |wav: &[u8]| -> Vec<f64> {
+            wav[56..]
+                .chunks_exact(4)
+                .map(|sample| f64::from(f32::from_le_bytes(sample.try_into().unwrap())))
+                .collect()
+        };
+        let mix = samples(&mix);
+        let mut sum = vec![0.0; mix.len()];
+        for stem in manifest["stems"].as_array().unwrap() {
+            let wav = member(&mut zip, stem["file"].as_str().unwrap());
+            for (total, sample) in sum.iter_mut().zip(samples(&wav)) {
+                *total += sample;
+            }
+        }
+        assert!(mix.iter().fold(0.0_f64, |peak, x| peak.max(x.abs())) < 0.2512);
+        for (sum, sample) in sum.iter().zip(&mix) {
+            assert!((sum - sample).abs() < 1e-6);
+        }
     }
 
     #[test]

@@ -175,7 +175,7 @@ impl<'a> Render<'a> {
         }
         if solo_source.is_some() && nonlinear {
             return Err(
-                "bypass nonlinear rectifier inserts before exporting additive stems".into(),
+                "bypass compressor and rectifier inserts before exporting additive stems".into(),
             );
         }
 

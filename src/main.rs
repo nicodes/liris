@@ -1507,9 +1507,11 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
                 audio::depth_option(),
                 json!({"name":"--format","type":"enum","values":["wav","aiff","flac","bwf","m4a"],"required":false}),
                 json!({"name":"--bwf-from","type":"clip-id","required":false,"scope":"Broadcast Wave output"}),
+                json!({"name":"--loudness","type":"integrated LUFS from -50 to -5","required":false}),
+                json!({"name":"--true-peak","type":"ceiling from -20 to 0 dB","required":false,"default":-1,"requires":"this option or --loudness"}),
             ],
-            "OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|OUTPUT.m4a|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf|m4a] [--bwf-from ID]",
-            "sound.json mix.wav --start 3600 --end 12000".into(),
+            "OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|OUTPUT.m4a|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf|m4a] [--bwf-from ID] [--loudness LUFS] [--true-peak DB]",
+            "sound.json mix.wav --loudness -14 --true-peak -1".into(),
         ),
         "import" if workspace == Workspace::Photo => (
             vec![argument("source", "png-jpeg-ora-psd-or-psb-file-or-stdin", true)],
@@ -3925,6 +3927,12 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             description["aiff"] = audio::aiff_help();
             description["flac"] = audio::flac_help();
             description["aac"] = audio::aac_help();
+            description["mastering"] = json!({
+                "loudness":"Brings the integrated loudness of the range to this value. -14 is usual for online video, -16 for speech and -23 for European broadcast.",
+                "true_peak":"A look-ahead limiter keeps the true peak below this value. AAC can add up to about 1 dB, so use -2 or lower for M4A.",
+                "report":"mastering.lufs and true_peak_db are measured on the result. largest_reduction_db says how much the limiter lowers the loudest peak. Read mastering.warnings.",
+                "stems":"export-stems accepts the same two options. Each stem gets the gain of the complete mix, so that the stems still add up to the mastered mix."
+            });
             description["bwf"] = audio::bwf_help();
             description["behavior"] = json!(
                 "Mixes clips into stereo WAV, AIFF, FLAC or Broadcast Wave. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for raw bytes on stdout."

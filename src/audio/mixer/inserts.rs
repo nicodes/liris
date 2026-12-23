@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::sidechain::Detector;
+
 pub(super) const MAX_INSERTS: usize = 8;
 const MAX_DELAY: u32 = 10_000;
 
@@ -25,6 +27,13 @@ pub(super) enum Effect {
     Rectifier {
         mode: Rectify,
         mix: f64,
+        output_db: f64,
+    },
+    Compressor {
+        threshold_db: f64,
+        ratio: f64,
+        attack_ms: f64,
+        release_ms: f64,
         output_db: f64,
     },
 }
@@ -55,6 +64,20 @@ pub(super) fn validate(inserts: &[Insert]) -> Result<(), String> {
             {
                 return Err("rectifier accepts mix 0 to 1 and output -24 to 12 dB".into());
             }
+            Effect::Compressor {
+                threshold_db,
+                ratio,
+                attack_ms,
+                release_ms,
+                output_db,
+            } if !(-72.0..=0.0).contains(&threshold_db)
+                || !(1.0..=100.0).contains(&ratio)
+                || !(0.05..=200.0).contains(&attack_ms)
+                || !(5.0..=2000.0).contains(&release_ms)
+                || !(-24.0..=24.0).contains(&output_db) =>
+            {
+                return Err("compressor accepts threshold -72 to 0 dB, ratio 1 to 100, attack 0.05 to 200 ms, release 5 to 2000 ms and output -24 to 24 dB".into());
+            }
             _ => (),
         }
     }
@@ -74,7 +97,12 @@ pub(super) fn tail(inserts: &[Insert]) -> usize {
 
 pub(super) fn nonlinear(inserts: &[Insert]) -> bool {
     inserts.iter().any(|insert| {
-        !insert.bypass && matches!(insert.effect, Effect::Rectifier { mix, .. } if mix != 0.0)
+        !insert.bypass
+            && match insert.effect {
+                Effect::Rectifier { mix, .. } => mix != 0.0,
+                Effect::Compressor { ratio, .. } => ratio > 1.0,
+                _ => false,
+            }
     })
 }
 
@@ -95,6 +123,10 @@ enum Processor {
         decay: f64,
         previous_input: Stereo,
         previous_output: Stereo,
+    },
+    Compressor {
+        detector: Detector,
+        gain: f64,
     },
 }
 
@@ -124,6 +156,22 @@ impl Rack {
                         decay: (-std::f64::consts::TAU * 10.0 / f64::from(rate)).exp(),
                         previous_input: [0.0; 2],
                         previous_output: [0.0; 2],
+                    }),
+                    Effect::Compressor {
+                        threshold_db,
+                        ratio,
+                        attack_ms,
+                        release_ms,
+                        output_db,
+                    } => Some(Processor::Compressor {
+                        detector: Detector::with_parameters(
+                            threshold_db,
+                            ratio,
+                            attack_ms,
+                            release_ms,
+                            rate,
+                        ),
+                        gain: gain(output_db),
                     }),
                 })
                 .collect(),
@@ -157,6 +205,11 @@ impl Rack {
                     previous_output[index] = wet;
                     (sample * (1.0 - *mix) + wet * *mix) * *gain
                 }),
+                Processor::Compressor { detector, gain } => {
+                    // Both sides share one gain, so that the image stays in place.
+                    let gain = *gain * detector.gain(signal[0].abs().max(signal[1].abs()));
+                    signal.map(|sample| sample * gain)
+                }
             };
         }
         signal
@@ -173,6 +226,13 @@ pub fn mixer_effect_catalog() -> Value {
             {"id":"mode","label":"Mode","default":"full","choices":[{"value":"half","label":"Half wave"},{"value":"full","label":"Full wave"}]},
             {"id":"mix","label":"Wet mix","default":1,"min":0,"max":1,"step":"any"},
             {"id":"output_db","label":"Output (dB)","default":0,"min":-24,"max":12,"step":"any"}
+        ]},
+        {"kind":"compressor","label":"Compressor","parameters":[
+            {"id":"threshold_db","label":"Threshold (dB)","default":-18,"min":-72,"max":0,"step":"any"},
+            {"id":"ratio","label":"Ratio","default":3,"min":1,"max":100,"step":"any"},
+            {"id":"attack_ms","label":"Attack (ms)","default":10,"min":0.05,"max":200,"step":"any"},
+            {"id":"release_ms","label":"Release (ms)","default":150,"min":5,"max":2000,"step":"any"},
+            {"id":"output_db","label":"Output (dB)","default":0,"min":-24,"max":24,"step":"any"}
         ]}
     ]})
 }

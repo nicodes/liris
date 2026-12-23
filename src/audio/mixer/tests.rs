@@ -202,6 +202,7 @@ fn mixer_routes_beats_and_audio_stems_through_master_and_solo_mute_rules() {
             WavDepth::Float32,
             BounceContainer::Wav,
             Some(crate::audio::stems::StemSource::Track(2)),
+            None,
             || Ok(()),
         )
         .unwrap();
@@ -270,6 +271,7 @@ fn stereo_buses_chain_prefader_sends_and_keep_delay_across_range_boundaries() {
             start: None,
             end: Some(8),
             depth: WavDepth::Float32,
+            target: Default::default(),
         })
         .unwrap();
     let mut zip = ZipArchive::new(Cursor::new(archive)).unwrap();
@@ -311,7 +313,7 @@ fn rack_order_bypass_and_rejections_share_the_atomic_project_edit() {
     assert!(
         doc.export_stems(StemsOptions::default())
             .unwrap_err()
-            .contains("nonlinear")
+            .contains("rectifier inserts")
     );
     doc.edit(&[
         json!({"op":"set_mix_track","track":"bus:return","mix":{"inserts":[rectifier,invert]}}),

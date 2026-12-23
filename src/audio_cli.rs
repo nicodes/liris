@@ -44,8 +44,8 @@ use std::{
 };
 
 use liris::{
-    AIFF_IMPORT_MAX_BYTES, Document, FLAC_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile, Snapshot,
-    WAV_IMPORT_MAX_BYTES, WavDepth,
+    AIFF_IMPORT_MAX_BYTES, Document, FLAC_IMPORT_MAX_BYTES, MasteredFile, ProjectEdit, ProjectFile,
+    Snapshot, WAV_IMPORT_MAX_BYTES, WavDepth,
 };
 use serde_json::{Value, json};
 
@@ -469,6 +469,7 @@ pub(super) struct BounceOptions {
     pub depth: Option<WavDepth>,
     format: Option<AudioFormat>,
     bwf_from: Option<String>,
+    target: liris::LoudnessTarget,
 }
 
 pub(super) fn bounce_options(
@@ -496,6 +497,7 @@ fn parse_bounce(
         depth: None,
         format: None,
         bwf_from: None,
+        target: liris::LoudnessTarget::default(),
     };
     for pair in flags.chunks_exact(2) {
         let flag = pair[0].as_str();
@@ -504,6 +506,20 @@ fn parse_bounce(
                 return Err("Repeated bounce option --bit-depth".into());
             }
             options.depth = Some(WavDepth::parse(&pair[1])?);
+            continue;
+        }
+        if allow_format && matches!(flag, "--loudness" | "--true-peak") {
+            let field = if flag == "--loudness" {
+                &mut options.target.lufs
+            } else {
+                &mut options.target.true_peak_db
+            };
+            if field
+                .replace(crate::finite_number(&pair[1], flag)?)
+                .is_some()
+            {
+                return Err(format!("Repeated bounce option {flag}"));
+            }
             continue;
         }
         if allow_format && flag == "--bwf-from" {
@@ -543,11 +559,14 @@ fn parse_bounce(
 pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {
         return Err(
-            "Expected liris audio bounce PROJECT OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|OUTPUT.m4a|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf|m4a] [--bwf-from ID]".into(),
+            "Expected liris audio bounce PROJECT OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|OUTPUT.m4a|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf|m4a] [--bwf-from ID] [--loudness LUFS] [--true-peak DB]".into(),
         );
     };
     let options = parse_bounce(flags, "--start", "--end", sample_frame, true)?;
     let format = options.format.unwrap_or_else(|| AudioFormat::infer(target));
+    if !options.target.is_none() {
+        return bounce_mastered(snapshot, target, &options, format);
+    }
     bounce_output_as(
         snapshot,
         target,
@@ -557,6 +576,47 @@ pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         format,
         options.bwf_from.as_deref(),
     )
+}
+
+/// Bounces to a loudness and a true peak. The report says what the limiter did.
+fn bounce_mastered(
+    snapshot: &Snapshot,
+    target: &str,
+    options: &BounceOptions,
+    format: AudioFormat,
+) -> Result<Option<Value>> {
+    let depth = options.depth.unwrap_or(WavDepth::Pcm16);
+    format.validate_depth(depth)?;
+    let bwf_from = options.bwf_from.as_deref();
+    if bwf_from.is_some() && !matches!(format, AudioFormat::Bwf) {
+        return Err("--bwf-from requires Broadcast Wave output".into());
+    }
+    let master = snapshot
+        .document
+        .master_audio(options.start, options.end, options.target)?;
+    let file = match format {
+        AudioFormat::Wav | AudioFormat::M4a => MasteredFile::Wav,
+        AudioFormat::Aiff => MasteredFile::Aiff,
+        AudioFormat::Flac => MasteredFile::Flac,
+        AudioFormat::Bwf => MasteredFile::Bwf(bwf_from),
+    };
+    let mut bytes =
+        snapshot
+            .document
+            .bounce_mastered(options.start, options.end, depth, file, &master)?;
+    if matches!(format, AudioFormat::M4a) {
+        bytes = liris::CodecTools::discover()?.encode_aac(&bytes, || false)?;
+    }
+    if target == "-" {
+        return crate::write_binary_stdout(&bytes);
+    }
+    let size = snapshot
+        .write_export(Path::new(target), &bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(json!({
+        "revision":snapshot.revision, "output":target, "bytes":size,
+        "bit_depth":depth.as_str(), "mastering":master.report(),
+    })))
 }
 
 pub(super) fn bounce_output(

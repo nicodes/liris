@@ -9,7 +9,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{check_cancel, io_error};
-use crate::{audio::meter::Meter, episode::audio::EpisodeAudioReport};
+use crate::{
+    audio::{mastering::Limiter, meter::Meter},
+    episode::audio::EpisodeAudioReport,
+};
 
 const POLICY: &str = "liris-episode-mastering-v1";
 const DEFAULT_MAKEUP_DB: f64 = 24.0;
@@ -27,11 +30,9 @@ fn uses_default_aac_headroom(value: &f64) -> bool {
 const QUANTIZATION_GUARD_DB: f64 = 0.02;
 const TARGET_TOLERANCE_LU: f64 = 1.0;
 const MIN_RECOVERY_DB: f64 = 0.05;
-const SAMPLE_RATE: f64 = 48_000.0;
 pub(super) const MAX_SAMPLES: u64 = 12 * 60 * 60 * 48_000;
-const BLOCK_FRAMES: usize = 240;
+const BLOCK_FRAMES: usize = Limiter::block_frames(48_000);
 const BLOCK_BYTES: usize = BLOCK_FRAMES * 4;
-const RELEASE_SECONDS: f64 = 0.080;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -240,27 +241,19 @@ fn passes(
     let cap = |bytes: &[u8]| {
         sample_ceiling.map_or(1.0, |ceiling| (ceiling / (peak(bytes) * gain)).min(1.0))
     };
-    let mut current_cap = cap(&current[..count]);
-    let mut envelope = current_cap;
+    let mut limiter = Limiter::new(48_000, cap(&current[..count]));
     let mut meter = Meter::default();
     let mut reduction = Reduction::default();
     let mut minimum_gain = 1.0_f64;
-    let release = 1.0 - (-1.0 / (RELEASE_SECONDS * SAMPLE_RATE)).exp();
     while count > 0 {
         check_cancel(cancelled)?;
         // Always read the following block before overwriting current bytes.
         // The preceding block can therefore ramp down ahead of a transient.
         let next_count = read_block(&mut input, &mut next, &mut remaining)?;
         let next_cap = cap(&next[..next_count]);
-        let destination = current_cap.min(next_cap);
-        let attack = (destination - envelope).min(0.0) / (count / 4) as f64;
+        limiter.begin(next_cap, count / 4);
         for frame in current[..count].chunks_exact_mut(4) {
-            envelope = if attack < 0.0 {
-                (envelope + attack).max(destination)
-            } else {
-                envelope + (destination - envelope) * release
-            };
-            envelope = envelope.min(current_cap);
+            let envelope = limiter.gain();
             reduction.samples += u64::from(envelope < 1.0 - 1e-9);
             minimum_gain = minimum_gain.min(envelope);
             let scale = envelope * gain;
@@ -278,7 +271,7 @@ fn passes(
         }
         std::mem::swap(&mut current, &mut next);
         count = next_count;
-        current_cap = next_cap;
+        limiter.end(next_cap);
     }
     check_cancel(cancelled)?;
     if let Some(mut output) = output {

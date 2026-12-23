@@ -138,13 +138,22 @@ impl CodecTools {
         let wav = document.bounce_wav_checked(start, end, WavDepth::Pcm16, || {
             check_cancelled(&mut cancelled)
         })?;
+        self.encode_aac(&wav, cancelled)
+    }
+
+    /// Encodes a stereo PCM16 WAV bounce as AAC in an M4A.
+    pub fn encode_aac(
+        &self,
+        wav: &[u8],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<u8>, String> {
         let rate = u32::from_le_bytes(wav[24..28].try_into().expect("native WAV sample rate"));
         let samples = u32::from_le_bytes(wav[40..44].try_into().expect("native WAV data size")) / 4;
         if !matches!(rate, 44_100 | 48_000) {
             return Err("AAC export requires a 44100 or 48000 Hz mix".into());
         }
         let scratch = Scratch::new()?;
-        let input = scratch.write("sound.wav", &wav)?;
+        let input = scratch.write("sound.wav", wav)?;
         let mut command = self.ffmpeg();
         command
             .args(["-protocol_whitelist", "file", "-f", "wav", "-i"])

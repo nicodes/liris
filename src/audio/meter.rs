@@ -224,6 +224,25 @@ impl Meter {
         }
     }
 
+    /// True peak of each block. A peak at an edge counts in both blocks.
+    pub(crate) fn block_peaks(frames: &[[f32; 2]], block: usize) -> Vec<f64> {
+        let mut peaks = vec![0.0_f64; frames.len().div_ceil(block)];
+        let mut peak = Peak::default();
+        let silence = [[0.0; 2]; PEAK_TAPS - 1];
+        for (index, frame) in frames.iter().chain(&silence).enumerate() {
+            peak.value = f64::from(frame[0].abs().max(frame[1].abs()));
+            peak.loud = PEAK_TAPS;
+            peak.frame(frame.map(f64::from));
+            // The interpolated curve belongs to the frames in the filter.
+            let first = index.saturating_sub(PEAK_TAPS - 1) / block;
+            let last = (index / block).min(peaks.len().saturating_sub(1));
+            for value in &mut peaks[first..=last] {
+                *value = value.max(peak.value);
+            }
+        }
+        peaks
+    }
+
     pub(crate) fn frame(&mut self, stereo: [f64; 2], clipped: u64) {
         self.clipped += clipped;
         self.peak.frame(stereo);

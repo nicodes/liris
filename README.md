@@ -4408,6 +4408,30 @@ Times are seconds, `bar:9`, or `bar:9:2.5` for a beat in that bar. Bars and beat
 
 The measurement of hidden tracks is an estimate. It compares the energy in thirds of an octave, and it counts a sound as covered when the other tracks are at least 6 dB stronger there.
 
+### Master a mix to a loudness
+
+Video sites and broadcasters play sound at a fixed loudness. Give `bounce` that number, and it finds the gain and limits the peaks.
+
+```sh
+liris audio bounce song.json song.wav --loudness -14 --true-peak -1
+liris audio export-stems song.json song-stems.zip --loudness -14 --true-peak -1
+liris audio analyze song.wav
+```
+
+`--loudness` is the integrated loudness in LUFS, as ITU-R BS.1770 defines it. Common targets are -14 for online video, -16 for speech and -23 for European broadcast. `--true-peak` is the ceiling in dB, and -1 is the default. Use one of the two options or both. With only `--true-peak`, the level stays and the limiter catches the peaks. The saved project does not change.
+
+The report has `mastering`, with values that are measured on the result: `lufs`, `true_peak_db`, the `gain_db` that was added, `limited_percent` of the time, and `largest_reduction_db`. Read its `warnings`. A reduction above 6 dB can be heard. Then lower the loudest sound in the mix, or choose a lower target. An M4A can add up to about 1 dB to the peaks, so use a ceiling of -2 for it.
+
+The limiter looks 5 ms ahead, and it moves both sides together. Stems get the same gain as the complete mix at each moment. If you add the stems, you get the mastered mix. Use `32f`, which is the default for stems.
+
+For one track or bus, use a compressor insert. It lowers the sound above its threshold: a ratio of 3 leaves a third of the excess. `output_db` brings the level back.
+
+```sh
+liris audio set-mix-track song.json beats:1 --inserts '[{"effect":{"kind":"compressor","threshold_db":-20,"ratio":4,"attack_ms":10,"release_ms":150,"output_db":4}}]'
+```
+
+A compressor reacts to the sum of its input, so stems with an active compressor do not add up. Bypass it before you export stems.
+
 ### Find transients in a saved clip
 
 In **Audio**, select a recorded PCM clip and open **Find transients** in its inspector. Enter a timeline sample range and sensitivity, then choose **Find transients**. Use **Previous attack**, **Next attack** or **Jump to attack** to place the local playhead. **Play saved mix at attack** auditions up to one second from the selected result. The audition uses the saved mix.
@@ -4831,7 +4855,7 @@ liris audio read-mixer automate.json
 liris audio bounce automate.json room-return.wav --end 48000 --bit-depth 24
 ```
 
-Set `--output` to `master`, `bus:room` or `none`. A pre-fader send taps the signal after the channel inserts and before gain, pan, filtering and echo. Mute silences the sends too. Each send list or insert list replaces the previous one. Pass `[]` to clear a list. The four built-in inserts adjust gain, invert polarity, delay samples or rectify the signal. Use linear processing when you need stems that add back up to the mix. Disconnect references before removing a bus.
+Set `--output` to `master`, `bus:room` or `none`. A pre-fader send taps the signal after the channel inserts and before gain, pan, filtering and echo. Mute silences the sends too. Each send list or insert list replaces the previous one. Pass `[]` to clear a list. The built-in inserts adjust gain, invert polarity, delay samples, rectify or compress the signal. Use linear processing when you need stems that add back up to the mix. Disconnect references before removing a bus.
 
 ### Export MIDI or separate WAV stems
 

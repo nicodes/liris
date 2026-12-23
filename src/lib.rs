@@ -44,9 +44,11 @@ pub use video_guides::{
     VideoGuideAxis, VideoGuideEdit, VideoGuideSettings, VideoGuideUnit,
 };
 mod audio;
+pub use audio::MasteredFile;
 pub use audio::analysis::{
     ANALYSIS_MAX_SECONDS, Analysis, AnalysisOptions, NoteTest, TestedNote, TimePoint,
 };
+pub use audio::mastering::{LoudnessTarget, Master};
 pub use audio::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
 pub use audio::{
     audition_sample, consolidate, plugin_bounce, punch, roundtrip, stereo_review, strip_silence,
