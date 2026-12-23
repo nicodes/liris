@@ -658,7 +658,7 @@ mod tests {
         document
             .edit(&[json!({"op":"delete","id":"front"})])
             .unwrap();
-        assert_eq!(document.inspect()["groups"], json!([]), "empty groups go");
+        assert!(document.groups.is_empty(), "empty groups go");
 
         let mut document = cup();
         document
