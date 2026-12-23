@@ -9038,7 +9038,7 @@ fn video_easing_edits_target_sparse_channels_and_preserve_key_history() {
         ],
         &["--ease", "bad", "--x", "3"],
         &["--ease", "[0,0,1]", "--x", "3"],
-        &["--ease", "[0,2,1,1]", "--x", "3"],
+        &["--ease", "[0,3,1,1]", "--x", "3"],
         &["--easing", "[]"],
         &["--easing", r#"{"y":"hold"}"#],
         &["--easing", r#"{"anchor-z":"hold"}"#],
