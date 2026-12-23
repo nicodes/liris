@@ -256,7 +256,7 @@ impl Document {
                 || source
                     .raster
                     .as_ref()
-                    .is_some_and(|raster| raster.sequence.is_some() || raster.is_smart())
+                    .is_some_and(|raster| raster.is_timed() || raster.is_smart())
             {
                 return Err(format!(
                     "Artwork {id:?} depends on an unsupported live, timed or backdrop feature"

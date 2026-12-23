@@ -16,6 +16,7 @@ pub(crate) mod episode_plan;
 pub(crate) mod episode_publication;
 pub(crate) mod episode_render;
 pub(crate) mod expression;
+pub(crate) mod footage;
 pub(crate) mod frame_hold;
 pub(crate) mod gaps;
 pub(crate) mod guides;
@@ -132,6 +133,7 @@ pub(super) const VERBS: &[&str] = &[
     "browse-recordings",
     "probe-recording",
     "attach-recording",
+    "place-recording",
     "preview-transcript",
     "import-transcript",
     "read-transcript",

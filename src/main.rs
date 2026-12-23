@@ -696,6 +696,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
     }
     if workspace == Workspace::Video
         && let Some(description) = video::recordings::describe(verb)
+            .or_else(|| video::footage::describe(verb))
             .or_else(|| video::recording_slate::describe(verb))
             .or_else(|| (verb == "preview-recording").then(video::recording_preview::describe))
             .or_else(|| video::proxy::describe(verb))
@@ -2629,7 +2630,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                         json!({"name":"--prores-profile","type":"enum","values":liris::ProResProfile::VALUES,"required":false,"default":"hq","formats":["prores"]}),
                         json!({"name":"--alpha","type":"boolean","required":false,"default":false,"formats":["prores"],"profiles":["4444","4444xq"]}),
                     ]);
-                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.mov|OUTPUT.mp4|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|contact-sheet|lottie|mov|mp4|prores] [--quality N] [--from N] [--to N] [--step N] [--jobs N] [--count N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong] [--audio auto|none] [--burn-captions TRACK] [--prores-profile PROFILE] [--alpha BOOL]"
+                    "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.mov|OUTPUT.mp4|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|contact-sheet|lottie|mov|mp4|prores] [--quality N] [--from N] [--to N] [--step N] [--jobs N] [--count N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong] [--audio auto|none] [--burn-captions TRACK] [--prores-profile PROFILE] [--alpha BOOL] [--media-root DIR]"
                 } else {
                     "OUTPUT.png|OUTPUT.jpg|OUTPUT.gif|OUTPUT.webp|OUTPUT.zip|OUTPUT.json|-|DIRECTORY [--board ID] [--scale N] [--background #RRGGBB] [--frame N] [--format png|jpeg|jpg|apng|gif|webp|sequence|sprite-sheet|contact-sheet|lottie] [--quality N] [--from N] [--to N] [--step N] [--jobs N] [--count N] [--columns N] [--padding N] [--lottie-mode vector|frames] [--loop N] [--direction forward|reverse|ping-pong]"
                 }
@@ -2654,6 +2655,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             }
             if workspace == Workspace::Video {
                 options.push(option("burn-captions", "enabled-caption-track-id", false));
+                options.push(option("media-root", "local-directory (defaults to LIRIS_MEDIA_ROOT, then the project folder)", false));
             }
             (
                 vec![argument(
@@ -4030,8 +4032,9 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             ]);
         }
         "import" | "place" if workspace == Workspace::Photo => {
-            description["format"] =
-                json!("8-bit RGB or RGBA PNG, or 8-bit grayscale or three-channel JPEG");
+            description["format"] = json!(
+                "Any static PNG, or an 8-bit grayscale or three-channel JPEG. Colors become sRGB"
+            );
             description["jpeg"] = json!({"scope":photo::JPEG_SCOPE,"maximum_input_bytes":liris::JPEG_IMPORT_MAX_BYTES});
             description["examples"]
                 .as_array_mut()
@@ -5517,6 +5520,7 @@ fn render_image(
     let mut include_audio = None;
     let mut burn_captions = None;
     let mut quality = None;
+    let mut media_root = None;
     let mut loops = None;
     let mut direction = None;
     let mut sheet_columns = None;
@@ -5596,6 +5600,9 @@ fn render_image(
                     });
                 }
             }
+            "--media-root" if workspace == Workspace::Video && media_root.is_none() => {
+                media_root = Some(value);
+            }
             "--quality" if quality.is_none() => quality = Some(jpeg_cli::quality(value)?),
             "--prores-profile" if workspace == Workspace::Video && prores_profile.is_none() => {
                 prores_profile = Some(liris::ProResProfile::parse(value)?);
@@ -5630,6 +5637,11 @@ fn render_image(
             }
             flag => return Err(format!("Unknown render option {flag}")),
         }
+    }
+    if let Some(folder) = media_root {
+        snapshot
+            .document
+            .set_media_folders(vec![std::path::PathBuf::from(folder)]);
     }
     let suffix = Path::new(target).extension();
     let inferred = match suffix {
@@ -6431,6 +6443,9 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Video && video::recording_slate::VERBS.contains(&input[0].as_str()) {
         return video::recording_slate::run(&input[0], &input[1..]);
+    }
+    if workspace == Workspace::Video && input[0] == video::footage::VERB {
+        return video::footage::run(&input[1..]);
     }
     if workspace == Workspace::Video && video::recordings::VERBS.contains(&input[0].as_str()) {
         return video::recordings::run(&input[0], &input[1..]);

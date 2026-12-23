@@ -143,7 +143,7 @@ impl Snapshot {
                     || layer
                         .raster
                         .as_ref()
-                        .is_some_and(|raster| raster.sequence.is_some())
+                        .is_some_and(|raster| raster.is_timed())
             });
         if non_publication {
             blockers.push("This project contains active non-publication data or references. Package a publication-only project.".to_owned());

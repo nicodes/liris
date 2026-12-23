@@ -92,7 +92,7 @@ impl<'a> AnimationPlan<'a> {
         }
         let plan = Self::for_movie(document, options)?;
         let summary = plan.summary;
-        let pixels = plan.png.pixels.max(plan.png.source_pixels).max(1);
+        let pixels = plan.png.pixels.max(1);
         let most = u64::from(ANIMATION_MAX_FRAMES).min(ANIMATION_MAX_PIXELS / pixels);
         if u64::from(summary.frames) > most {
             return Err(format!(
@@ -310,6 +310,15 @@ fn apng_holds(document: &Document, from: u32, to: u32, frame_delay: (u16, u16)) 
             for boundary in [span.start, span.end] {
                 if boundary > from && boundary <= to {
                     changes[(boundary - from) as usize] = true;
+                }
+            }
+            if layer
+                .raster
+                .as_ref()
+                .is_some_and(|raster| raster.footage.is_some())
+            {
+                for frame in (from + 1).max(span.start)..=to.min(span.end - 1) {
+                    changes[(frame - from) as usize] = true;
                 }
             }
             if let Some(sequence) = layer

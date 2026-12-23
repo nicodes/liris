@@ -1,11 +1,18 @@
 mod blend;
+mod footage;
 mod frame_sample;
 pub(crate) mod monitor;
+mod pictures;
 pub(crate) mod scopes;
 pub(crate) mod snapshot;
 mod thin_rect;
+pub(crate) use footage::Frame as FootageFrame;
 
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use resvg::{
     tiny_skia::{Color, IntSize, Pixmap, Transform},
@@ -15,6 +22,7 @@ use resvg::{
 use crate::{
     Document, MAX_FILE_BYTES,
     raster::{NativeRasterAssets, RENDER_ASSET_PREFIX},
+    timeline::busiest_frame,
 };
 
 pub(super) use thin_rect::RasterGrid;
@@ -36,6 +44,10 @@ pub const PNG_MAX_DIMENSION: u32 = 16_384;
 pub const PNG_MAX_PIXELS: u64 = 9_000_000;
 /// Maximum estimated simultaneous bytes for raster and composition surfaces.
 pub const PNG_MAX_SURFACE_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Source image pixels that one frame can show. Each picture is decoded alone, so this
+/// limits the time for the first frame and not the memory.
+const MAX_SOURCE_PIXELS: u64 = 360_000_000;
 
 pub(super) struct PngPlan<'a> {
     board: Option<&'a str>,
@@ -93,25 +105,36 @@ impl<'a> PngPlan<'a> {
         let hidden = document.nonrendering_group_members();
         let appearance_peak =
             document.png_appearance_budget(scale.ceil() as u32, pixels, &hidden)?;
-        for raster in document
+        let mut shown = Vec::new();
+        let mut largest = Vec::new();
+        for (id, raster, span) in document
             .layers
             .iter()
             .filter(|layer| layer.visible && !hidden.contains(layer.id.as_str()))
-            .filter_map(|layer| layer.raster.as_ref())
+            .filter_map(|layer| Some((&layer.id, layer.raster.as_ref()?, layer.span)))
         {
-            source_pixels += raster.pixels()
+            let pixels = raster.pixels()
                 * if raster.mask.as_ref().is_some_and(|mask| mask.active()) {
                     2
                 } else {
                     1
                 };
+            shown.push((span, pixels));
+            largest.push((pixels, id, raster.width, raster.height));
             source_peak = source_peak.max(raster.pixels());
-            if source_pixels > 36_000_000 {
-                return Err("PNG render exceeds the source image pixel budget".into());
-            }
         }
-        if source_pixels > 36_000_000 {
-            return Err("PNG render exceeds the source image pixel budget".into());
+        source_pixels += busiest_frame(shown);
+        if source_pixels > MAX_SOURCE_PIXELS {
+            largest.sort_by_key(|(pixels, ..)| std::cmp::Reverse(*pixels));
+            let largest: Vec<_> = largest
+                .iter()
+                .take(3)
+                .map(|(_, id, width, height)| format!("{id} ({width}x{height})"))
+                .collect();
+            return Err(format!(
+                "One frame shows {source_pixels} source image pixels. The limit is {MAX_SOURCE_PIXELS}. Give the layers a shorter range, hide a layer, or place smaller pictures. The largest are {}",
+                largest.join(", ")
+            ));
         }
         Ok(Self {
             board,
@@ -172,22 +195,64 @@ impl<'a> PngPlan<'a> {
                 .checked_sub(svg.len())
                 .ok_or("animated export exceeds the rendered SVG work limit")?;
         }
-        // Only the private, digest-addressed references emitted by this
-        // document resolve. General data, filesystem and network URLs do not.
-        let resolvers = usvg::Resolvers {
-            image_href: usvg::ImageHrefResolver {
-                resolve_data: Box::new(|_, _, _, _| None),
-                resolve_string: Box::new(|href, _, _| {
-                    let key = href.strip_prefix(RENDER_ASSET_PREFIX)?;
-                    native_assets
-                        .png(key)
-                        .or_else(|| document.raster_png(key))
-                        .map(usvg::ImageKind::PNG)
-                }),
-            },
+        let names = &Mutex::new(Vec::<(Arc<Vec<u8>>, String)>::new());
+        let parse = |encode_footage: bool, needs: &HashMap<String, pictures::Need>| {
+            // Only the private, digest-addressed references emitted by this
+            // document resolve. General data, filesystem and network URLs do not.
+            let resolvers = usvg::Resolvers {
+                image_href: usvg::ImageHrefResolver {
+                    resolve_data: Box::new(|_, _, _, _| None),
+                    resolve_string: Box::new(move |href, _, _| {
+                        let key = href.strip_prefix(RENDER_ASSET_PREFIX)?;
+                        let mut png = native_assets
+                            .png(key, encode_footage)
+                            .or_else(|| document.raster_png(key))?;
+                        if let Some(&need) = needs.get(key) {
+                            png = pictures::picture(key, png, need);
+                        }
+                        names.lock().ok()?.push((Arc::clone(&png), key.into()));
+                        Some(usvg::ImageKind::PNG(png))
+                    }),
+                },
+            };
+            usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers)
+                .map_err(|error| format!("Cannot render document as PNG: {error}"))
         };
-        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers)
-            .map_err(|error| format!("Cannot render document as PNG: {error}"))?;
+        let tints = document.active_video_tints();
+        let mut needs = HashMap::new();
+        let mut tree = parse(false, &needs)?;
+        let encode_footage = native_assets.has_footage()
+            && blend::Plan::with_adjustments(tree.root(), &tints, native_assets)?
+                .is_none_or(|plan| plan.hides_footage(native_assets));
+        if encode_footage {
+            // An SVG mask or filter needs pixels that the native renderer can read.
+            tree = parse(true, &needs)?;
+        }
+        let known = names
+            .lock()
+            .map(|mut names| std::mem::take(&mut *names))
+            .unwrap_or_default();
+        needs = pictures::needs(
+            tree.root(),
+            self.scale as f32,
+            (self.width, self.height),
+            |kind| {
+                let usvg::ImageKind::PNG(data) = kind else {
+                    return None;
+                };
+                if native_assets.footage_frame(kind).is_some() {
+                    return None;
+                }
+                known
+                    .iter()
+                    .find(|(png, _)| Arc::ptr_eq(png, data))
+                    .map(|(_, name)| name.as_str())
+            },
+        );
+        if !needs.is_empty() {
+            tree = parse(encode_footage, &needs)?;
+        }
+        drop(known);
         drop(svg);
 
         self.check_surfaces(
@@ -201,14 +266,13 @@ impl<'a> PngPlan<'a> {
         rgba.resize(rgba_len, 0);
         let size = IntSize::from_wh(self.width, self.height).ok_or("Invalid PNG dimensions")?;
         let mut pixmap = Pixmap::from_vec(rgba, size).ok_or("Cannot initialize PNG raster")?;
-        let tints = document.active_video_tints();
         // Render the isolated artwork when timed reductions operate on its
         // premultiplied pixels. The optional export matte stays below it.
         if let Some(color) = self.background.filter(|_| tints.is_empty()) {
             pixmap.fill(color);
         }
         let transform = Transform::from_scale(self.scale as f32, self.scale as f32);
-        if let Some(plan) = blend::Plan::with_adjustments(tree.root(), &tints)? {
+        if let Some(plan) = blend::Plan::with_adjustments(tree.root(), &tints, native_assets)? {
             let work = plan.render(transform, &mut pixmap)?;
             if let Some(budget) = svg_budget {
                 // Charge the additional custom composition passes to the

@@ -276,7 +276,7 @@ impl Document {
             .raster
             .as_ref()
             .ok_or("multicam program must use its raster output layer")?;
-        if output.sequence.is_some()
+        if output.is_timed()
             || output.mask.is_some()
             || output.is_smart()
             || output.original.is_some()

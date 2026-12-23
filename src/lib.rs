@@ -179,6 +179,7 @@ pub use publication::{
 };
 use publication::{IndexEdit, Publication, PublicationEdit, StoryEdit};
 pub use publication::{PUBLICATION_PACKAGE_MAX_BYTES, PublicationPackageOptions};
+pub use raster::FootagePlacement;
 pub use raster::ImportedImageCrop;
 mod draw_color_edits;
 mod draw_perspective;
@@ -544,6 +545,8 @@ pub struct Document {
     photo_actions: Arc<photo_action::Library>,
     draw_selection_sets: Arc<draw_selection_sets::Library>,
     clip_label_presets: Arc<timeline::clip_labels::presets::LabelPresets>,
+    /// Opens linked footage while this document renders. Never saved.
+    media: Option<Arc<codecs::footage::FootageMedia>>,
 }
 
 #[derive(Deserialize)]
@@ -921,6 +924,7 @@ impl DocumentData {
             photo_actions: Arc::new(data.photo_actions),
             draw_selection_sets: Arc::new(data.draw_selection_sets),
             clip_label_presets: Arc::new(data.clip_label_presets),
+            media: None,
         };
         document.refresh_loaded_compounds()?;
         document.reconcile_layer_comps();
@@ -930,6 +934,7 @@ impl DocumentData {
         document.normalize_loaded_audio_links()?;
         document.refresh_track_locks();
         document.validate()?;
+        document.validate_footage_links()?;
         document.validate_frame_layout()?;
         Ok(document)
     }
@@ -1374,6 +1379,7 @@ enum Change {
     UnpackComposition(timeline::symbols::compositions::UnpackComposition),
     DetachSymbol(timeline::symbols::detach::DetachSymbol),
     PlaceComposition(timeline::symbols::compositions::PlaceComposition),
+    PlaceRecording(FootagePlacement),
     SetCompositionInstance(timeline::symbols::compositions::SetCompositionInstance),
     EditComposition(timeline::symbols::EditSymbol),
     EditDrawScene {
@@ -2465,6 +2471,7 @@ impl Change {
             | Self::EditSymbol(_)
             | Self::Precompose(_)
             | Self::PlaceComposition(_)
+            | Self::PlaceRecording(_)
             | Self::EditComposition(_)
             | Self::EditDrawScene { .. }
             | Self::AddCaptionTrack(_)
@@ -3011,6 +3018,7 @@ impl Document {
                         | Change::UnpackComposition(_)
                         | Change::PlaceComposition(_)
                         | Change::PlaceImage(_)
+                        | Change::PlaceRecording(_)
                         | Change::SetCompositionInstance(_)
                         | Change::MoveToTrack { .. }
                         | Change::Slip { .. }
@@ -3400,7 +3408,15 @@ impl Document {
             }
             state["layers"][index]["onion"] = Value::Bool(layer.onion);
             state["layers"][index]["keep_area"] = Value::Bool(layer.keep_area);
-            if let Some(asset) = self.multicam_display_asset(&layer.id).or_else(|| {
+            if let Some(footage) = raster::layer_footage(layer)
+                && let Some(shown) = layer
+                    .raster
+                    .as_ref()
+                    .and_then(|raster| raster.sampled_frame)
+            {
+                state["layers"][index]["raster"]["footage"]["time_us"] =
+                    Value::from(footage.time_us(shown as u32));
+            } else if let Some(asset) = self.multicam_display_asset(&layer.id).or_else(|| {
                 let raster = layer.raster.as_ref()?;
                 raster.sampled_frame.map(|_| raster.display_asset())
             }) {
@@ -3600,6 +3616,7 @@ impl Document {
             Change::DetachSymbol(args) => self.detach_symbol(args)?,
             Change::PlaceComposition(args) => self.place_composition(args)?,
             Change::PlaceImage(place) => self.place_image(place)?,
+            Change::PlaceRecording(args) => self.place_footage(args)?,
             Change::SetCompositionInstance(args) => self.set_composition_instance(args)?,
             Change::EditComposition(args) => self.edit_composition(args)?,
             Change::EditDrawScene { edit } => self.edit_draw_scene(edit)?,

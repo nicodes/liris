@@ -65,7 +65,6 @@ impl Document {
         }
 
         let mut pixels = 0;
-        let mut source_pixels = 0;
         let mut plans = Vec::with_capacity(artboards.len());
         for board in artboards.iter() {
             let plan = PngPlan::new(self, Some(&board.id), 1, None)
@@ -75,10 +74,6 @@ impl Document {
                 return Err(format!(
                     "prototype HTML exceeds {PROTOTYPE_HTML_MAX_PIXELS} output pixels"
                 ));
-            }
-            source_pixels += plan.source_pixels;
-            if source_pixels > ANIMATION_MAX_PIXELS {
-                return Err("prototype HTML exceeds the source image pixel budget".into());
             }
             plans.push((board, plan));
         }

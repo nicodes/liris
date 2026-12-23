@@ -13,8 +13,8 @@ use super::{
 };
 use crate::{
     Document, MAX_FILE_BYTES, PNG_MAX_DIMENSION, PNG_MAX_PIXELS, SEQUENCE_MAX_FRAMES,
-    SEQUENCE_MAX_PIXELS, WAV_IMPORT_MAX_BYTES, mov_import::check_local_codec_container,
-    raster::SequencePlacement, timeline::Timeline,
+    WAV_IMPORT_MAX_BYTES, mov_import::check_local_codec_container, raster::SequencePlacement,
+    timeline::Timeline,
 };
 
 const INPUT: &[&str] = &[
@@ -155,12 +155,12 @@ impl CodecTools {
             || !(1..=PNG_MAX_DIMENSION).contains(&height)
             || frame_pixels > PNG_MAX_PIXELS
             || !(1..=SEQUENCE_MAX_FRAMES as u32).contains(&frames)
-            || frame_pixels * u64::from(frames) > SEQUENCE_MAX_PIXELS
         {
             return Err(format!(
-                "compressed movie must start at zero and fit the PNG dimensions, {SEQUENCE_MAX_FRAMES}-frame, and {SEQUENCE_MAX_PIXELS}-pixel input limits"
+                "compressed movie must start at zero and fit the PNG dimensions, and {SEQUENCE_MAX_FRAMES}-frame input limits. To use a longer film, link it with liris video place-recording"
             ));
         }
+        crate::raster::check_sequence_pixels((width, height), frames as usize)?;
         let pixels = frame_pixels * u64::from(frames);
         self.check_picture_timestamps(
             &scratch,

@@ -29,8 +29,8 @@ pub enum PictureReplacementView {
 
 fn plain_raster(layer: &Layer) -> Result<&Raster, String> {
     let raster = layer.raster.as_ref().filter(|raster|
-        !raster.is_smart() && raster.mask.is_none() && raster.original.is_none()
-    ).ok_or("Choose ordinary saved still or moving picture without Smart Object, raster mask or developed original")?;
+        !raster.is_smart() && raster.footage.is_none() && raster.mask.is_none() && raster.original.is_none()
+    ).ok_or("Choose ordinary saved still or moving picture without Smart Object, linked footage, raster mask or developed original")?;
     if layer.instance.is_some()
         || raster
             .sequence
@@ -141,12 +141,11 @@ impl Document {
                 (i64::from(span.start), duration.max(2) as usize),
                 |sequence| (sequence.start, sequence.frames.len()),
             );
-            if frames > crate::raster::SEQUENCE_MAX_FRAMES
-                || replacement.pixels() * frames as u64 > crate::raster::SEQUENCE_MAX_PIXELS
-            {
-                return Err(
-                    "Still replacement exceeds the saved sequence frame or pixel budget".into(),
-                );
+            if frames > crate::raster::SEQUENCE_MAX_FRAMES {
+                return Err(format!(
+                    "The still would show for {frames} frames. A clip can have {}",
+                    crate::raster::SEQUENCE_MAX_FRAMES
+                ));
             }
             replacement.sequence = Some(Sequence {
                 start,

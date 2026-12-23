@@ -133,11 +133,7 @@ impl Document {
         let neighbors = neighbors(&ghosts, options, range);
         let current = if current_plan.is_some() { 1 } else { 0 };
         let count = neighbors.len() as u64;
-        if ghost_plan.pixels * (current + count) > ANIMATION_MAX_PIXELS
-            || ghost_plan.source_pixels * count
-                + current_plan.as_ref().map_or(0, |plan| plan.source_pixels)
-                > ANIMATION_MAX_PIXELS
-        {
+        if ghost_plan.pixels * (current + count) > ANIMATION_MAX_PIXELS {
             return Err("onion preview exceeds the total animation pixel work budget".into());
         }
 

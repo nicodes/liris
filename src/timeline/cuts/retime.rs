@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use crate::{
-    Document, SEQUENCE_MAX_PIXELS,
-    raster::DurationPolicy,
+    Document,
+    raster::{DurationPolicy, Raster, layer_footage},
     timeline::{LayerSpan, Timeline},
 };
 
@@ -18,11 +18,27 @@ impl Document {
     ) -> Result<(), String> {
         let id = self.resolve_selection(id)?;
         let index = self.unlocked_index(id)?;
-        let timeline = self.require_timeline()?;
+        self.require_timeline()?;
         let layer = &self.layers[index];
         let span = layer
             .span
             .ok_or("clip speed requires a timed picture sequence")?;
+        if let Some(footage) = layer_footage(layer) {
+            if reverse || preserve_pitch || duration.is_some() {
+                return Err(
+                    "linked footage accepts --rate and --ripple only: it has no reverse, duration or pitch setting"
+                        .into(),
+                );
+            }
+            if footage.rate == rate {
+                return Ok(());
+            }
+            let (conformed, frames) = footage.retimed(span, rate)?;
+            let new = self.retimed_span(id, span, frames, ripple)?;
+            return self.apply_retime(index, new, ripple, |raster| {
+                raster.footage = Some(conformed);
+            });
+        }
         let old = layer
             .raster
             .as_ref()
@@ -51,9 +67,24 @@ impl Document {
             return Ok(());
         }
         let conformed = old.retimed(span, rate, reverse, preserve_pitch, duration)?;
+        let new = self.retimed_span(id, span, conformed.frames.len() as u32, ripple)?;
+        self.apply_retime(index, new, ripple, |raster| {
+            raster.asset.clone_from(&conformed.frames[0]);
+            raster.sequence = Some(conformed);
+        })
+    }
+
+    /// The new span, if the clip has room for it on its lane.
+    fn retimed_span(
+        &self,
+        id: &str,
+        span: LayerSpan,
+        frames: u32,
+        ripple: bool,
+    ) -> Result<LayerSpan, String> {
         let end = span
             .start
-            .checked_add(conformed.frames.len() as u32)
+            .checked_add(frames)
             .ok_or("retimed clip exceeds the frame range")?;
         let new = LayerSpan {
             start: span.start,
@@ -75,16 +106,21 @@ impl Document {
                 );
             }
         }
-        let pixels = layer
-            .raster
-            .as_ref()
-            .expect("validated sequence layer")
-            .pixels();
-        if pixels * conformed.frames.len() as u64 > SEQUENCE_MAX_PIXELS {
-            return Err("retimed PNG sequence exceeds the decoded-pixel limit".into());
-        }
+        Ok(new)
+    }
+
+    fn apply_retime(
+        &mut self,
+        index: usize,
+        new: LayerSpan,
+        ripple: bool,
+        conform: impl FnOnce(&mut Raster),
+    ) -> Result<(), String> {
+        let timeline = self.require_timeline()?;
+        let span = self.layers[index].span.ok_or("clip has no span")?;
+        let id = self.layers[index].id.clone();
         let plan = if ripple && span.end != new.end {
-            let primary = self.cut_track(id, timeline)?;
+            let primary = self.cut_track(&id, timeline)?;
             let padding = timeline.frames - self.retime_content_end(timeline)?;
             Some((
                 self.plan_retime_ripple(&primary, new.end, timeline)?,
@@ -94,9 +130,7 @@ impl Document {
             None
         };
         let layer = &mut self.layers[index];
-        let raster = layer.raster.as_mut().expect("validated sequence layer");
-        raster.asset.clone_from(&conformed.frames[0]);
-        raster.sequence = Some(conformed);
+        conform(layer.raster.as_mut().expect("timed picture layer"));
         layer.span = Some(new);
         self.conform_linked_clip_audio(index)?;
         if let Some((plan, padding)) = plan {

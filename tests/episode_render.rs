@@ -765,8 +765,20 @@ fn episode_shot_replacement_checks_local_identity_before_staging_and_applying() 
     );
 }
 
+fn rgb(png: &[u8]) -> Vec<[u8; 3]> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    pixels[..info.buffer_size()]
+        .chunks_exact(info.color_type.samples())
+        .map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect()
+}
+
 #[test]
-fn thumbnail_native_sdr_conversion_preserves_odd_size_and_frame_provenance() {
+fn thumbnail_keeps_the_pixels_size_and_provenance_of_the_frame() {
     let Some(ffmpeg) =
         std::env::var_os("LIRIS_FFMPEG").filter(|_| liris::CodecTools::discover().is_ok())
     else {
@@ -779,15 +791,15 @@ fn thumbnail_native_sdr_conversion_preserves_odd_size_and_frame_provenance() {
             "tagged.mov",
             &[
                 "-x264-params",
-                "colorprim=smpte170m:transfer=bt709:colormatrix=smpte170m:range=tv",
+                "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv",
                 "-movflags",
                 "+write_colr",
                 "-color_primaries",
-                "smpte170m",
+                "bt709",
                 "-color_trc",
                 "bt709",
                 "-colorspace",
-                "smpte170m",
+                "bt709",
                 "-color_range",
                 "tv",
             ][..],
@@ -892,13 +904,6 @@ fn thumbnail_native_sdr_conversion_preserves_odd_size_and_frame_provenance() {
         );
         assert_eq!(source["source_sha256"], digest);
         let png = fs::read(workspace.0.join("frame.png")).unwrap();
-        let reader = png::Decoder::new(std::io::Cursor::new(png))
-            .read_info()
-            .unwrap();
-        assert!(reader.info().coding_independent_code_points.is_none());
-        if name == "tagged.mov" {
-            assert!(reader.info().srgb.is_some());
-        }
         let created = photo(&[
             "create-thumbnail",
             project,
@@ -911,6 +916,10 @@ fn thumbnail_native_sdr_conversion_preserves_odd_size_and_frame_provenance() {
             r#"{"variant":"cover","width":400,"height":225}"#,
         ]);
         assert_eq!(created["thumbnail"]["frame"], *source);
+        // The transfer of video must not make the cover lighter than the movie.
+        photo(&["render", "cover.json", "cover.png"]);
+        let cover = fs::read(workspace.0.join("cover.png")).unwrap();
+        assert_eq!(rgb(&cover), rgb(&png), "{name}");
         let checked = photo(&[
             "check-thumbnail",
             "cover.json",

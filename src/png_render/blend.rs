@@ -1,9 +1,10 @@
-//! Corrects the four nonseparable CSS blend modes in PNG rendering.
+//! Corrects the four nonseparable CSS blend modes in PNG rendering, and draws linked footage.
 //! Unaffected usvg branches continue through resvg unchanged.
 
 use std::collections::HashMap;
 
-use crate::video_adjustment::ActiveTint;
+use super::footage::{self, Frame};
+use crate::{raster::NativeRasterAssets, video_adjustment::ActiveTint};
 use resvg::{tiny_skia as sk, usvg};
 use usvg::BlendMode;
 
@@ -15,12 +16,13 @@ enum Node<'a> {
     Native(&'a usvg::Node),
     Corrected(&'a usvg::Group, Vec<Node<'a>>),
     Tint(ActiveTint),
+    Footage(Frame<'a>),
 }
 
 impl Node<'_> {
     fn tint_count(&self) -> usize {
         match self {
-            Self::Native(_) => 0,
+            Self::Native(_) | Self::Footage(_) => 0,
             Self::Corrected(_, nodes) => nodes.iter().map(Self::tint_count).sum(),
             Self::Tint(_) => 1,
         }
@@ -31,15 +33,28 @@ impl<'a> Plan<'a> {
     pub(super) fn with_adjustments(
         root: &'a usvg::Group,
         tints: &HashMap<&str, ActiveTint>,
+        assets: &'a NativeRasterAssets,
     ) -> Result<Option<Self>, String> {
-        let children = plan_children(root, tints);
+        let children = plan_children(root, tints, assets);
         if children.iter().map(Node::tint_count).sum::<usize>() != tints.len() {
             return Err("A Video adjustment could not be placed in native paint order".into());
         }
         Ok(children
             .iter()
-            .any(|node| matches!(node, Node::Corrected(..) | Node::Tint(_)))
+            .any(|node| !matches!(node, Node::Native(_)))
             .then_some(Self(children)))
+    }
+
+    /// Whether footage lies below an effect that only the native renderer draws.
+    pub(super) fn hides_footage(&self, assets: &NativeRasterAssets) -> bool {
+        fn hidden(nodes: &[Node<'_>], assets: &NativeRasterAssets) -> bool {
+            nodes.iter().any(|node| match node {
+                Node::Native(node) => holds_footage(node, assets),
+                Node::Corrected(_, children) => hidden(children, assets),
+                Node::Tint(_) | Node::Footage(_) => false,
+            })
+        }
+        hidden(&self.0, assets)
     }
 
     pub(super) fn render(
@@ -53,17 +68,49 @@ impl<'a> Plan<'a> {
     }
 }
 
-fn plan_children<'a>(group: &'a usvg::Group, tints: &HashMap<&str, ActiveTint>) -> Vec<Node<'a>> {
+fn holds_footage(node: &usvg::Node, assets: &NativeRasterAssets) -> bool {
+    match node {
+        usvg::Node::Image(image) => assets.footage_frame(image.kind()).is_some(),
+        usvg::Node::Group(group) => {
+            group
+                .children()
+                .iter()
+                .any(|node| holds_footage(node, assets))
+                || group.mask().is_some_and(|mask| {
+                    mask.root()
+                        .children()
+                        .iter()
+                        .any(|node| holds_footage(node, assets))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn plan_children<'a>(
+    group: &'a usvg::Group,
+    tints: &HashMap<&str, ActiveTint>,
+    assets: &'a NativeRasterAssets,
+) -> Vec<Node<'a>> {
     group
         .children()
         .iter()
-        .map(|node| plan_node(node, tints))
+        .map(|node| plan_node(node, tints, assets))
         .collect()
 }
 
-fn plan_node<'a>(node: &'a usvg::Node, tints: &HashMap<&str, ActiveTint>) -> Node<'a> {
+fn plan_node<'a>(
+    node: &'a usvg::Node,
+    tints: &HashMap<&str, ActiveTint>,
+    assets: &'a NativeRasterAssets,
+) -> Node<'a> {
     if let Some(&tint) = tints.get(node.id()) {
         return Node::Tint(tint);
+    }
+    if let usvg::Node::Image(image) = node
+        && let Some(frame) = assets.footage_frame(image.kind())
+    {
+        return Node::Footage(frame);
     }
     let usvg::Node::Group(group) = node else {
         return Node::Native(node);
@@ -78,11 +125,9 @@ fn plan_node<'a>(node: &'a usvg::Node, tints: &HashMap<&str, ActiveTint>) -> Nod
     {
         return Node::Native(node);
     }
-    let children = plan_children(group, tints);
+    let children = plan_children(group, tints, assets);
     if is_nonseparable(group.blend_mode())
-        || children
-            .iter()
-            .any(|node| matches!(node, Node::Corrected(..) | Node::Tint(_)))
+        || children.iter().any(|node| !matches!(node, Node::Native(_)))
     {
         Node::Corrected(group, children)
     } else {
@@ -107,6 +152,7 @@ fn render_nodes(
     for node in nodes {
         match node {
             Node::Native(node) => render_native(node, transform, target),
+            Node::Footage(frame) => footage::draw(*frame, transform, target),
             Node::Tint(tint) => {
                 *work += u64::from(target.width()) * u64::from(target.height());
                 if *work > MAX_COMPOSITED_PIXELS {
@@ -434,7 +480,8 @@ mod tests {
             &usvg::Resolvers::default(),
         )
         .unwrap();
-        let Plan(nodes) = Plan::with_adjustments(tree.root(), &HashMap::new())
+        let assets = NativeRasterAssets::default();
+        let Plan(nodes) = Plan::with_adjustments(tree.root(), &HashMap::new(), &assets)
             .unwrap()
             .unwrap();
         let mut target = sk::Pixmap::new(16, 16).unwrap();

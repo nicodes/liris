@@ -603,6 +603,7 @@ impl Document {
             width: source.image.width,
             height: source.image.height,
             sequence: None,
+            footage: None,
             mask: None,
             sampled_frame: None,
             smart: Some(SmartRef {

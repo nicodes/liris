@@ -993,6 +993,7 @@ impl Document {
             }
         }
         self.timeline = Some(timeline);
+        self.conform_footage(timeline.fps);
         Ok(())
     }
 
@@ -1009,8 +1010,8 @@ impl Document {
         if layer.has_title_keys() {
             return Err("remove title text keys before clearing the title span".into());
         }
-        let source_bounds = layer_sequence(layer)
-            .map(|sequence| sequence.bounds())
+        let source_bounds = layer_clock(layer)
+            .map(SourceClock::bounds)
             .transpose()?
             .or(composition);
         let span = if let Some((start, end)) = source_bounds {
@@ -1162,18 +1163,24 @@ impl Document {
             layer.span.is_some()
                 || !layer.keyframes.is_empty()
                 || layer.has_title_keys()
-                || layer_sequence(layer).is_some()
+                || layer_clock(layer).is_some()
         }) {
             let timeline = self.require_timeline()?;
             layer.validate_title_keys(timeline)?;
-            if let Some(sequence) = layer_sequence(layer) {
+            // A composition instance shows one evaluated picture without a span.
+            let evaluated = layer.span.is_none()
+                && layer
+                    .raster
+                    .as_ref()
+                    .is_some_and(|raster| raster.sampled_frame.is_some());
+            if let Some(clock) = layer_clock(layer).filter(|_| !evaluated) {
                 let span = layer.span.ok_or_else(|| {
                     format!(
-                        "PNG sequence layer {:?} requires an explicit span",
+                        "timed picture layer {:?} requires an explicit span",
                         layer.id
                     )
                 })?;
-                sequence
+                clock
                     .contains(span)
                     .map_err(|error| format!("span on layer {:?}: {error}", layer.id))?;
             }
@@ -1300,15 +1307,11 @@ impl Document {
                 absent.insert(index);
                 continue;
             }
-            if let Some(raster) = &mut layer.raster
-                && let Some(sequence) = &raster.sequence
-            {
-                raster.sampled_frame = Some(sequence.index_at(frame).ok_or_else(|| {
-                    format!(
-                        "frame {frame} exceeds the PNG sequence source on layer {:?}",
-                        layer.id
-                    )
-                })?);
+            if let Some(clock) = layer_clock(layer) {
+                let index = clock.index_at(frame).ok_or_else(|| {
+                    format!("frame {frame} exceeds the source on layer {:?}", layer.id)
+                })?;
+                layer.raster.as_mut().expect("timed picture").sampled_frame = Some(index as usize);
             }
             layer.apply_title_hold(frame)?;
             let expression = self.expressions.get(&layer.id);
@@ -1477,6 +1480,92 @@ pub(crate) fn legacy_frame_sample(frame: i64, sample_rate: u32, fps: f64) -> f64
 
 fn layer_sequence(layer: &Layer) -> Option<&crate::raster::Sequence> {
     layer.raster.as_ref()?.sequence.as_ref()
+}
+
+/// Where the source of a timed picture lies on the timeline, also outside the layer's span.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SourceClock {
+    pub(crate) start: i64,
+    pub(crate) frames: i64,
+}
+
+impl SourceClock {
+    pub(crate) fn bounds(self) -> Result<(i64, i64), String> {
+        let end = self
+            .start
+            .checked_add(self.frames)
+            .ok_or("source range overflows")?;
+        Ok((self.start, end))
+    }
+
+    pub(crate) fn contains(self, span: LayerSpan) -> Result<(), String> {
+        let (start, end) = self.bounds()?;
+        if i64::from(span.start) < start || i64::from(span.end) > end {
+            return Err(format!(
+                "layer span exceeds its source, which has pictures for frames {} to {}",
+                start.max(0),
+                end - 1
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn index_at(self, frame: u32) -> Option<u32> {
+        let index = i64::from(frame).checked_sub(self.start)?;
+        (0..self.frames)
+            .contains(&index)
+            .then(|| u32::try_from(index).ok())?
+    }
+}
+
+/// The clock of an image sequence or of linked footage.
+pub(crate) fn layer_clock(layer: &Layer) -> Option<SourceClock> {
+    if let Some(footage) = crate::raster::layer_footage(layer) {
+        return Some(footage.clock());
+    }
+    let sequence = layer_sequence(layer)?;
+    Some(SourceClock {
+        start: sequence.start,
+        frames: sequence.frames.len() as i64,
+    })
+}
+
+/// The start of the source clock, for edits that move a clip.
+pub(crate) fn layer_clock_start(layer: &mut Layer) -> Option<&mut i64> {
+    let raster = layer.raster.as_mut()?;
+    match (&mut raster.sequence, &mut raster.footage) {
+        (Some(sequence), _) => Some(&mut sequence.start),
+        (None, Some(footage)) => Some(&mut footage.start),
+        (None, None) => None,
+    }
+}
+
+/// The largest sum of values whose spans share a frame. A missing span covers every frame.
+/// Shots that follow each other on a timeline do not add up.
+pub(crate) fn busiest_frame(rows: impl IntoIterator<Item = (Option<LayerSpan>, u64)>) -> u64 {
+    let mut always = 0_u64;
+    let mut edges = Vec::new();
+    for (span, value) in rows {
+        match span {
+            None => always = always.saturating_add(value),
+            Some(span) => {
+                // An end sorts before a start at the same frame.
+                edges.push((span.start, true, value));
+                edges.push((span.end, false, value));
+            }
+        }
+    }
+    edges.sort_unstable_by_key(|&(frame, opens, _)| (frame, opens));
+    let (mut current, mut most) = (0_u64, 0_u64);
+    for (_, opens, value) in edges {
+        if opens {
+            current = current.saturating_add(value);
+            most = most.max(current);
+        } else {
+            current = current.saturating_sub(value);
+        }
+    }
+    always.saturating_add(most)
 }
 
 fn effective_span(layer: &Layer, timeline: Timeline) -> LayerSpan {
@@ -1685,6 +1774,15 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[test]
+    fn shots_in_a_row_do_not_add_up_but_overlaps_do() {
+        let span = |start, end| Some(LayerSpan { start, end });
+        assert_eq!(busiest_frame([(span(0, 5), 7), (span(5, 9), 6)]), 7);
+        assert_eq!(busiest_frame([(span(0, 6), 7), (span(5, 9), 6)]), 13);
+        assert_eq!(busiest_frame([(None, 2), (span(3, 4), 1)]), 3);
+        assert_eq!(busiest_frame([]), 0);
+    }
 
     #[test]
     fn video_audio_uses_adjacent_half_open_boundaries_and_stored_fps() {

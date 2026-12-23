@@ -13460,7 +13460,7 @@ function setupVideoLanes() {
 const movImportMedia = 'video/quicktime'
 const movImportMaxBytes = 32 * 1024 * 1024
 const footageMaxFrames = 1024
-const movImportScope = `Open MOV or H.264 MP4 as a new project. H.264 requires local ffmpeg and ffprobe. Up to ${footageMaxFrames.toLocaleString()} frames, 32 MiB, and 72 million decoded pixels.`
+const movImportScope = `Open MOV or H.264 MP4 as a new project. H.264 requires local ffmpeg and ffprobe. Up to ${footageMaxFrames.toLocaleString()} frames, 32 MiB, and 240 million decoded pixels.`
 const isMp4File = file => /\.mp4$/i.test(file.name) || file.type === 'video/mp4'
 const isMovieFile = file => /\.mov$/i.test(file.name) || file.type === movImportMedia || isMp4File(file)
 const isMovieExport = format => format === 'mov' || format === 'mp4' || format === 'prores'
@@ -13947,7 +13947,7 @@ function syncSequencePlacement() {
   const summary = $('#video-sequence-summary')
   const size = bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KiB` : `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
   summary.textContent = sequencePlacing ? 'Preparing and placing frames…' : !files.length
-    ? `2–${footageMaxFrames.toLocaleString()} frames, up to 16 MiB and 72 million decoded pixels.` : problem ||
+    ? `2–${footageMaxFrames.toLocaleString()} frames, up to 16 MiB and 240 million decoded pixels.` : problem ||
       `${files.length} frames · ${size} · Frames ${start}–${start + files.length - 1}`
   $('#video-sequence-start').max = Math.max(0, (doc.timeline?.frames ?? 0) - Math.max(2, files.length))
   $('#video-sequence-submit').disabled = Boolean(stale || problem || sequencePlacing || busy)
