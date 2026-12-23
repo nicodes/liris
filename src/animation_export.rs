@@ -815,10 +815,8 @@ mod tests {
                 json!({"op":"set_board","id":"main","width":1,"height":1}),
             ])
             .unwrap();
-        let result = raster
-            .render_apng(AnimationOptions::default(), 0)
-            .unwrap_err();
-        assert!(result.contains("The limit is 489 frames"));
+        // The size of a source picture does not count: it is decoded one time.
+        raster.render_apng(AnimationOptions::default(), 0).unwrap();
         let mut plan = AnimationPlan::new(
             &doc,
             AnimationOptions {

@@ -430,6 +430,12 @@ fn episode_package_exports_verified_pinned_public_assets_and_refuses_changed_inp
         "--if-revision",
         &revision(),
     ]);
+    video(&[
+        "edit-episode-publication",
+        PROJECT,
+        "--spec",
+        r#"{"action":"chapter","id":"clip:shot","text":"A public chapter"}"#,
+    ]);
     let pinned = revision();
     let id = render("review.mp4");
     workspace.workspace_ok(
@@ -501,7 +507,7 @@ fn episode_package_exports_verified_pinned_public_assets_and_refuses_changed_inp
     assert!(
         fs::read_to_string(output.join("chapters.txt"))
             .unwrap()
-            .contains("00:00:00 A public sentence.")
+            .contains("0:00 A public chapter")
     );
     assert!(
         fs::read_to_string(output.join("captions.srt"))
@@ -6152,8 +6158,9 @@ fn video_bounce_discovers_frame_flags_and_reports_the_actual_wav_range() {
     assert_eq!(help, video(&["bounce", "--help"]));
     assert_eq!(help["options"][0]["name"], "--from");
     assert_eq!(help["options"][1]["name"], "--to");
-    assert_eq!(help["options"].as_array().unwrap().len(), 4);
+    assert_eq!(help["options"].as_array().unwrap().len(), 5);
     assert_eq!(help["options"][3]["name"], "--if-revision");
+    assert_eq!(help["options"][4]["name"], "--overwrite");
     assert_eq!(
         audio(&["describe", "bounce"])["options"][0]["name"],
         "--start"

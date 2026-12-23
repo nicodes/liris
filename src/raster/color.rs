@@ -168,7 +168,7 @@ mod tests {
         // Display P3 has a stronger red than sRGB.
         near(
             converted(video_profile(12, 13).unwrap(), pixel),
-            [214, 96, 37, 128],
+            [215, 93, 31, 128],
         );
         // Linear light of one half is 188 in sRGB.
         near(

@@ -742,7 +742,7 @@ fn video_exact_ntsc_range_round_trips_to_audio_with_opt_in_bwf_clock() {
 
     files.reject(
         &["audio", "bounce", cut, "timed.wav", "--if-revision", "2"],
-        "Cannot write timed.wav",
+        "timed.wav already exists. Add --overwrite true",
     );
     files.reject(
         &["video", "bounce", cut, "stale.wav", "--if-revision", "1"],
