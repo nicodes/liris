@@ -19,9 +19,17 @@ pub(crate) fn expand(workspace: Workspace, changes: &mut [Value]) -> Result<()> 
     let mut errors = liris::BatchErrors::default();
     for (index, change) in changes.iter_mut().enumerate() {
         let label = liris::change_label(index, count, change);
-        match command_change(workspace, change) {
-            Ok(Some(expanded)) => *change = expanded,
-            Ok(None) => {}
+        let read = match command_change(workspace, change) {
+            Ok(Some(expanded)) => {
+                *change = expanded;
+                Ok(())
+            }
+            // All errors that need no project come in one answer.
+            Ok(None) => liris::check_operation(change),
+            Err(error) => Err(error),
+        };
+        match read {
+            Ok(()) => {}
             Err(error) => {
                 errors.add(&label, &error);
                 if errors.is_full() {

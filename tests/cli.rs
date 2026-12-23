@@ -11039,12 +11039,8 @@ fn a_batch_takes_each_editing_command_with_its_options_by_name() {
     assert!(layer("title")["typography"]["font"].is_string());
     assert_eq!(document["layers"][1]["id"], "title");
     assert_eq!(
-        workspace.ok(&["read-appearance", PROJECT, "left"])["nodes"]
-            .to_string()
-            .matches("outline")
-            .count()
-            .min(1),
-        1
+        workspace.ok(&["read-appearance", PROJECT, "left"])["appearance"]["effects"][0]["width"],
+        5.0
     );
     workspace.ok(&["read-envelope", PROJECT, "title"]);
 
@@ -11095,6 +11091,16 @@ fn a_batch_lists_the_errors_that_do_not_depend_on_each_other() {
     assert!(error.contains("change 6 (create"), "{error}");
     assert!(error.contains("1 later change"), "{error}");
     assert_eq!(workspace.inspect(), before);
+
+    // Errors of the text of an operation and of its command come together.
+    let batch = json!([
+        {"op":"craete","id":"a"},
+        {"op":"add_live_effect","id":"a","kind":"glow"},
+        {"op":"set","id":"a","filll":"#fff"},
+    ]);
+    let error = batch_error(&workspace, &batch.to_string());
+    assert_eq!(error.lines().count(), 3, "{error}");
+    assert!(error.contains("create"), "{error}");
 
     let broken: Vec<_> = (0..14)
         .map(|_| json!({"op":"create","kind":"star"}))

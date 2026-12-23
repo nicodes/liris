@@ -2876,22 +2876,24 @@ impl Document {
             let plan = self.plan_role_transfer(edit)?;
             return self.edited_ordinary_changes(plan.changes.into_iter().map(Ok));
         }
-        self.edited_steps(first.into_iter().chain(changes), steps)
+        self.edited_steps(first.into_iter().chain(changes), steps, None)
     }
 
     fn edited_ordinary_changes(
         &self,
         changes: impl IntoIterator<Item = Result<Change, String>>,
     ) -> Result<Self, String> {
-        self.edited_steps(changes, &[])
+        self.edited_steps(changes, &[], None)
     }
 
-    /// Applies a batch. With `steps`, an error names its operation, and the errors of later
-    /// operations that do not depend on it come in the same answer.
+    /// Applies a batch. With `steps`, an error names its operation. Then a second pass gives the
+    /// errors of later operations too, if they do not depend on the first. It starts from the
+    /// operation number `failed`, and keeps a copy of the document before each operation.
     fn edited_steps(
         &self,
         changes: impl IntoIterator<Item = Result<Change, String>>,
         steps: &[batch::Step],
+        failed: Option<usize>,
     ) -> Result<Self, String> {
         let mut errors = BatchErrors::default();
         let mut missing = HashSet::new();
@@ -2920,11 +2922,13 @@ impl Document {
                 && !errors.is_empty()
                 && step.needs(&missing)
             {
-                missing.extend(step.own.iter().cloned());
+                missing.extend(step.own().map(str::to_owned));
                 errors.skip();
                 continue;
             }
-            let before = (steps.len() > 1).then(|| candidate.clone());
+            let before = failed
+                .is_some_and(|failed| number >= failed)
+                .then(|| candidate.clone());
             let result = change.and_then(|mut change| {
                 if matches!(&change, Change::ConsolidateClips(_))
                     && std::mem::replace(&mut consolidated, true)
@@ -3148,6 +3152,10 @@ impl Document {
             let Some(step) = step else {
                 return Err(format!("change {number}: {error}"));
             };
+            if failed.is_none() && steps.len() > 1 {
+                let again = steps.iter().flat_map(batch::Step::changes);
+                return self.edited_steps(again, steps, Some(number));
+            }
             errors.add(&step.label, &error);
             let Some(before) = before.filter(|_| !errors.is_full()) else {
                 break;
@@ -3157,13 +3165,12 @@ impl Document {
             compound_guard = candidate.compound_guard()?;
             blend_guard = candidate.object_blend_guard()?;
             missing.extend(
-                step.own
-                    .iter()
+                step.own()
                     .filter(|id| {
-                        candidate.layers.iter().all(|layer| layer.id != **id)
-                            && candidate.groups.iter().all(|group| group.id != **id)
+                        candidate.layers.iter().all(|layer| layer.id != *id)
+                            && candidate.groups.iter().all(|group| group.id != *id)
                     })
-                    .cloned(),
+                    .map(str::to_owned),
             );
         }
         errors.into_result()?;

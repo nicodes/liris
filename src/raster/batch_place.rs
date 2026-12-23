@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use super::{Image, JPEG_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, Placement, jpeg, normalized_png};
-use crate::{Change, Document, batch::Step, presentation};
+use crate::{BatchErrors, Change, Document, batch::Step, presentation};
 
 /// `{"op":"place_image","id":"hero","source":"hero.png","x":0,"y":0,"width":640}`
 #[derive(Deserialize)]
@@ -30,23 +30,28 @@ pub type ReadFile<'a> = dyn FnMut(&str, usize) -> Result<Vec<u8>, String> + 'a;
 /// Reads the pictures that a batch names. Each file is read and decoded once.
 pub(crate) fn load(
     changes: &mut [Change],
-    steps: &[Step],
+    steps: &mut [Step],
     read: &mut ReadFile<'_>,
 ) -> Result<(), String> {
     let mut images = HashMap::<String, Image>::new();
+    let mut errors = BatchErrors::default();
     // A placed object is one written change, followed by a change that Liris adds.
     let written = changes
         .iter_mut()
         .filter(|change| !matches!(change, Change::Reorder { placed: true, .. }));
-    for (index, change) in written.enumerate() {
+    for (change, step) in written.zip(steps) {
+        if errors.is_full() {
+            break;
+        }
         let Change::PlaceImage(place) = change else {
             continue;
         };
         if let Some(image) = images.get(&place.source) {
             place.image = Some(image.clone());
+            step.image = Some(image.clone());
             continue;
         }
-        let image = read(
+        let image = match read(
             &place.source,
             PNG_IMPORT_MAX_BYTES.max(JPEG_IMPORT_MAX_BYTES),
         )
@@ -56,16 +61,24 @@ pub(crate) fn load(
             } else {
                 normalized_png(&bytes)
             }
-        })
-        .map_err(|error| {
-            let label = steps.get(index).map_or("", |step| step.label.as_str());
-            let start = if label.is_empty() { "" } else { ": " };
-            format!("{label}{start}{}: {error}", place.source)
-        })?;
+        }) {
+            Ok(image) => image,
+            Err(error) => {
+                errors.add(&step.label, &format!("{}: {error}", place.source));
+                continue;
+            }
+        };
         images.insert(place.source.clone(), image.clone());
+        step.image = Some(image.clone());
         place.image = Some(image);
     }
-    Ok(())
+    errors.into_result()
+}
+
+impl PlaceImage {
+    pub(crate) fn set_image(&mut self, image: Option<Image>) {
+        self.image = image;
+    }
 }
 
 impl Document {

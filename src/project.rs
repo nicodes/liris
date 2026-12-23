@@ -1962,13 +1962,13 @@ impl TryFrom<Vec<Value>> for EditBatch {
         let mut errors = crate::BatchErrors::default();
         let mut changes = Vec::with_capacity(count);
         let mut steps = Vec::with_capacity(count);
-        for (index, value) in values.iter().enumerate() {
-            let step = crate::batch::Step::new(index, count, value);
-            for change in Change::parse_all(value) {
+        for (index, value) in values.into_iter().enumerate() {
+            let label = crate::change_label(index, count, &value);
+            for change in Change::parse_all(&value) {
                 match change {
                     Ok(change) => changes.push(change),
                     Err(error) => {
-                        errors.add(&step.label, &error.to_string());
+                        errors.add(&label, &error.to_string());
                         break;
                     }
                 }
@@ -1976,7 +1976,7 @@ impl TryFrom<Vec<Value>> for EditBatch {
             if errors.is_full() {
                 break;
             }
-            steps.push(step);
+            steps.push(crate::batch::Step::new(label, value));
         }
         errors.into_result().map_err(ProjectError::InvalidEdit)?;
         Ok(Self(changes, steps))
@@ -1992,7 +1992,7 @@ impl EditBatch {
         read: &mut crate::raster::batch_place::ReadFile<'_>,
     ) -> Result<Self, ProjectError> {
         let mut batch = Self::try_from(values)?;
-        crate::raster::batch_place::load(&mut batch.0, &batch.1, read)
+        crate::raster::batch_place::load(&mut batch.0, &mut batch.1, read)
             .map_err(ProjectError::InvalidEdit)?;
         Ok(batch)
     }

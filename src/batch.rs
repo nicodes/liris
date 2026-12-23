@@ -4,47 +4,59 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
+use crate::{Change, raster::Image};
+
 /// The most errors that one answer lists.
 const MAX_ERRORS: usize = 10;
 
-/// One written operation of a batch: its name for errors, and the names in it.
-#[derive(Clone, Debug, Default)]
+/// One written operation of a batch, kept to explain an error.
 pub(crate) struct Step {
+    source: Value,
     pub(crate) label: String,
-    /// The object that it makes or changes.
-    pub(crate) own: Vec<String>,
-    /// All other names, such as the members of a group.
-    pub(crate) names: Vec<String>,
+    /// The picture that `place_image` read.
+    pub(crate) image: Option<Image>,
 }
 
 impl Step {
-    pub(crate) fn new(index: usize, count: usize, value: &Value) -> Self {
-        let mut step = Self {
-            label: change_label(index, count, value),
-            ..Self::default()
-        };
-        for name in ["id", "new_id"] {
-            if let Some(id) = value[name].as_str() {
-                step.own.push(id.into());
-            }
+    pub(crate) fn new(label: String, source: Value) -> Self {
+        Self {
+            source,
+            label,
+            image: None,
         }
-        collect(value, &mut step.names);
-        step
+    }
+
+    /// Reads the operation again, for a second pass that looks for more errors.
+    pub(crate) fn changes(&self) -> impl Iterator<Item = Result<Change, String>> {
+        Change::parse_all(&self.source).map(|change| {
+            let mut change = change.map_err(|error| error.to_string())?;
+            if let Change::PlaceImage(place) = &mut change {
+                place.set_image(self.image.clone());
+            }
+            Ok(change)
+        })
+    }
+
+    /// The object that the operation makes or changes.
+    pub(crate) fn own(&self) -> impl Iterator<Item = &str> {
+        ["id", "new_id"]
+            .into_iter()
+            .filter_map(|name| self.source[name].as_str())
     }
 
     /// Whether the operation uses an object that an earlier error left out.
     pub(crate) fn needs(&self, missing: &HashSet<String>) -> bool {
-        self.names.iter().any(|name| missing.contains(name))
+        mentions(&self.source, missing)
     }
 }
 
-/// Every short text in an operation can be the name of an object.
-fn collect(value: &Value, names: &mut Vec<String>) {
+/// Every text in an operation can be the name of an object.
+fn mentions(value: &Value, names: &HashSet<String>) -> bool {
     match value {
-        Value::String(text) if text.len() <= 128 => names.push(text.clone()),
-        Value::Array(values) => values.iter().for_each(|value| collect(value, names)),
-        Value::Object(fields) => fields.values().for_each(|value| collect(value, names)),
-        _ => {}
+        Value::String(text) => names.contains(text),
+        Value::Array(values) => values.iter().any(|value| mentions(value, names)),
+        Value::Object(fields) => fields.values().any(|value| mentions(value, names)),
+        _ => false,
     }
 }
 
