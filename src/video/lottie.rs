@@ -6,7 +6,7 @@ use liris::{
 };
 use serde_json::{Value, json};
 
-use crate::{Result, write_binary_stdout};
+use crate::{Result, scale_value, write_binary_stdout};
 
 pub(crate) const MODES: &[&str] = &["vector", "frames"];
 
@@ -65,7 +65,7 @@ pub(crate) fn render(
         LottieMode::Vector => "vector",
         LottieMode::Frames => "frames",
     });
-    report["scale"] = json!(options.scale);
+    report["scale"] = scale_value(options.scale);
     if let Some(board) = options.board {
         report["board"] = json!(board);
     }

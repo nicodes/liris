@@ -26,8 +26,10 @@ pub(super) struct NativeSvg<'a> {
     pub(super) height: u32,
 }
 
-/// Highest integer supersampling scale supported by PNG export.
+/// Highest supersampling scale of a raster export.
 pub const PNG_MAX_SCALE: u32 = 8;
+/// Lowest scale of a raster export, for drafts.
+pub const PNG_MIN_SCALE: f64 = 0.1;
 /// Maximum width or height of the scaled output.
 pub const PNG_MAX_DIMENSION: u32 = 16_384;
 /// Maximum scaled output area, including 4096 by 2160 at scale 1.
@@ -52,15 +54,16 @@ impl<'a> PngPlan<'a> {
     pub(super) fn new(
         document: &Document,
         board: Option<&'a str>,
-        scale: u32,
+        scale: impl Into<f64>,
         background: Option<&str>,
     ) -> Result<Self, String> {
-        if !(1..=PNG_MAX_SCALE).contains(&scale) {
+        let scale = scale.into();
+        if !(PNG_MIN_SCALE..=f64::from(PNG_MAX_SCALE)).contains(&scale) {
             return Err(format!(
-                "PNG scale must be an integer from 1 to {PNG_MAX_SCALE}"
+                "Render scale must be a number from {PNG_MIN_SCALE} to {PNG_MAX_SCALE}"
             ));
         }
-        Self::with_scale(document, board, f64::from(scale), background)
+        Self::with_scale(document, board, scale, background)
     }
 
     fn with_scale(
@@ -121,6 +124,13 @@ impl<'a> PngPlan<'a> {
             appearance_peak,
             native_assets: RefCell::default(),
         })
+    }
+
+    /// Leaves out the last column or row of an odd size.
+    pub(super) fn crop_to_even(&mut self) {
+        self.width = (self.width & !1).max(2);
+        self.height = (self.height & !1).max(2);
+        self.pixels = u64::from(self.width) * u64::from(self.height);
     }
 
     pub(super) fn render_pixels(
@@ -229,13 +239,14 @@ impl Document {
     }
 
     /// Renders the named artboard, or the first artboard, as an RGBA8 PNG.
-    /// Scale must be from 1 through 8. An opaque `#RRGGBB` background is optional.
+    /// Scale must be from 0.1 through 8. An opaque `#RRGGBB` background is optional.
     pub fn render_png(
         &self,
         board: Option<&str>,
-        scale: u32,
+        scale: impl Into<f64>,
         background: Option<&str>,
     ) -> Result<Vec<u8>, String> {
+        let scale = scale.into();
         if let Some(document) = self.publication_projection(board)? {
             return document.render_png(board, scale, background);
         }
@@ -438,14 +449,15 @@ mod tests {
             .unwrap();
         let png = doc.render_png(None, 2, None).unwrap();
         let options = AnimationOptions {
-            scale: 2,
+            scale: 2.0,
             ..Default::default()
         };
         let apng = doc.render_apng(options, 0).unwrap();
-        let sequence = AnimationPlan::new(&doc, options)
+        let pixels = AnimationPlan::new(&doc, options)
             .unwrap()
-            .frame_png(&doc, 0)
+            .frame_pixels_with_captions(&doc, 0, None)
             .unwrap();
+        let sequence = encode_png(63, 41, pixels).unwrap();
         let expected = [0, 0, 0, 63, 0, 0, 0, 41];
         assert_eq!(png[16..24], expected);
         assert_eq!(apng[16..24], expected);

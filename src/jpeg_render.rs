@@ -10,18 +10,19 @@ pub const JPEG_MAX_BYTES: u64 = MAX_FILE_BYTES;
 impl Document {
     /// Renders the named artboard, or the first artboard, as an opaque JPEG.
     ///
-    /// Scale is an integer from 1 through 8. The background defaults to white.
+    /// Scale is a number from 0.1 through 8. The background defaults to white.
     /// An optional `#RRGGBB` background is composited before encoding.
     pub fn render_jpeg(
         &self,
         board: Option<&str>,
-        scale: u32,
+        scale: impl Into<f64>,
         background: Option<&str>,
         quality: u8,
     ) -> Result<Vec<u8>, String> {
         if !(1..=100).contains(&quality) {
             return Err("JPEG quality must be an integer from 1 to 100".into());
         }
+        let scale = scale.into();
         if let Some(document) = self.publication_projection(board)? {
             return document.render_jpeg(board, scale, background, quality);
         }

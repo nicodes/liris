@@ -353,7 +353,7 @@ mod tests {
         let animation = AnimationOptions {
             from: Some(3),
             to: Some(5),
-            scale: 2,
+            scale: 2.0,
             background: Some("#112233"),
             ..Default::default()
         };
