@@ -57,6 +57,9 @@ impl Document {
         if self.has_draw_envelopes() {
             return export::prepare(&self.project_envelopes()?, board, all);
         }
+        if self.has_ink() {
+            return export::prepare(&self.project_ink()?, board, all);
+        }
         export::prepare(self, board, all)
     }
 }

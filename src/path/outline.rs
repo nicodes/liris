@@ -76,25 +76,10 @@ impl Document {
 
         let parent = parent_transform(self, &hierarchy, id)?;
         let world = Affine::new(layer.stroke_geometry_matrix(parent)?.0);
-        let resolved = layer.resolved_stroke(parent)?;
-        let mut path = centerline(layer.d.as_ref().expect("validated path data"))?;
-        let document_stroke = layer.uses_document_stroke();
-        if document_stroke {
-            path.apply_affine(world);
-        }
-        let outline = stroke_geometry(
-            path,
-            &resolved,
-            if document_stroke {
-                Affine::IDENTITY
-            } else {
-                world
-            },
-        )?;
-        let outline = if document_stroke {
-            world.inverse() * &outline
+        let outline = if layer.has_ink() {
+            layer.ink_outline()?
         } else {
-            outline
+            self.plain_outline(layer, parent, world)?
         };
         let bounds = (world * &outline).bounding_box();
         if !bounds.is_finite() || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
@@ -108,7 +93,11 @@ impl Document {
         if contours == 0 {
             return Err("The stroke left no closed outline contours".into());
         }
-        let path = PathData::try_from(outline.to_svg())?;
+        let path = PathData::try_from(if layer.has_ink() {
+            crate::ink::points::path_data(&outline)
+        } else {
+            outline.to_svg()
+        })?;
         let outline_id = if retains_fill {
             let base = format!("{id}-outline");
             let mut candidate = base.clone();
@@ -134,6 +123,34 @@ impl Document {
         })
     }
 
+    fn plain_outline(
+        &self,
+        layer: &Layer,
+        parent: crate::Matrix,
+        world: Affine,
+    ) -> Result<BezPath, String> {
+        let resolved = layer.resolved_stroke(parent)?;
+        let mut path = centerline(layer.d.as_ref().expect("validated path data"))?;
+        let document_stroke = layer.uses_document_stroke();
+        if document_stroke {
+            path.apply_affine(world);
+        }
+        let outline = stroke_geometry(
+            path,
+            &resolved,
+            if document_stroke {
+                Affine::IDENTITY
+            } else {
+                world
+            },
+        )?;
+        Ok(if document_stroke {
+            world.inverse() * &outline
+        } else {
+            outline
+        })
+    }
+
     pub(crate) fn outline_stroke(&mut self, id: &str) -> Result<(), String> {
         let plan = self.preview_outline_stroke(id)?;
         let index = self.unlocked_index(&plan.id)?;
@@ -145,6 +162,7 @@ impl Document {
         outline.gradient = None;
         outline.pattern = None;
         outline.d = Some(PathData::try_from(plan.path)?);
+        outline.points = None;
         remove_stroke(&mut outline);
         if plan.retains_fill {
             let hierarchy = Hierarchy::new(self)?;
@@ -172,6 +190,7 @@ fn remove_stroke(layer: &mut Layer) {
     layer.stroke_width = default_stroke_width();
     layer.stroke_token = None;
     layer.stroke_style = Default::default();
+    layer.points = None;
 }
 
 fn centerline(path: &PathData) -> Result<BezPath, String> {

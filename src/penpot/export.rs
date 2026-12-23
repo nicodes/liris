@@ -44,6 +44,9 @@ pub(super) fn prepare(document: &Document) -> Result<(Output, PenpotReport), Str
     if document.has_draw_envelopes() {
         return Err("Expand Draw envelopes before exporting to Penpot".into());
     }
+    if document.has_ink() {
+        return prepare(&document.project_ink()?);
+    }
     document.validate()?;
     if document.layers.len() + document.groups.len() > MAX_SHAPES {
         return Err("Canvas project exceeds the Penpot shape limit".into());

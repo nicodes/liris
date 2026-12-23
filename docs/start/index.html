@@ -92,9 +92,9 @@ This command reverses the palette edit if the project is still at revision one.<
 <figure class="listing"><figcaption class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>Undo result</strong><button type="button" class="copy" aria-label="Copy Undo result code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-json">{"action":"undo","revision":2}</code></pre></figure>
 <p>The sunset is back. Undo records a new revision so other editors can see the change.</p></section>
 <section id="discover"><h2>Find a command</h2>
-<p>Use <code>find</code> with plain words to get the right command and <code>describe</code> to check a verb’s arguments and examples.
+<p>Use <code>commands</code> to discover verbs and <code>describe</code> to check a verb’s arguments and examples.
 Both work without a project. Use <code>inspect</code> to read the specific file you are editing.</p>
-<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris find change several shapes in one step
+<figure class="listing"><figcaption class="listing-bar"><strong><span class="terminal-icon" aria-hidden="true"></span>Terminal</strong><button type="button" class="copy" aria-label="Copy Terminal code" data-copy hidden></button></figcaption><pre tabindex="0"><code class="language-sh">liris commands --workspace draw --query import
 liris draw describe apply
 liris draw inspect alpine.json</code></pre></figure>
 <p>Stop Studio with <kbd>Ctrl</kbd> + <kbd>C</kbd> in its terminal. For project libraries, desktop builds and shortcuts, read the

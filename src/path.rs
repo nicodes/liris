@@ -24,6 +24,20 @@ impl PathData {
     pub(super) fn as_str(&self) -> &str {
         &self.0
     }
+    /// Accepts only the stored form: one explicit absolute command per segment.
+    pub(super) fn strict(data: String) -> Result<Self, String> {
+        parse(&data)?;
+        Ok(Self(data))
+    }
+
+    /// Coordinate pairs in one command. The anchor is the last pair.
+    pub(super) fn pairs(&self, segment: usize) -> Option<usize> {
+        let segments = self.segments();
+        segments
+            .get(segment)
+            .map(|segment| segment.coordinates.len() / 2)
+    }
+
     pub(super) fn points(&self) -> Value {
         let mut points = Vec::new();
         for (segment, command) in self.segments().into_iter().enumerate() {
@@ -100,8 +114,18 @@ impl TryFrom<String> for PathData {
     type Error = String;
 
     fn try_from(data: String) -> Result<Self, Self::Error> {
-        parse(&data)?;
-        Ok(Self(data))
+        match parse(&data) {
+            Ok(_) => Ok(Self(data)),
+            // Every other SVG path command is rewritten to the stored form.
+            Err(error) => crate::svg_import::path::normalize(&data).map_err(|other| {
+                let stored = |byte: u8| b"MLQCZeE".contains(&byte) || !byte.is_ascii_alphabetic();
+                if data.bytes().all(stored) {
+                    error
+                } else {
+                    other
+                }
+            }),
+        }
     }
 }
 

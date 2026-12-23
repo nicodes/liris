@@ -194,6 +194,7 @@ fn append_paint(
         adjustment: None,
         clip_grade: None,
         d: path,
+        points: None,
         view_width: has_path.then_some(width),
         view_height: has_path.then_some(height),
         transform: None,

@@ -112,6 +112,7 @@ impl Document {
             adjustment: None,
             clip_grade: None,
             d: Some(PathData::try_from(path.data)?),
+            points: None,
             view_width: Some(path.width),
             view_height: Some(path.height),
             transform: None,

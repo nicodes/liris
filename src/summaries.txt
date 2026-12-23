@@ -41,7 +41,7 @@ compare-asset-link: Compare a linked picture with its source file. | changed mis
 compare-revisions: List the differences between two saved revisions. | diff history changes
 copy-revision: Copy an older revision into a new project file. | history branch duplicate recover
 copy-selection: Copy layers to a fragment file for another project. | clipboard transfer between files
-create: Draw a rectangle, ellipse or path layer. | add shape circle square box line polygon curve vector draw background gradient fill
+create: Draw a rectangle, ellipse or path layer. | add shape circle square box line polygon curve vector draw background gradient fill ink brush taper
 create-version: Save the current state as a named version. | snapshot milestone checkpoint
 delete: Delete a layer. | remove erase
 delete-version: Delete a named version. | snapshot
