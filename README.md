@@ -4899,7 +4899,7 @@ liris video apply interview.json '[{"op":"set_key","id":"shot","frame":60,"opaci
 liris video render interview.json film.mp4
 ```
 
-`--start` and `--frames` count timeline frames. `--from` and `--to` count project frames in the recording at normal speed, also if the recording has a different frame rate. `--rate 50` plays at half speed, and `retime-clip` changes the speed later. Each project frame shows the last source picture at or before its time. Without a position and size, the picture fits inside the artboard. With only `--width` or `--height` it keeps its proportions.
+`--start` and `--frames` count timeline frames. `--from` and `--to` count project frames in the recording at normal speed, also if the recording has a different frame rate. `--rate 50` plays at half speed, and `retime-clip` changes the speed later. `--reverse true` plays the range from its end to its start. Each project frame shows the last source picture at or before its time. Without a position and size, the picture fits inside the artboard. With only `--width` or `--height` it keeps its proportions. `--crop 420,0,1080,1080` uses only this part of the recording, given as X, Y, width and height in its pixels. `crop-recording` changes it later and keeps what stays visible in place.
 
 Draw above the layer, move and scale it with keys, and use blend modes, opacity and clip grades. To mask it, put it in a group with a shape and use `clip`. It also works inside a composition. `set-span`, `move-span`, `split-layer`, `slip`, `roll`, `slide` and `ripple` keep the unused parts of the recording. A batch can add many shots at once with the operation `place_recording`, which takes the ID of a linked recording. The sound of the recording is not placed.
 

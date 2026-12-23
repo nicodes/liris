@@ -5389,6 +5389,7 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         }
         ("slip" | "roll" | "slide", _) => video::cut_edit(op, a)?,
         ("ripple", _) => video::ripple_edit(a)?,
+        (video::footage::CROP, _) => video::footage::crop_edit(a)?,
         ("link" | "unlink", _) => video::link_edit(op, a)?,
         ("set-guide", [id, flag, state]) if flag == "--guide" => {
             json!({"id":id,"guide":state.parse::<bool>().map_err(|_|"--guide expects true or false")?})

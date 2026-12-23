@@ -32,6 +32,8 @@ const KEPT_PICTURES: usize = 3;
 const MAX_SKIP_SECONDS: f64 = 2.0;
 /// Pictures decoded ahead of the first request, because threads can ask in a mixed order.
 const LEAD_IN: u32 = 12;
+/// The same for footage that plays backward, where one decoder serves this many frames.
+const BACKWARD_LEAD: u32 = 30;
 const PREROLL_US: u64 = 500_000;
 /// Tolerance for timestamps that were rounded to microseconds.
 const ROUNDING_US: f64 = 200.0;
@@ -70,6 +72,7 @@ struct Clip {
     offset_us: u64,
     /// Bits of the source time between two project frames.
     step: u64,
+    crop: Option<[u32; 4]>,
 }
 
 struct Slot {
@@ -118,6 +121,7 @@ impl FootageMedia {
             sha256: recording.sha256.clone(),
             offset_us: footage.offset_us,
             step: footage.step_us().to_bits(),
+            crop: footage.crop,
         };
         let slot = {
             let mut slots = guard(&self.streams);
@@ -138,17 +142,29 @@ impl FootageMedia {
         };
         let mut current = guard(&slot.stream);
         let reach = (footage.fps * MAX_SKIP_SECONDS) as u32;
+        let mut waiting = VecDeque::new();
         if let Some(stream) = current.as_mut() {
             if let Some(picture) = stream.held(index) {
                 return Ok(picture);
             }
             if index < stream.next || index - stream.next > reach {
+                if footage.reverse {
+                    // Another thread can still ask for these.
+                    waiting = std::mem::take(&mut stream.waiting);
+                }
                 *current = None;
             }
         }
         if current.is_none() {
-            let start = index.saturating_sub(LEAD_IN);
-            *current = Some(source.open(footage, start, (width, height))?);
+            let lead = if footage.reverse {
+                BACKWARD_LEAD
+            } else {
+                LEAD_IN
+            };
+            let start = index.saturating_sub(lead);
+            let mut stream = source.open(footage, start, (width, height))?;
+            stream.waiting = waiting;
+            *current = Some(stream);
         }
         let stream = current.as_mut().expect("open footage stream");
         let result = stream.read_to(index);
@@ -256,8 +272,11 @@ impl Source {
         // Move the wanted time to zero. Then `fps` holds the last picture at or before each
         // project frame, also for recordings with a variable frame rate.
         let origin = (shown - seek) as f64 + ROUNDING_US;
+        let crop = footage.crop.map_or(String::new(), |[x, y, w, h]| {
+            format!("crop=w={w}:h={h}:x={x}:y={y}:exact=1,")
+        });
         let mut filter = format!(
-            "settb=AVTB,setpts=(PTS-{origin})/{speed},fps=fps={rate}/{scale}:start_time=0:round=up,tpad=stop=-1:stop_mode=clone,scale=w={width}:h={height}"
+            "settb=AVTB,setpts=(PTS-{origin})/{speed},fps=fps={rate}/{scale}:start_time=0:round=up,tpad=stop=-1:stop_mode=clone,{crop}scale=w={width}:h={height}"
         );
         if self.untagged_hd {
             filter.push_str(":in_color_matrix=bt709");

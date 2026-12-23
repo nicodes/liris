@@ -265,10 +265,10 @@ fn footage_follows_cuts_masks_and_compositions() {
             "slow",
             "--rate",
             "50",
-            "--reverse",
-            "true",
+            "--duration",
+            "whole-frames",
         ],
-        "no reverse",
+        "no duration",
     );
 
     // Half opacity, inside a clip group, inside a composition that starts later.
@@ -361,4 +361,47 @@ fn footage_keeps_time_when_frame_rates_differ_and_explains_missing_files() {
         "has changed",
     );
     space.refused(&["place-recording", "edit.json", "two", "other"], "slow");
+}
+
+#[test]
+fn footage_plays_backward_and_shows_a_part_of_the_picture() {
+    let Some((space, ffmpeg)) = Workspace::new() else {
+        return;
+    };
+    recording(&space.0, &ffmpeg, "numbers.mp4", "60", 200);
+    space.project("60", "120");
+    let placed = space.video(&[
+        "place-recording",
+        "edit.json",
+        "shot",
+        "numbers.mp4",
+        "--from",
+        "50",
+        "--to",
+        "149",
+        "--reverse",
+        "true",
+    ]);
+    assert_eq!([&placed["from"], &placed["to"]], [&json!(149), &json!(50)]);
+    space.video(&["render", "edit.json", "frames", "--format", "sequence"]);
+    for frame in 0..100_u32 {
+        let picture = Picture::read(&space.0.join(format!("frames/frame_{:05}.png", frame + 1)));
+        assert_eq!(picture.number(), 149 - frame, "frame {frame}");
+    }
+    // The other direction shows the same range.
+    space.video(&["retime-clip", "edit.json", "shot", "--rate", "50"]);
+    assert_eq!(space.frame(0).number(), 50);
+    assert_eq!(space.frame(100).number(), 100);
+
+    // The right half keeps its place. Then it fills the board.
+    space.video(&["crop-recording", "edit.json", "shot", "40,0,40,40"]);
+    let half = space.frame(100);
+    assert_eq!(half.at(36, 20)[3], 0);
+    assert_eq!(half.number() >> 5, 100 >> 5);
+    space.refused(
+        &["crop-recording", "edit.json", "shot", "40,0,41,40"],
+        "80x40",
+    );
+    space.video(&["crop-recording", "edit.json", "shot", "none"]);
+    assert_eq!(space.frame(100).number(), 100);
 }

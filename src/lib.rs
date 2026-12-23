@@ -1343,6 +1343,10 @@ enum Change {
     DetachSymbol(timeline::symbols::detach::DetachSymbol),
     PlaceComposition(timeline::symbols::compositions::PlaceComposition),
     PlaceRecording(FootagePlacement),
+    CropRecording {
+        id: String,
+        crop: Option<[u32; 4]>,
+    },
     SetCompositionInstance(timeline::symbols::compositions::SetCompositionInstance),
     EditComposition(timeline::symbols::EditSymbol),
     EditDrawScene {
@@ -2394,6 +2398,7 @@ impl Change {
             | Self::Precompose(_)
             | Self::PlaceComposition(_)
             | Self::PlaceRecording(_)
+            | Self::CropRecording { .. }
             | Self::EditComposition(_)
             | Self::EditDrawScene { .. }
             | Self::AddCaptionTrack(_)
@@ -3326,7 +3331,7 @@ impl Document {
                     .and_then(|raster| raster.sampled_frame)
             {
                 state["layers"][index]["raster"]["footage"]["time_us"] =
-                    Value::from(footage.time_us(shown as u32));
+                    Value::from(footage.shown_us(shown as u32));
             } else if let Some(asset) = self.multicam_display_asset(&layer.id).or_else(|| {
                 let raster = layer.raster.as_ref()?;
                 raster.sampled_frame.map(|_| raster.display_asset())
@@ -3524,6 +3529,7 @@ impl Document {
             Change::DetachSymbol(args) => self.detach_symbol(args)?,
             Change::PlaceComposition(args) => self.place_composition(args)?,
             Change::PlaceRecording(args) => self.place_footage(args)?,
+            Change::CropRecording { id, crop } => self.crop_footage(&id, crop)?,
             Change::SetCompositionInstance(args) => self.set_composition_instance(args)?,
             Change::EditComposition(args) => self.edit_composition(args)?,
             Change::EditDrawScene { edit } => self.edit_draw_scene(edit)?,

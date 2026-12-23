@@ -24,16 +24,16 @@ impl Document {
             .span
             .ok_or("clip speed requires a timed picture sequence")?;
         if let Some(footage) = layer_footage(layer) {
-            if reverse || preserve_pitch || duration.is_some() {
+            if preserve_pitch || duration.is_some() {
                 return Err(
-                    "linked footage accepts --rate and --ripple only: it has no reverse, duration or pitch setting"
+                    "linked footage accepts --rate, --reverse and --ripple only: it has no duration or pitch setting"
                         .into(),
                 );
             }
-            if footage.rate == rate {
+            if footage.rate == rate && footage.reverse == reverse {
                 return Ok(());
             }
-            let (conformed, frames) = footage.retimed(span, rate)?;
+            let (conformed, frames) = footage.retimed(span, rate, reverse)?;
             let new = self.retimed_span(id, span, frames, ripple)?;
             return self.apply_retime(index, new, ripple, |raster| {
                 raster.footage = Some(conformed);

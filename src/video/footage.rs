@@ -9,9 +9,27 @@ use serde_json::{Value, json};
 use crate::{Result, argument, option};
 
 pub(crate) const VERB: &str = "place-recording";
-const SYNTAX: &str = "PROJECT LAYER RECORDING [--start FRAME] [--from FRAME] [--to FRAME | --frames N] [--rate PERCENT] [--x X] [--y Y] [--width W] [--height H] [--media-root DIR] [--if-revision N]";
+pub(crate) const CROP: &str = "crop-recording";
+const CROP_SYNTAX: &str = "PROJECT LAYER X,Y,WIDTH,HEIGHT|none [--if-revision N]";
+const SYNTAX: &str = "PROJECT LAYER RECORDING [--start FRAME] [--from FRAME] [--to FRAME | --frames N] [--rate PERCENT] [--reverse BOOL] [--crop X,Y,WIDTH,HEIGHT] [--x X] [--y Y] [--width W] [--height H] [--media-root DIR] [--if-revision N]";
 
 pub(crate) fn describe(verb: &str) -> Option<Value> {
+    if verb == CROP {
+        return Some(json!({
+            "verb":CROP,"syntax":format!("liris video {CROP} {CROP_SYNTAX}"),
+            "arguments":[
+                argument("project","project-file",true),
+                argument("layer","footage-layer-id",true),
+                argument("crop","x,y,width,height in pixels of the recording, or none",true),
+            ],
+            "options":[option("if-revision","nonnegative-integer",false)],
+            "examples":[
+                "liris video crop-recording edit.json shot 420,0,1080,1080",
+                "liris video crop-recording edit.json shot none",
+            ],
+            "behavior":"Uses another part of the recording in a footage layer. The part that stays visible keeps its place and scale on the artboard. Keys, span and speed stay. In a batch: {\"op\":\"crop_recording\",\"id\":\"shot\",\"crop\":[420,0,1080,1080]}, or null for the full picture.",
+        }));
+    }
     (verb == VERB).then(|| {
         json!({
             "verb":VERB,"syntax":format!("liris video {VERB} {SYNTAX}"),
@@ -26,6 +44,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
                 option("to","inclusive-recording-frame",false),
                 option("frames","positive-integer",false),
                 option("rate","1-to-1000-percent",false),
+                option("reverse","boolean",false),
+                option("crop","x,y,width,height in pixels of the recording",false),
                 option("x","number",false),option("y","number",false),
                 option("width","positive-number",false),option("height","positive-number",false),
                 option("media-root","local-directory (defaults to LIRIS_MEDIA_ROOT, then the project folder)",false),
@@ -38,10 +58,11 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             ],
             "behavior":"Adds footage of any length as one picture layer above the others. The pictures stay in the recording: the project keeps its path, digest and used range. A path that is new to the project is linked first. Position, scale, opacity, keys, blend modes, clip grades, clip groups, compositions, set-span, move-span, slip, split, ripple and retime-clip work on it as on an image sequence. For a mask, put it in a group with a shape and use clip.",
             "frames":"--start and --frames count timeline frames. --from and --to count project frames in the recording at normal speed, also if the recording has a different frame rate. The default range ends with the recording or the timeline.",
-            "speed":"--rate 50 plays at half speed, so the range --from to --to fills twice as many timeline frames. Change it later with retime-clip.",
+            "speed":"--rate 50 plays at half speed, so the range --from to --to fills twice as many timeline frames. Change it later with retime-clip. --reverse true plays the range from its end to its start.",
             "batch_example":[{"op":"place_recording","id":"shot","recording":"take","start":120,"from":300,"to":479,"rate":75,"width":1920}],
             "batch":"liris video apply takes place_recording with the same names. There, recording is the ID of a linked recording: use attach-recording first.",
             "size":"Without a position and size, the picture fits inside the artboard and is centred. With only --width or --height, it keeps its proportions.",
+            "crop":"--crop 420,0,1080,1080 uses only this part of the picture. The layer size is then the size of this part. Change it later with crop-recording.",
             "sound":"The sound of the recording is not placed. Extract it to a WAV and use liris audio place.",
             "render":"Render commands find the recording in LIRIS_MEDIA_ROOT or in the folder of the project, check its digest and stream it through FFmpeg.",
             "limits":{"picture_pixels":liris::PNG_MAX_PIXELS,"recordings":liris::recordings::MAX_RECORDINGS},
@@ -81,6 +102,12 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
             "--to" => placement.to = Some(frame()?),
             "--frames" => placement.frames = Some(frame()?),
             "--rate" => placement.rate = number()?,
+            "--reverse" => {
+                placement.reverse = value
+                    .parse()
+                    .map_err(|_| "--reverse expects true or false")?;
+            }
+            "--crop" => placement.crop = crop(value)?,
             "--x" => placement.x = number()?,
             "--y" => placement.y = number()?,
             "--width" => placement.width = number()?,
@@ -127,6 +154,28 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         .expect("result object")
         .extend(placed.as_object().expect("footage report").clone());
     Ok(Some(result))
+}
+
+fn crop(value: &str) -> Result<Option<[u32; 4]>> {
+    if value == "none" {
+        return Ok(None);
+    }
+    value
+        .split(',')
+        .map(|part| part.trim().parse::<u32>())
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .ok()
+        .and_then(|parts| <[u32; 4]>::try_from(parts).ok())
+        .map(Some)
+        .ok_or_else(|| format!("A crop is X,Y,WIDTH,HEIGHT in whole pixels, not {value:?}"))
+}
+
+/// The batch change of `crop-recording LAYER X,Y,WIDTH,HEIGHT|none`.
+pub(crate) fn crop_edit(args: &[String]) -> Result<Value> {
+    let [layer, area] = args else {
+        return Err(format!("Expected liris video {CROP} {CROP_SYNTAX}"));
+    };
+    Ok(json!({"id":layer,"crop":crop(area)?}))
 }
 
 enum Link {
