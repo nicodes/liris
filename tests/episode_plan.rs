@@ -340,11 +340,14 @@ fn a_scene_with_a_recording_does_not_break_the_episode() {
     folder.plan("plan/film.json", &plan);
     let error = folder.fails(&build);
     assert!(error.contains("in the layer \"moving\""), "{error}");
+    let read = || folder.ok(&["video", "read-episode", FILM])["revision"].clone();
+    assert_eq!(read(), 0);
     let graphic = json!({"action":"set","spec":{"id":"tag",
         "anchor":{"kind":"output","start_frame":0,"end_frame":9},
         "content":{"kind":"scene","file":"plan/tag.json"}}});
     let spec = graphic.to_string();
     let error = folder.fails(&["video", "edit-episode-graphics", FILM, "--spec", &spec]);
     assert!(error.contains("in the layer \"moving\""), "{error}");
+    assert_eq!(read(), 0);
     assert_eq!(fs::read(folder.0.join(FILM)).unwrap(), before);
 }
