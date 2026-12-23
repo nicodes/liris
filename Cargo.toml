@@ -19,7 +19,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 image-webp = "=0.2.5"
-kurbo = "=0.13.1"
+kurbo = "=0.13.2"
 linesweeper = "=0.5.0"
 md-5 = "=0.10.6"
 memmap2 = "=0.9.12"
@@ -36,13 +36,13 @@ skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }
 svgtypes = "0.16.1"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 unicode-normalization = "0.1"
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 weezl = "=0.1.12"
-zune-core = "=0.5.4"
-zune-jpeg = "=0.5.15"
+zune-core = "=0.5.5"
+zune-jpeg = "=0.5.17"
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1.9.0"
-zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
