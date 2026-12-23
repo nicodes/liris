@@ -11141,6 +11141,21 @@ fn a_batch_lists_the_errors_that_do_not_depend_on_each_other() {
         .collect();
     let error = batch_error(&workspace, &json!(broken).to_string());
     assert_eq!(error.matches("(create)").count(), 10, "{error}");
+
+    // The name of the group that Liris makes for the content of a shape is not in an error.
+    let inside = json!([
+        shape("cup"),
+        {"op":"create","kind":"rectangle","id":"shade","inside":"cup","x":4,"y":0,"width":5,"height":9},
+    ]);
+    workspace.ok(&["apply", PROJECT, &inside.to_string()]);
+    for id in ["cup", "cup-inside"] {
+        let batch =
+            json!([{"op":"set","id":id,"opacity":7}, {"op":"set","id":"stray","opacity":1}]);
+        let error = batch_error(&workspace, &batch.to_string());
+        let subject = if id == "cup" { "layer" } else { "group" };
+        let expected = format!("change 1 (set {id:?}): {subject} {id:?} opacity must be between");
+        assert!(error.starts_with(&expected), "{error}");
+    }
 }
 
 #[test]
