@@ -4028,6 +4028,7 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             description["format"] = if verb == "import" {
                 json!(format!("{recordings}, or Standard MIDI"))
             } else {
+                description["batch_example"] = json!([{"op":"place_clip","id":"voice","path":"voice.wav","start":4800,"track":"dialogue","fade_in":480}]);
                 json!(recordings)
             };
             description["aiff"] = audio::aiff_help();

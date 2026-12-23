@@ -17,11 +17,12 @@ use super::{
     audio::EpisodeAudioSettings,
     brand::{BRAND_KIT_MAX_BYTES, BrandEdit, PreparedBrandKit},
     graphics::{
-        GraphicAnchor, GraphicContent, GraphicEdit, GraphicSpec, SCENE_MAX_BYTES, SceneLibrary,
+        GraphicAnchor, GraphicContent, GraphicEdit, GraphicSpec, SCENE_MAX_BYTES, SceneFile,
+        SceneLibrary,
     },
 };
 use crate::{
-    Change, Document, WAV_IMPORT_MAX_BYTES,
+    Change, Document, ProjectFile, WAV_IMPORT_MAX_BYTES,
     audio::WavPlacement,
     codecs::episode::{DissolvePicture, check_dissolve},
     recordings::{
@@ -205,7 +206,7 @@ pub struct EpisodePlan {
     unchecked: Option<String>,
     placements: Vec<WavPlacement>,
     /// The projects of the scenes, by file name.
-    scenes: BTreeMap<String, Vec<u8>>,
+    scenes: BTreeMap<String, SceneFile>,
     brand: Option<PreparedBrandKit>,
 }
 
@@ -430,7 +431,8 @@ impl EpisodePlan {
             {
                 let bytes = read(&scene.file, SCENE_MAX_BYTES);
                 let bytes = at(format_args!("graphics[{index}]: {}", scene.file), bytes)?;
-                self.scenes.insert(scene.file.clone(), bytes);
+                self.scenes
+                    .insert(scene.file.clone(), SceneFile::new(bytes));
             }
         }
         for (index, sound) in self.sounds.iter().flatten().enumerate() {
@@ -441,6 +443,16 @@ impl EpisodePlan {
                 format_args!("audio[{index}]: {}", sound.file),
                 placement,
             )?);
+        }
+        Ok(())
+    }
+
+    /// Finds the recordings of the drawings. `folder` holds the plan. Call it after
+    /// [`Self::prepare`].
+    pub fn connect_scenes(&mut self, project: &ProjectFile, folder: &Path) -> Result<(), String> {
+        for (name, scene) in &mut self.scenes {
+            let bytes = std::mem::take(&mut scene.bytes);
+            *scene = at(name, project.scene_file(&folder.join(name), bytes))?;
         }
         Ok(())
     }
@@ -772,7 +784,7 @@ impl Document {
     fn build_graphics(
         &mut self,
         planned: Vec<PlannedGraphic>,
-        scenes: &BTreeMap<String, Vec<u8>>,
+        scenes: &BTreeMap<String, SceneFile>,
         changed: &mut Vec<String>,
     ) -> Result<(), String> {
         let ids: BTreeSet<_> = planned
@@ -803,8 +815,8 @@ impl Document {
             let mut scene = None;
             if let GraphicContent::Scene(insert) = &mut spec.content {
                 scene = scenes.get(&insert.file).cloned();
-                if let Some(bytes) = &scene {
-                    let digest = SceneLibrary::digest(bytes);
+                if let Some(file) = &scene {
+                    let digest = SceneLibrary::digest(file);
                     let path = format!("graphics[{index}]: {}", insert.file);
                     insert.source = Some(at(path, digest)?);
                 }

@@ -490,8 +490,17 @@ impl EpisodeRenderQueue {
         }
         let cancelled = || path.join("cancel").exists();
         let rendered = self.destination(&job.filename).and_then(|destination| {
-            render(&path, &destination, &mut job, root, jobs, &cancelled)
-                .map(|master| (master, destination))
+            let project = ProjectFile::new(&self.project_path);
+            render(
+                &path,
+                &project,
+                &destination,
+                &mut job,
+                root,
+                jobs,
+                &cancelled,
+            )
+            .map(|master| (master, destination))
         });
         let _state = lock(&path.join("state.lock"))?;
         job.mastering_active = false;
@@ -694,6 +703,7 @@ fn parts<'a>(
 
 fn render(
     folder: &Path,
+    project: &ProjectFile,
     destination: &Path,
     job: &mut EpisodeRenderJob,
     root: &RecordingRoot,
@@ -705,7 +715,8 @@ fn render(
     if format!("{:x}", Sha256::digest(&snapshot)) != job.snapshot_sha256 {
         return Err("Episode snapshot changed after enqueue".into());
     }
-    let document = Document::from_snapshot(&snapshot, &folder.join(super::SOUNDS))?;
+    let mut document = Document::from_snapshot(&snapshot, &folder.join(super::SOUNDS))?;
+    project.connect_media(&mut document, Some(root));
     let program = program(&document)?;
     if job.mastering.is_some() && program.sample_count > mastering::MAX_SAMPLES {
         return Err("Full-program mastering supports episodes up to 12 hours".into());
