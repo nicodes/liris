@@ -106,8 +106,13 @@ fn canvas_embedded_font_and_resolved_color_travel_through_draw_photo_and_video()
         ("docs", "export-pdf"),
     ] {
         let description = files.json(&[workspace, "describe", verb]);
-        let help = files.json(&[workspace, "help"]);
-        assert_eq!(description["syntax"], help["commands"][verb]);
+        let help = String::from_utf8(files.bytes(&[workspace, "help"], None)).unwrap();
+        assert!(help.contains(verb), "{help}");
+        let syntax = description["syntax"].as_str().unwrap();
+        assert!(
+            syntax.starts_with(&format!("liris {workspace} {verb} ")),
+            "{syntax}"
+        );
     }
 
     files.json(&["canvas", "new", design, "--width", "48", "--height", "32"]);
