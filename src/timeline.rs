@@ -137,6 +137,15 @@ impl Document {
         self.timeline.map(|timeline| timeline.frames)
     }
 
+    pub fn timeline_fps(&self) -> Option<f64> {
+        self.timeline.map(|timeline| timeline.fps)
+    }
+
+    /// The options of `set-timeline` for a timeline of this length at the same rate.
+    pub fn timeline_options(&self, frames: u32) -> Option<String> {
+        self.timeline.map(|timeline| timeline.options(frames))
+    }
+
     /// Returns the movie clock used for the current saved frame rate.
     pub fn timeline_clock(&self) -> Option<TimelineClock> {
         let (numerator, denominator) = crate::animation_export::frame_rate(self.timeline?.fps);
@@ -163,11 +172,22 @@ impl Timeline {
     pub(super) fn require_frame(self, frame: u32) -> Result<(), String> {
         if frame >= self.frames {
             return Err(format!(
-                "frame {frame} is outside the timeline (0–{})",
-                self.frames - 1
+                "frame {frame} is outside the timeline (0–{}). To make it longer, use set-timeline {}",
+                self.frames - 1,
+                self.options(frame.saturating_add(1))
             ));
         }
         Ok(())
+    }
+
+    fn options(self, frames: u32) -> String {
+        let (numerator, denominator) = crate::animation_export::frame_rate(self.fps);
+        let rate = if denominator == 1 {
+            numerator.to_string()
+        } else {
+            format!("{numerator}/{denominator}")
+        };
+        format!("--fps {rate} --frames {frames}")
     }
 }
 

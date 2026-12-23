@@ -641,6 +641,12 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
             .copied()
             .find(|format| ext.eq_ignore_ascii_case(format))
     });
+    if explicit.is_none() && known_extension.is_none() && target != "-" {
+        return Err(format!(
+            "The name {target} does not say the format. End it with .obj, .glb, .usd, .usda or .usdz, or add --format {}",
+            EXPORT_FORMATS.join("|")
+        ));
+    }
     let canonical = |format| if format == "usda" { "usd" } else { format };
     if explicit
         .map(canonical)

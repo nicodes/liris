@@ -117,6 +117,35 @@ pub use sequence::{
 /// Maximum compressed size for a PNG accepted by Photo.
 pub const PNG_IMPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_RASTER_EDIT_PIXELS: u64 = 36_000_000;
+
+#[test]
+fn a_full_batch_names_its_pixels_and_the_way_on() {
+    assert_eq!(
+        batch_pixels("work", 35_999_999, 1),
+        Ok(MAX_RASTER_EDIT_PIXELS)
+    );
+    let error = batch_pixels("work", 30_000_000, 6_000_001).unwrap_err();
+    assert!(error.contains("6000001 pixels, and the operations before it count 30000000"));
+    assert!(error.contains("in a second batch"));
+    let error = batch_pixels("work", 5, MAX_RASTER_EDIT_PIXELS + 1).unwrap_err();
+    assert!(error.ends_with("Use a smaller picture"));
+}
+
+/// Adds the pixels of one operation to those of its batch. The error says how to go on.
+pub(crate) fn batch_pixels(what: &str, used: u64, pixels: u64) -> Result<u64, String> {
+    let total = used.saturating_add(pixels);
+    if total <= MAX_RASTER_EDIT_PIXELS {
+        return Ok(total);
+    }
+    let limit = format!("{what} exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit");
+    Err(if pixels > MAX_RASTER_EDIT_PIXELS {
+        format!("{limit}: it counts {pixels} pixels alone. Use a smaller picture")
+    } else {
+        format!(
+            "{limit}: it counts {pixels} pixels, and the operations before it count {used}. Put it and the operations after it in a second batch"
+        )
+    })
+}
 pub const PNG_MAX_STATIC_ASSETS: usize = 128;
 pub const PNG_MAX_FOOTAGE_ASSETS: usize = SEQUENCE_MAX_FRAMES;
 const MAX_ASSETS: usize = PNG_MAX_STATIC_ASSETS + PNG_MAX_FOOTAGE_ASSETS;
@@ -1186,12 +1215,7 @@ impl Document {
         validate_dimensions(width, height)?;
         let fill = blank_fill(options.background.as_deref().unwrap_or("transparent"))?;
         let pixels = pixel_count(width, height);
-        let next = *processed_pixels + pixels;
-        if next > MAX_RASTER_EDIT_PIXELS {
-            return Err(format!(
-                "raster creation exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit"
-            ));
-        }
+        let next = batch_pixels("raster creation", *processed_pixels, pixels)?;
         let placement = Placement::from_encoded(&[], &options.id, x, y, "raster", |_| {
             encode_image(width, height, fill.repeat(pixels as usize))
         })?;

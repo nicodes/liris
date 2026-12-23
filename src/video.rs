@@ -921,6 +921,7 @@ pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     let [target, flags @ ..] = args else {
         return Err("Expected liris video bounce PROJECT OUTPUT.wav|- [--from N] [--to N] [--bit-depth 16|24|32f]".into());
     };
+    crate::output_name::check(target, "wav", "bounce")?;
     let options = audio::bounce_options(flags, "--from", "--to", frame_number)?;
     let range = snapshot
         .document
