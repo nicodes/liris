@@ -78,7 +78,7 @@ struct Clip {
     step: u64,
     crop: Option<[u32; 4]>,
     /// The part of the filter that sets the color matrix.
-    matrix: &'static str,
+    matrix: String,
 }
 
 struct Slot {
@@ -198,7 +198,7 @@ impl FootageMedia {
                 self.lead
             };
             let start = index.saturating_sub(lead);
-            let mut stream = source.open(footage, start, (width, height), slot.clip.matrix)?;
+            let mut stream = source.open(footage, start, (width, height), &slot.clip.matrix)?;
             stream.waiting = waiting;
             *current = Some(stream);
         }

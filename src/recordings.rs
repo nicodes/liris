@@ -51,6 +51,14 @@ pub enum ColorMatrix {
 }
 
 impl ColorMatrix {
+    /// The name in FFmpeg.
+    pub(crate) fn tag(self) -> &'static str {
+        match self {
+            Self::Bt601 => "smpte170m",
+            Self::Bt709 => "bt709",
+        }
+    }
+
     /// The matrix with this name. `auto` gives none: the recording or the rule decides.
     pub fn parse(name: &str) -> Result<Option<Self>, String> {
         match name {
@@ -195,12 +203,10 @@ impl RecordingSource {
 
     /// The first part of each FFmpeg filter that reads the pictures: the matrix that the
     /// user chose. FFmpeg itself reads a tag, and takes BT.601 if there is none.
-    pub(crate) fn matrix_filter(&self) -> &'static str {
-        match self.matrix {
-            None => "",
-            Some(ColorMatrix::Bt601) => "setparams=colorspace=smpte170m,",
-            Some(ColorMatrix::Bt709) => "setparams=colorspace=bt709,",
-        }
+    pub(crate) fn matrix_filter(&self) -> String {
+        self.matrix.map_or_else(String::new, |matrix| {
+            format!("setparams=colorspace={},", matrix.tag())
+        })
     }
 
     pub(crate) fn matrix_warning(&self) -> String {

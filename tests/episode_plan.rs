@@ -217,6 +217,24 @@ fn a_dissolve_that_cannot_work_stops_the_plan() {
         assert!(error.contains(part), "{error}");
     }
 
+    // A chosen matrix wins over the tag, and pictures that store RGB need none.
+    let odd = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt2020nc";
+    folder.record(&ffmpeg, "odd.mp4", "2", &["-vf", odd]);
+    let error = refused(build("odd", "tagged.mp4", "odd.mp4", &|_| {}));
+    assert!(error.contains("color matrix bt2020nc"), "{error}");
+    let output = build("chosen", "tagged.mp4", "odd.mp4", &|plan| {
+        plan["recordings"]["two"] = json!({"file":"odd.mp4","matrix":"bt709"});
+    });
+    assert!(output.status.success(), "{output:?}");
+    folder.record(
+        &ffmpeg,
+        "direct.mp4",
+        "2",
+        &["-c:v", "libx264rgb", "-pix_fmt", "rgb24"],
+    );
+    let output = build("direct", "tagged.mp4", "direct.mp4", &|_| {});
+    assert!(output.status.success(), "{output:?}");
+
     let error = refused(build("late", "plain.mp4", "tagged.mp4", &|plan| {
         plan["clips"][1]["start"] = json!(0);
     }));

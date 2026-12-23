@@ -55,9 +55,13 @@ pub(crate) struct DissolvePicture {
 }
 
 impl DissolvePicture {
-    fn new(path: &str, probed: super::recording::Metadata) -> Self {
+    fn new(source: &RecordingSource, mut probed: super::recording::Metadata) -> Self {
+        // The choice of the user wins over the tag.
+        if let Some(matrix) = source.matrix {
+            probed.color.matrix = Some(matrix.tag().into());
+        }
         Self {
-            path: path.to_owned(),
+            path: source.path.clone(),
             origin_us: probed.start_time_us,
             time_base: probed.time_base,
             color: probed.color,
@@ -69,7 +73,7 @@ impl DissolvePicture {
     pub(crate) fn read(root: &RecordingRoot, source: &RecordingSource) -> Result<Self, String> {
         let file = root.open_linked(source)?;
         let probed = CodecTools::discover()?.probe_recording(&file)?;
-        Ok(Self::new(&source.path, probed))
+        Ok(Self::new(source, probed))
     }
 
     /// Whether the recording needs a color matrix and does not say which.
@@ -121,7 +125,7 @@ impl EpisodeSource {
             saved: source.clone(),
             identity,
             origin_us: probed.start_time_us,
-            picture: DissolvePicture::new(&source.path, probed),
+            picture: DissolvePicture::new(source, probed),
         };
         source.check()?;
         Ok(source)

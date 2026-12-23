@@ -89,8 +89,8 @@ impl RecordingColor {
             known(
                 "color matrix",
                 &self.matrix,
-                &["bt709", "smpte170m", "bt470bg"],
-                "bt709, smpte170m or bt470bg",
+                &["bt709", "smpte170m", "bt470bg", "gbr"],
+                "bt709, smpte170m, bt470bg or gbr",
             )
         })
     }

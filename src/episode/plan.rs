@@ -470,7 +470,7 @@ impl EpisodePlan {
                 };
                 match DissolvePicture::read(&root, source) {
                     Ok(picture) => {
-                        if picture.no_matrix() && source.matrix.is_none() {
+                        if picture.no_matrix() {
                             untagged.insert(id.to_owned(), source.matrix_warning());
                         }
                         pictures.insert(id.to_owned(), picture);
