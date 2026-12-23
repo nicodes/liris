@@ -2845,13 +2845,13 @@ liris canvas render lake.json print.png --board main --background '#ffffff'
 To look at a detail, render only a part of the picture:
 
 ```sh
-liris draw render mug.json handle.png --around handle --scale 4
-liris draw render mug.json parts.png --around cup --around handle --area 0,150,120,90 --scale 2
+liris draw render lake.json sun.png --around sun --scale 2
+liris draw render lake.json parts.png --around sun --around ridge --area 400,180,200,150
 ```
 
-`--around ID` takes the bounds of a layer or a group, with a margin of a tenth of its longer side. `--margin N` sets the margin in pixels. IDs with commas between them, such as `cup,handle`, make one part. `--area X,Y,WIDTH,HEIGHT` takes document pixels. More than one part gives a sheet on white, with a number below each part. The answer lists the `areas` in this order. A part ignores the camera of the stage. The limit of 9 million pixels is for the part and not for the whole picture.
+`--around ID` takes the bounds of a layer or a group, with a margin of a tenth of its longer side. `--margin N` sets the margin in pixels. IDs with commas between them, such as `sun,ridge`, make one part. `--area X,Y,WIDTH,HEIGHT` takes document pixels. More than one part gives a sheet on white, with a number below each part. The answer lists the `areas` in this order. A part ignores the camera of the stage. The limit of 9 million pixels is for the part and not for the whole picture.
 
-The ending of the name and the format of the file must agree. `export` writes SVG, so `draw export mug.json mug.pdf` refuses and names the command for a PDF.
+The ending of the name and the format of the file must agree. `export` writes SVG, so `draw export lake.json lake.pdf` refuses and names the command for a PDF.
 
 In Draw and Canvas, open the arrow next to **Export SVG**. In Photo, choose **Export image** and then **Export PNG**. Set the scale and background, check the dimensions and download the active artboard. In the CLI use `-` as the destination to write PNG bytes to standard output. A file destination must be new. Omit `--board` to render the first artboard.
 
