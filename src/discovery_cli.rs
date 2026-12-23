@@ -679,12 +679,13 @@ fn options(workspace: Workspace, verb: &'static str) -> &'static [CommandOption]
             .flatten()
             .filter(|option| option["name"] != "--if-revision")
             .map(|option| {
-                let text = ["description", "note", "behavior", "type"]
+                let text = ["description", "note", "behavior"]
                     .iter()
                     .find_map(|field| option[*field].as_str());
                 CommandOption::new(
                     option["name"].as_str().unwrap_or_default(),
-                    text.unwrap_or_default(),
+                    text,
+                    option["type"].as_str().unwrap_or_default(),
                 )
             })
             .collect()
@@ -1168,8 +1169,8 @@ mod tests {
         ("spreadsheet formula", "docs set-cell"),
         ("export slides to powerpoint", "docs export-slides"),
         ("make a bar chart", "docs add-chart"),
-        ("fit text to a box", "canvas add-text"),
-        ("text size fits width", "canvas add-text"),
+        ("fit text to a box", "draw add-text"),
+        ("text size fits width", "draw set-text"),
         ("render a part of the picture", "draw render"),
         ("crop render region", "draw render"),
     ];
@@ -1190,7 +1191,7 @@ mod tests {
     #[test]
     fn search_shows_the_option_that_answers_the_request() {
         for (task, command, option) in [
-            ("fit text to a box", "canvas add-text", "--fit-width "),
+            ("fit text to a box", "draw add-text", "--fit-width "),
             ("render an area", "draw render", "--area "),
         ] {
             let words: Vec<_> = task.split(' ').map(String::from).collect();

@@ -95,12 +95,14 @@ pub(crate) struct CommandOption {
 }
 
 impl CommandOption {
-    pub fn new(name: &str, text: &str) -> Self {
+    /// `kind` is the type of the value. It is shown if there is no explanation, but not searched:
+    /// words such as `left|center|right` say nothing about the command.
+    pub fn new(name: &str, explanation: Option<&str>, kind: &str) -> Self {
         Self {
             name: name.into(),
-            text: text.into(),
+            text: explanation.unwrap_or(kind).into(),
             name_stems: stems(name),
-            text_stems: stems(text),
+            text_stems: stems(explanation.unwrap_or_default()),
         }
     }
 

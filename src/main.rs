@@ -2679,12 +2679,6 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                 option("board", "board-id", false),
                 json!({"name":"--scale","type":"number","required":false,"minimum":liris::PNG_MIN_SCALE,"maximum":PNG_MAX_SCALE,"default":1,"note":"0.5 gives a draft of half the width and height"}),
                 option("background", "hex-rgb", false),
-                json!({"name":"--area","type":"x,y,width,height","required":false,"repeatable":true,"maximum":liris::RENDER_MAX_AREAS,
-                    "description":"Renders only this part of the picture, in document pixels. Several areas give one sheet, with their numbers."}),
-                json!({"name":"--around","type":"layer-or-group-id","required":false,"repeatable":true,
-                    "description":"Renders only the part around this object. IDs with commas between them make one part."}),
-                json!({"name":"--margin","type":"pixels","required":false,
-                    "description":"The space around each object of --around. The default is a tenth of its longer side."}),
             ];
             let syntax = if workspace.supports_timeline() {
                 let mut formats = vec!["apng", "gif", "webp", "sequence", "sprite-sheet", "contact-sheet", "lottie", "jpeg", "jpg", "png"];
@@ -2718,6 +2712,14 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             quality["name"] = json!("--quality");
             quality["required"] = json!(false);
             options.push(quality);
+            options.extend([
+                json!({"name":"--area","type":"x,y,width,height","required":false,"repeatable":true,"maximum":liris::RENDER_MAX_AREAS,
+                    "description":"Crops the output to this region of the picture, in document pixels. Several areas give one sheet, with their numbers."}),
+                json!({"name":"--around","type":"layer-or-group-id","required":false,"repeatable":true,
+                    "description":"Renders only the part around this object. IDs with commas between them make one part."}),
+                json!({"name":"--margin","type":"pixels","required":false,
+                    "description":"The space around each object of --around. The default is a tenth of its longer side."}),
+            ]);
             if workspace.supports_timeline() {
                 options.extend([
                     json!({"name":"--columns","type":"integer","minimum":1,"maximum":ANIMATION_MAX_FRAMES,"requires_format":["sprite-sheet","contact-sheet"],"required":false}),
