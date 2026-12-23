@@ -3158,7 +3158,7 @@ impl Document {
                 let again = steps.iter().flat_map(batch::Step::changes);
                 return self.edited_steps(again, steps, Some(number));
             }
-            errors.add(&step.label, &error);
+            errors.add(&step.label, &candidate.name_shape(error, step));
             let Some(before) = before.filter(|_| !errors.is_full()) else {
                 break;
             };
