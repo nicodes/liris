@@ -1949,7 +1949,7 @@ impl Snapshot {
 
 /// A validated sequence of edit commands. Targets are resolved against the
 /// selection in the locked project revision when the batch is committed.
-pub struct EditBatch(Vec<Change>);
+pub struct EditBatch(Vec<Change>, Vec<crate::batch::Step>);
 
 impl TryFrom<Vec<Value>> for EditBatch {
     type Error = ProjectError;
@@ -1958,20 +1958,28 @@ impl TryFrom<Vec<Value>> for EditBatch {
         if values.is_empty() {
             return Err(ProjectError::InvalidEdit("Empty batch".into()));
         }
-        values
-            .into_iter()
-            .enumerate()
-            .flat_map(|(index, value)| {
-                Change::parse_all(&value)
-                    .map(move |change| {
-                        change.map_err(|error| {
-                            ProjectError::InvalidEdit(format!("change {}: {error}", index + 1))
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Result<_, _>>()
-            .map(Self)
+        let count = values.len();
+        let mut errors = crate::BatchErrors::default();
+        let mut changes = Vec::with_capacity(count);
+        let mut steps = Vec::with_capacity(count);
+        for (index, value) in values.iter().enumerate() {
+            let step = crate::batch::Step::new(index, count, value);
+            for change in Change::parse_all(value) {
+                match change {
+                    Ok(change) => changes.push(change),
+                    Err(error) => {
+                        errors.add(&step.label, &error.to_string());
+                        break;
+                    }
+                }
+            }
+            if errors.is_full() {
+                break;
+            }
+            steps.push(step);
+        }
+        errors.into_result().map_err(ProjectError::InvalidEdit)?;
+        Ok(Self(changes, steps))
     }
 }
 
@@ -1984,7 +1992,8 @@ impl EditBatch {
         read: &mut crate::raster::batch_place::ReadFile<'_>,
     ) -> Result<Self, ProjectError> {
         let mut batch = Self::try_from(values)?;
-        crate::raster::batch_place::load(&mut batch.0, read).map_err(ProjectError::InvalidEdit)?;
+        crate::raster::batch_place::load(&mut batch.0, &batch.1, read)
+            .map_err(ProjectError::InvalidEdit)?;
         Ok(batch)
     }
 
@@ -3487,7 +3496,7 @@ impl ProjectFile {
                 current_revision: project.revision,
             });
         }
-        if let ProjectEdit::Batch(EditBatch(changes)) = &edit
+        if let ProjectEdit::Batch(EditBatch(changes, ..)) = &edit
             && changes
                 .iter()
                 .any(|change| matches!(change, Change::EditCaptionGesture(_)))
@@ -3525,7 +3534,7 @@ impl ProjectFile {
         let verified_episode_media = matches!(&edit, ProjectEdit::VerifiedEpisode(VerifiedEpisodeEdit(_, checked))
             if Some(*checked) == expected_revision);
         if expected_revision.is_none()
-            && matches!(&edit, ProjectEdit::Batch(EditBatch(changes))
+            && matches!(&edit, ProjectEdit::Batch(EditBatch(changes, ..))
             if changes.iter().any(|change| matches!(change, Change::SetClipGrade(_))))
         {
             return Err(ProjectError::InvalidEdit(
@@ -3696,7 +3705,7 @@ impl ProjectFile {
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(candidate, revision);
             }
-            ProjectEdit::Batch(EditBatch(changes)) => {
+            ProjectEdit::Batch(EditBatch(changes, steps)) => {
                 if expected_revision.is_none() && changes.iter().any(|change| {
                     matches!(change, Change::SetMixTrack(edit) if edit.changes_solo_safe())
                 }) {
@@ -4586,7 +4595,7 @@ impl ProjectFile {
                 }
                 let edited = project
                     .document
-                    .edited_changes(changes.into_iter().map(Ok))
+                    .edited_batch(changes.into_iter().map(Ok), &steps)
                     .map_err(ProjectError::InvalidEdit)?;
                 project.commit_document(edited, revision);
             }

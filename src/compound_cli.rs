@@ -122,7 +122,15 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     }))
 }
 
-pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<Option<Value>> {
+type Words<'a> = (
+    &'static Command,
+    &'a [String],
+    BTreeMap<&'a str, &'a str>,
+    Option<u64>,
+);
+
+/// A command with its arguments and options, and its revision.
+fn read_words<'a>(verb: &str, args: &'a [String]) -> Result<Words<'a>> {
     let command = COMMANDS
         .iter()
         .find(|command| command.verb == verb)
@@ -150,8 +158,12 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         .map(|value| value.parse::<u64>())
         .transpose()
         .map_err(|_| "--if-revision requires a nonnegative integer")?;
-    let action = command.action;
-    if action == "read" {
+    Ok((command, positions, flags, revision))
+}
+
+pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<Option<Value>> {
+    let (command, positions, flags, revision) = read_words(verb, args)?;
+    if command.action == "read" {
         if positions.len() > 1 || !flags.is_empty() {
             return Err(format!("Expected liris draw {verb} {}", command.syntax));
         }
@@ -168,6 +180,20 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         result["revision"] = json!(snapshot.revision);
         return Ok(Some(result));
     }
+    let batch =
+        EditBatch::try_from(vec![change(verb, args)?]).map_err(|error| error.to_string())?;
+    let saved = project
+        .update(revision, ProjectEdit::Batch(batch))
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"action":verb,"revision":saved.revision,"selection":saved.document.inspect()["selection"]}),
+    ))
+}
+
+/// The batch operation that a command stands for.
+pub(crate) fn change(verb: &str, args: &[String]) -> Result<Value> {
+    let (command, positions, mut flags, _) = read_words(verb, args)?;
+    let action = command.action;
     let [id, rest @ ..] = positions else {
         return Err(format!("Expected liris draw {verb} {}", command.syntax));
     };
@@ -203,12 +229,5 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
     if let Some(flag) = flags.keys().next() {
         return Err(format!("unknown Draw compound option {flag:?}"));
     }
-    let batch = EditBatch::try_from(vec![json!({"op":"compound","edit":edit})])
-        .map_err(|error| error.to_string())?;
-    let saved = project
-        .update(revision, ProjectEdit::Batch(batch))
-        .map_err(|error| error.to_string())?;
-    Ok(Some(
-        json!({"action":verb,"revision":saved.revision,"selection":saved.document.inspect()["selection"]}),
-    ))
+    Ok(json!({"op":"compound","edit":edit}))
 }

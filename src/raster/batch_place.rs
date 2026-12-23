@@ -28,7 +28,11 @@ pub(crate) struct PlaceImage {
 pub type ReadFile<'a> = dyn FnMut(&str, usize) -> Result<Vec<u8>, String> + 'a;
 
 /// Reads the pictures that a batch names. Each file is read and decoded once.
-pub(crate) fn load(changes: &mut [Change], read: &mut ReadFile<'_>) -> Result<(), String> {
+pub(crate) fn load(
+    changes: &mut [Change],
+    steps: &[Step],
+    read: &mut ReadFile<'_>,
+) -> Result<(), String> {
     let mut images = HashMap::<String, Image>::new();
     // A placed object is one written change, followed by a change that Liris adds.
     let written = changes
@@ -53,7 +57,11 @@ pub(crate) fn load(changes: &mut [Change], read: &mut ReadFile<'_>) -> Result<()
                 normalized_png(&bytes)
             }
         })
-        .map_err(|error| format!("change {}: {}: {error}", index + 1, place.source))?;
+        .map_err(|error| {
+            let label = steps.get(index).map_or("", |step| step.label.as_str());
+            let start = if label.is_empty() { "" } else { ": " };
+            format!("{label}{start}{}: {error}", place.source)
+        })?;
         images.insert(place.source.clone(), image.clone());
         place.image = Some(image);
     }
@@ -139,7 +147,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("change 2: hero.png: no such file")
+                .contains("change 2 (place_image \"hero\"): hero.png: no such file")
         );
     }
 }

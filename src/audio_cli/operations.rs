@@ -29,6 +29,10 @@ pub(crate) fn describe(workspace: &str, name: &str) -> Result<Value> {
             }
         }
     }
+    if description["fields"]["font_data"].is_string() {
+        description["fields"]["font_file"] =
+            json!("path of a TrueType or OpenType font file, in place of font_data");
+    }
     description["usage"] = json!(format!(
         "liris {workspace} apply PROJECT '[{}]'",
         description["example"]
@@ -41,7 +45,14 @@ pub(crate) fn describe(workspace: &str, name: &str) -> Result<Value> {
 
 /// Reads the files that sound operations name with `path`.
 pub(crate) fn load_files(changes: &mut [Value]) -> Result<()> {
+    let count = changes.len();
     for (index, change) in changes.iter_mut().enumerate() {
+        let label = liris::change_label(index, count, change);
+        let fail = |error: String| {
+            let mut errors = liris::BatchErrors::default();
+            errors.add(&label, &error);
+            errors.into_result().unwrap_err()
+        };
         let maximum = match change["op"].as_str() {
             Some("place_clip") => WAV_IMPORT_MAX_BYTES,
             Some("set_beat_sample") => BEAT_SAMPLE_MAX_BYTES,
@@ -56,9 +67,8 @@ pub(crate) fn load_files(changes: &mut [Value]) -> Result<()> {
         let path = path
             .as_str()
             .filter(|path| *path != "-")
-            .ok_or_else(|| format!("change {}: path needs the name of a file", index + 1))?;
-        let bytes = super::read_input(path, maximum, false)
-            .map_err(|error| format!("change {}: {error}", index + 1))?;
+            .ok_or_else(|| fail("path needs the name of a file".into()))?;
+        let bytes = super::read_input(path, maximum, false).map_err(fail)?;
         fields.insert("audio_data".into(), json!(STANDARD.encode(bytes)));
     }
     Ok(())

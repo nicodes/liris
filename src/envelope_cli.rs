@@ -106,7 +106,10 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     )
 }
 
-pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<Option<Value>> {
+type Words<'a> = (&'a [String], BTreeMap<&'a str, &'a str>, Option<u64>);
+
+/// The arguments and options of a command, and its revision.
+fn read_words(args: &[String]) -> Result<Words<'_>> {
     let positions = args
         .iter()
         .take_while(|word| !word.starts_with("--"))
@@ -127,6 +130,11 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         .map(str::parse::<u64>)
         .transpose()
         .map_err(|_| "--if-revision requires a nonnegative integer")?;
+    Ok((positional, flags, revision))
+}
+
+pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<Option<Value>> {
+    let (positional, flags, revision) = read_words(args)?;
     if let ("read-envelope", [id]) = (verb, positional)
         && flags.is_empty()
     {
@@ -141,6 +149,26 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
         result["revision"] = json!(snapshot.revision);
         return Ok(Some(result));
     }
+    if matches!(
+        verb,
+        "add-envelope-pin" | "move-envelope-pin" | "remove-envelope-pin"
+    ) && revision.is_none()
+    {
+        return Err("Envelope pin edits require --if-revision".into());
+    }
+    let batch =
+        EditBatch::try_from(vec![change(verb, args)?]).map_err(|error| error.to_string())?;
+    let snapshot = project
+        .update(revision, ProjectEdit::Batch(batch))
+        .map_err(|error| error.to_string())?;
+    Ok(Some(
+        json!({"action":verb,"revision":snapshot.revision,"selection":snapshot.document.inspect()["selection"]}),
+    ))
+}
+
+/// The batch operation that a command stands for.
+pub(crate) fn change(verb: &str, args: &[String]) -> Result<Value> {
+    let (positional, mut flags, _) = read_words(args)?;
     let coordinate = |flags: &mut BTreeMap<&str, &str>, key: &str| -> Result<f64> {
         flags
             .remove(key)
@@ -150,13 +178,6 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
             .filter(|value| value.is_finite())
             .ok_or_else(|| format!("{key} must be finite"))
     };
-    if matches!(
-        verb,
-        "add-envelope-pin" | "move-envelope-pin" | "remove-envelope-pin"
-    ) && revision.is_none()
-    {
-        return Err("Envelope pin edits require --if-revision".into());
-    }
     let edit = match (verb, positional) {
         ("add-envelope-pin", [id, pin]) => json!({"action":"add_pin","id":id,"pin":pin,
             "u":coordinate(&mut flags,"--u")?,"v":coordinate(&mut flags,"--v")?}),
@@ -205,12 +226,5 @@ pub(crate) fn run(verb: &str, project: &ProjectFile, args: &[String]) -> Result<
     if let Some(flag) = flags.keys().next() {
         return Err(format!("unknown Draw envelope option {flag:?}"));
     }
-    let batch = EditBatch::try_from(vec![json!({"op":"envelope","edit":edit})])
-        .map_err(|error| error.to_string())?;
-    let snapshot = project
-        .update(revision, ProjectEdit::Batch(batch))
-        .map_err(|error| error.to_string())?;
-    Ok(Some(
-        json!({"action":verb,"revision":snapshot.revision,"selection":snapshot.document.inspect()["selection"]}),
-    ))
+    Ok(json!({"op":"envelope","edit":edit}))
 }
