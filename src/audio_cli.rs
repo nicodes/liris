@@ -336,27 +336,22 @@ fn is_m4a(path: &str) -> bool {
 }
 
 impl AudioFormat {
-    fn infer(target: &str) -> Self {
-        if is_m4a(target) {
-            Self::M4a
-        } else if Path::new(target)
+    /// The format of a file from its ending. An ending that nobody knows is an error,
+    /// or a file named .mp3 would hold a WAV.
+    fn of_output(target: &str) -> Result<Self> {
+        let ending = Path::new(target)
             .extension()
-            .is_some_and(|suffix| suffix.eq_ignore_ascii_case("bwf"))
-        {
-            Self::Bwf
-        } else if Path::new(target)
-            .extension()
-            .is_some_and(|suffix| suffix.eq_ignore_ascii_case("flac"))
-        {
-            Self::Flac
-        } else if Path::new(target).extension().is_some_and(|suffix| {
-            ["aif", "aiff", "aifc"]
-                .iter()
-                .any(|extension| suffix.eq_ignore_ascii_case(extension))
-        }) {
-            Self::Aiff
-        } else {
-            Self::Wav
+            .filter(|_| target != "-")
+            .map(|ending| ending.to_string_lossy().to_ascii_lowercase());
+        match ending.as_deref() {
+            None | Some("wav" | "wave") => Ok(Self::Wav),
+            Some("aif" | "aiff" | "aifc") => Ok(Self::Aiff),
+            Some("flac") => Ok(Self::Flac),
+            Some("bwf") => Ok(Self::Bwf),
+            Some("m4a") => Ok(Self::M4a),
+            Some(ending) => Err(format!(
+                "Cannot write a .{ending} file. End the name with .wav, .aiff, .flac, .bwf or .m4a, or add --format wav|aiff|flac|bwf|m4a"
+            )),
         }
     }
 
@@ -565,7 +560,10 @@ pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         );
     };
     let options = parse_bounce(flags, "--start", "--end", sample_frame, true)?;
-    let format = options.format.unwrap_or_else(|| AudioFormat::infer(target));
+    let format = match options.format {
+        Some(format) => format,
+        None => AudioFormat::of_output(target)?,
+    };
     if !options.target.is_none() {
         return bounce_mastered(snapshot, target, &options, format);
     }

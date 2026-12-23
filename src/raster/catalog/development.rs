@@ -8,7 +8,7 @@ use super::{
     digest,
     local_masks::{LocalExposure, PhotoLocalMask, optional_masks, validate_masks},
 };
-use crate::raster::{Image, MAX_RASTER_EDIT_PIXELS, decode_rgba, dng, encode_image};
+use crate::raster::{Image, batch_pixels, decode_rgba, dng, encode_image};
 
 fn enabled() -> bool {
     true
@@ -230,12 +230,7 @@ impl Document {
         } = *settings;
         let global = global.active();
         let [width, height] = photo.source_size();
-        *work = work
-            .checked_add(photo.render_cost(optics, crop))
-            .filter(|&total| total <= MAX_RASTER_EDIT_PIXELS)
-            .ok_or_else(|| {
-                format!("photo development exceeds the {MAX_RASTER_EDIT_PIXELS} pixel batch limit")
-            })?;
+        *work = batch_pixels("photo development", *work, photo.render_cost(optics, crop))?;
         let local = LocalExposure::new(width, height, masks, mask_work)?;
         let base = self
             .assets

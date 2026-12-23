@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Document, Image, MAX_RASTER_EDIT_PIXELS, decode_rgba, digest, encode_image};
+use super::{Document, Image, batch_pixels, decode_rgba, digest, encode_image};
 
 /// Maximum radius of a raster mask feather in native pixels.
 pub const MASK_FEATHER_MAX: f64 = 1000.0;
@@ -320,11 +320,7 @@ impl Document {
 }
 
 fn charge(work: &mut u64, pixels: u64) -> Result<(), String> {
-    let total = *work + pixels;
-    if total > MAX_RASTER_EDIT_PIXELS {
-        return Err("raster mask exceeds the raster pixel work limit".into());
-    }
-    *work = total;
+    *work = batch_pixels("raster mask", *work, pixels)?;
     Ok(())
 }
 
