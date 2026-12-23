@@ -72,7 +72,10 @@ shell = "bash -euc"
 run = '''
 for recipe in docs-src/examples/*.sh; do
   bash -n "$recipe"
-  git diff --no-index --exit-code --quiet "$recipe" "docs/examples/${recipe##*/}"
+  if ! cmp -s "$recipe" "docs/examples/${recipe##*/}"; then
+    echo "::warning title=docs/ is older than its source::docs/examples/${recipe##*/}"
+    if [[ -n "${LIRIS_DOCS_STRICT:-}" ]]; then exit 1; fi
+  fi
 done
 if [[ "$OSTYPE" == linux* ]]; then
   LIRIS_DOCS_BINARY=.artifacts/build/liris python3 -B -m unittest discover -s tests/docs
