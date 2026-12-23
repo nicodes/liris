@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, io::Seek};
 
 use crate::{
+    audio::episode_bed::has_sound,
     episode::audio::MixSettings,
     recordings::{RecordingStatus, same_recording_file},
 };

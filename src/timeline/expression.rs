@@ -1,4 +1,4 @@
-use crate::{Document, Layer, LevelLink, LevelProperty};
+use crate::{Document, LevelLink, LevelProperty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};

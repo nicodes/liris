@@ -7,7 +7,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Document, Layer};
+use crate::Document;
 
 pub(crate) mod stack;
 mod stage_camera;
