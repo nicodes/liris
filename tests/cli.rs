@@ -2364,6 +2364,10 @@ fn find_returns_the_command_and_wrong_names_return_the_right_one() {
         (&["draw", "crop"], "Did you mean liris photo crop?"),
         (&["crop"], "Did you mean liris photo crop?"),
         (&["find"], "Expected liris find WORDS"),
+        (
+            &["help", "--query", "render png"],
+            "run liris find render png",
+        ),
         (&["find", "crop", "--limit", "99"], "from 1 to 25"),
         (&["studio", "api", "nothing"], "Unknown API section"),
     ] {

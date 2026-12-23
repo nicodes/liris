@@ -103,6 +103,14 @@ const STOP_WORDS: &[&str] = &[
     "with",
 ];
 
+/// Words that say what to do but not with what. Each request has one, so it
+/// tells less than the other words.
+const ACTIONS: &[&str] = &[
+    "add", "change", "create", "do", "get", "give", "have", "insert", "new", "place", "put", "set",
+    "show", "take",
+];
+const ACTION_WEIGHT: f64 = 0.65;
+
 /// Words that mean the same in a request. The first match in an entry counts.
 const SYNONYMS: &[&[&str]] = &[
     &["picture", "image", "photo", "bitmap", "png", "jpg", "jpeg"],
@@ -183,6 +191,7 @@ fn stems(text: &str) -> Vec<String> {
 
 struct Term {
     stem: String,
+    weight: f64,
     synonyms: Vec<String>,
 }
 
@@ -206,7 +215,12 @@ fn terms(query: &str) -> Vec<Term> {
             .flatten()
             .filter(|word| *word != stem)
             .collect();
-        terms.push(Term { stem, synonyms });
+        let action = ACTIONS.contains(&word.to_ascii_lowercase().as_str());
+        terms.push(Term {
+            stem,
+            weight: if action { ACTION_WEIGHT } else { 1.0 },
+            synonyms,
+        });
     }
     terms
 }
@@ -315,7 +329,7 @@ pub(crate) fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
     let rarity: Vec<f64> = (0..terms.len())
         .map(|index| {
             let found = scores.iter().filter(|row| row[index] >= 1.5).count();
-            (1.0 + entries.len() as f64 / (1.0 + found as f64)).ln()
+            (1.0 + entries.len() as f64 / (1.0 + found as f64)).ln() * terms[index].weight
         })
         .collect();
     let possible: f64 = rarity.iter().sum();
