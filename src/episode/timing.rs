@@ -364,10 +364,14 @@ pub(crate) fn check_dissolve_handles(
     let mut remedies = Vec::new();
     if frames.end > clip.end_frame && after > 0 {
         let at = (source.end_us as f64 - moved(after)) / 1e3;
-        remedies.push(format!("end the shot at {} s or earlier", at.floor() / 1e3));
+        if at.floor() * 1e3 > source.start_us as f64 {
+            remedies.push(format!("end the shot at {} s or earlier", at.floor() / 1e3));
+        }
     } else if frames.start < clip.start_frame && before > 0 {
         let at = (source.start_us as f64 + moved(before)) / 1e3;
-        remedies.push(format!("start the shot at {} s or later", at.ceil() / 1e3));
+        if at.ceil() * 1e3 < source.end_us as f64 {
+            remedies.push(format!("start the shot at {} s or later", at.ceil() / 1e3));
+        }
     }
     let length = frames.end - frames.start;
     let side = if frames.end > clip.end_frame {
@@ -382,6 +386,7 @@ pub(crate) fn check_dissolve_handles(
     } else {
         "leave out the dissolve".to_owned()
     });
+    let missing = missing.min(length.into());
     Err(format!(
         "The dissolve at the {side} of shot {:?} takes recording {:?} from {} s to {} s, but the recording has pictures from {} s to {} s: {missing} of {length} frames are missing. To repair it, {}",
         clip.clip.id,

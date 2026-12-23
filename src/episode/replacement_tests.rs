@@ -188,7 +188,7 @@ fn replacement_refuses_locks_duration_loss_protected_moments_and_missing_handles
     assert!(
         mutate(&mut doc, 4, replacement(1_500_000, 2_000_000))
             .unwrap_err()
-            .contains("handles")
+            .contains("frames are missing")
     );
     assert!(
         mutate(
@@ -280,7 +280,7 @@ fn staged_dissolve_rejects_an_edit_that_would_strand_discard() {
         }),
     )
     .unwrap_err();
-    assert!(error.contains("prevent discarding") && error.contains("handles"));
+    assert!(error.contains("prevent discarding") && error.contains("frames are missing"));
     assert_eq!(serde_json::to_vec(&doc).unwrap(), saved);
     mutate(
         &mut doc,

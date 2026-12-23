@@ -43880,6 +43880,7 @@ fn speech_retry_is_discovered_as_an_opt_in_native_transcription_flag() {
             .iter()
             .any(|example| !example.as_str().unwrap().contains("--retry-overhang"))
     );
+    workspace.create_project();
     for args in [
         vec![
             "transcribe-recording",

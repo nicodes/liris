@@ -341,7 +341,7 @@ fn recording_seek_keeps_fractional_frames_and_audio_on_the_same_clock() {
                 "--if-revision",
                 &revision_text,
             ]),
-            "missing",
+            "is not in",
         );
         fs::rename(&moved, &path).unwrap();
         let mut bytes = fs::read(&path).unwrap();
