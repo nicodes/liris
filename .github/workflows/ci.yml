@@ -40,10 +40,10 @@ jobs:
             timeout: 60
           - platform: Darwin-arm64
             runner: macos-15
-            timeout: 45
+            timeout: 60
           - platform: Windows-x86_64
             runner: windows-2025
-            timeout: 45
+            timeout: 60
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     defaults:

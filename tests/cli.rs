@@ -673,6 +673,82 @@ fn exports_replace_a_file_only_with_overwrite_and_never_a_project() {
 }
 
 #[test]
+fn exports_never_replace_a_file_that_the_project_links_to() {
+    let workspace = Workspace::new();
+    let refused = |name: &str, args: &[&str], reason: &str| {
+        let path = workspace.0.join(name);
+        let before = fs::read(&path).unwrap();
+        for flags in [&["--overwrite", "true"][..], &[]] {
+            let output = workspace
+                .workspace_command(args[0], &[&args[1..], flags].concat())
+                .output()
+                .unwrap();
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                !output.status.success() && error.contains(reason),
+                "{error}"
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+    };
+
+    fs::write(
+        workspace.0.join("coast.png"),
+        support::photo_png([22, 76, 144, 255]),
+    )
+    .unwrap();
+    workspace.workspace_ok(
+        "draw",
+        &["new", "card.json", "--width", "32", "--height", "20"],
+    );
+    let link = ["place-asset-link", "card.json", "cover", "coast.png"];
+    workspace.workspace_ok(
+        "draw",
+        &[&link[..], &["--source-id", "coast", "--x", "3", "--y", "4"]].concat(),
+    );
+    refused(
+        "coast.png",
+        &["draw", "render", "card.json", "coast.png"],
+        "card.json links to the file coast.png",
+    );
+    // The same picture with another name.
+    fs::copy(workspace.0.join("coast.png"), workspace.0.join("copy.png")).unwrap();
+    refused(
+        "copy.png",
+        &["draw", "render", "card.json", "copy.png"],
+        "card.json links to the file copy.png",
+    );
+    let render = ["render", "card.json", "card.png", "--overwrite", "true"];
+    workspace.workspace_ok("draw", &render);
+    workspace.workspace_ok("draw", &render);
+
+    // 6 MB of sound do not stay inside the project file.
+    let samples = 6_000_000_u32;
+    let mut wave = b"RIFF".to_vec();
+    wave.extend((samples + 36).to_le_bytes());
+    wave.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    wave.extend(48_000_u32.to_le_bytes());
+    wave.extend(192_000_u32.to_le_bytes());
+    wave.extend(b"\x04\0\x10\0data");
+    wave.extend(samples.to_le_bytes());
+    wave.resize(wave.len() + samples as usize, 7);
+    fs::write(workspace.0.join("long.wav"), wave).unwrap();
+    workspace.workspace_ok("audio", &["import", "song.json", "long.wav"]);
+    let sound = fs::read_dir(workspace.0.join("song.json.liris-media"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let sound = format!("song.json.liris-media/{}", sound.to_str().unwrap());
+    refused(
+        &sound,
+        &["audio", "bounce", "song.json", &sound],
+        "belongs to a Liris project",
+    );
+}
+
+#[test]
 fn episode_product_insert_reopens_and_refreshes_only_the_approved_transparent_view() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use liris::{ProjectFile, episode::graphics::EpisodeGraphicsCompositor};
