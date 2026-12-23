@@ -518,6 +518,12 @@ impl EpisodeRenderQueue {
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
+        self.discard(id, false)
+    }
+
+    /// Removes a job. With `unfinished` it can also be a job whose program was
+    /// stopped. A job that another program renders now is always refused.
+    pub fn discard(&self, id: &str, unfinished: bool) -> Result<(), String> {
         let _queue = self.queue_lock()?;
         let path = self.path(id)?;
         let worker = open_lock(&self.root.join("worker.lock"))?;
@@ -526,10 +532,12 @@ impl EpisodeRenderQueue {
             .map_err(|_| "Wait for the episode worker to finish before removing jobs")?;
         let state = lock(&path.join("state.lock"))?;
         let job = load(&path, id)?;
-        if matches!(
-            job.status,
-            JobState::Queued | JobState::Running | JobState::Cancelling
-        ) {
+        if !unfinished
+            && matches!(
+                job.status,
+                JobState::Queued | JobState::Running | JobState::Cancelling
+            )
+        {
             return Err("Cancel the episode render before removing its job".into());
         }
         let retired = self.root.join(format!("removed-{id}"));

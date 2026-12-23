@@ -338,7 +338,7 @@ fn render_film(path: &Path, film: &str, mut flags: Flags<'_>) -> Result<Value> {
         Some(job) if job.revision == revision && job.renders(&options) => job,
         old => {
             if let Some(old) = old {
-                queue.remove(&old.id)?;
+                queue.discard(&old.id, true)?;
             }
             queue.enqueue(revision, film, options)?
         }
