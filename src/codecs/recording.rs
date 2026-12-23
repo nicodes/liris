@@ -31,6 +31,9 @@ pub(crate) struct Metadata {
 pub(crate) struct RecordingColor {
     pub aspect_ratio: Option<String>,
     pub matrix: Option<String>,
+    /// Whether the pictures are stored as red, green and blue, or as gray. Then they need no
+    /// matrix, also if the file does not say so.
+    pub direct: bool,
     pub range: Option<String>,
     pub primaries: Option<String>,
     pub transfer: Option<String>,
@@ -43,9 +46,9 @@ impl RecordingColor {
         absent(&self.primaries) || absent(&self.transfer)
     }
 
-    /// Whether the recording does not say its color matrix.
+    /// Whether the recording needs a color matrix and does not say which.
     pub(crate) fn no_matrix(&self) -> bool {
-        absent(&self.matrix)
+        absent(&self.matrix) && !self.direct
     }
 
     /// The same color, with BT.709 in place of a tag that the recording does not have.
@@ -344,6 +347,7 @@ impl CodecTools {
             color: RecordingColor {
                 aspect_ratio: video.sample_aspect_ratio.clone(),
                 matrix: video.color_space.clone(),
+                direct: video.pix_fmt.as_deref().is_some_and(is_direct),
                 range: video.color_range.clone(),
                 primaries: video.color_primaries.clone(),
                 transfer: video.color_transfer.clone(),
@@ -359,6 +363,13 @@ fn has_alpha(format: &str) -> bool {
     ]
     .iter()
     .any(|start| format.starts_with(start))
+}
+
+/// Whether the pixels of this format are red, green and blue, or gray.
+fn is_direct(format: &str) -> bool {
+    ["rgb", "bgr", "gbr", "pal8", "gray", "mono", "ya8", "ya16"]
+        .iter()
+        .any(|part| format.contains(part))
 }
 
 fn signed_us(decimal: &str) -> Option<i64> {

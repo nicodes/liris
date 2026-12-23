@@ -439,17 +439,18 @@ fn an_export_never_replaces_a_recording_of_its_project() {
     }
 }
 
+const X264: [&str; 3] = ["libx264", "-crf", "4"];
+
 /// Half a second of one red, 1280 pixels wide. `matrix` is an FFmpeg filter that writes it.
-/// Older FFmpeg versions write a tag only if x264 gets it by name.
-fn red(space: &Workspace, ffmpeg: &Path, name: &str, matrix: &str, tag: &str) {
+fn red(space: &Workspace, ffmpeg: &Path, name: &str, matrix: &str, codec: &[&str]) {
     let output = Command::new(ffmpeg)
         .args(["-v", "error", "-f", "lavfi", "-i"])
         .arg(format!(
             "color=0xC82828:s=1280x720:r=30:d=0.5,format=rgb24,{matrix}"
         ))
         .args(["-f", "lavfi", "-t", "0.5", "-i", "sine=sample_rate=48000"])
-        .args(["-c:v", "libx264", "-crf", "4", "-c:a", "aac"])
-        .args(["-x264-params", tag])
+        .args(["-c:a", "aac", "-c:v"])
+        .args(codec)
         .arg(space.0.join(name))
         .output()
         .unwrap();
@@ -469,21 +470,24 @@ fn a_recording_has_the_same_colors_in_a_layer_and_in_an_episode() {
         return;
     };
     // What FFmpeg writes from pictures, and a file that lost its tag.
-    red(&space, &ffmpeg, "plain.mp4", "format=yuv420p", "");
+    red(&space, &ffmpeg, "plain.mp4", "format=yuv420p", &X264);
     red(
         &space,
         &ffmpeg,
         "lost.mp4",
         "scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=unknown",
-        "",
+        &X264,
     );
     red(
         &space,
         &ffmpeg,
         "tagged.mp4",
         "scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=unknown",
-        "colormatrix=bt709",
+        // Older FFmpeg versions write a tag only if x264 gets it by name.
+        &[&X264[..], &["-x264-params", "colormatrix=bt709"]].concat(),
     );
+    // It stores red, green and blue, so it needs no matrix and no tag.
+    red(&space, &ffmpeg, "direct.mov", "null", &["qtrle"]);
     let mut films = 0;
     let mut colors = |file: &str, matrix: &str| {
         films += 1;
@@ -526,6 +530,8 @@ fn a_recording_has_the_same_colors_in_a_layer_and_in_an_episode() {
         ("lost.mp4", "bt709", true, false),
         ("tagged.mp4", "auto", true, false),
         ("tagged.mp4", "bt601", false, false),
+        ("direct.mov", "auto", true, false),
+        ("direct.mov", "bt709", true, false),
     ] {
         let (layer, film, warning) = colors(file, matrix);
         let case = format!("{file} as {matrix}: layer {layer}, film {film}");
@@ -539,7 +545,7 @@ fn the_matrix_of_a_linked_recording_changes_with_a_command_or_a_plan() {
     let Some((space, ffmpeg)) = Workspace::new() else {
         return;
     };
-    red(&space, &ffmpeg, "red.mp4", "format=yuv420p", "");
+    red(&space, &ffmpeg, "red.mp4", "format=yuv420p", &X264);
     let build = |recording: Value| {
         let plan = json!({
             "width":80,"height":40,"fps":30,"recordings":{"red":recording},

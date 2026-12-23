@@ -72,7 +72,7 @@ impl DissolvePicture {
         Ok(Self::new(&source.path, probed))
     }
 
-    /// Whether the recording does not say its color matrix.
+    /// Whether the recording needs a color matrix and does not say which.
     pub(crate) fn no_matrix(&self) -> bool {
         self.color.no_matrix()
     }
