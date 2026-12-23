@@ -277,14 +277,44 @@ fn errors_name_the_file_or_the_folder() {
     let error = folder.fails(&["video", "build-episode", FILM, "plan/film.json"]);
     assert!(error.contains("root-relative"), "{error}");
 
-    let mut plan = two_shots("one.mp4", "two.mp4");
-    plan["media_root"] = json!("../plan/absent");
-    folder.plan("plan/film.json", &plan);
-    let error = folder.fails(&["video", "build-episode", FILM, "plan/film.json"]);
-    assert!(
-        error.contains("absent") && error.contains("media_root"),
-        "{error}"
-    );
+    for (media_root, reason) in [
+        ("../plan/absent", "absent does not exist"),
+        ("../plan/film.json", "film.json is not a folder"),
+        ("../plan/film.json/footage", "film.json is not a folder"),
+    ] {
+        let mut plan = two_shots("one.mp4", "two.mp4");
+        plan["media_root"] = json!(media_root);
+        folder.plan("plan/film.json", &plan);
+        let error = folder.fails(&["video", "build-episode", FILM, "plan/film.json"]);
+        assert!(
+            error.contains(reason) && error.contains("media_root"),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_media_root_never_follows_a_junction() {
+    let folder = Folder::new();
+    fs::create_dir(folder.0.join("plan/footage/day")).unwrap();
+    let made = Command::new("cmd")
+        .args(["/C", "mklink", "/J", "link", "plan\\footage"])
+        .current_dir(&folder.0)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let browse = |path: &str| folder.liris(&["video", "browse-recordings", "--media-root", path]);
+    assert!(browse("plan/footage/day/..").status.success());
+    for path in ["link", "link/day"] {
+        let output = browse(path);
+        assert!(!output.status.success(), "{path}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains("link is a symbolic link or a junction"),
+            "{error}"
+        );
+    }
 }
 
 #[cfg(unix)]

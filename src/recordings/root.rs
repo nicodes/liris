@@ -530,9 +530,9 @@ mod platform {
             for component in path.components() {
                 match component {
                     Component::Prefix(_) => current.path.push(component.as_os_str()),
-                    Component::RootDir | Component::Normal(_) => {
-                        current.push(component.as_os_str())?
-                    }
+                    Component::RootDir | Component::Normal(_) => current
+                        .push(component.as_os_str())
+                        .map_err(|error| explain(&current.path, error))?,
                     _ => return Err(unsafe_entry()),
                 }
             }
@@ -635,6 +635,20 @@ mod platform {
             }
             Ok(entries)
         }
+    }
+
+    /// Says which part of a path cannot be a recording folder, and why.
+    fn explain(path: &Path, error: io::Error) -> io::Error {
+        let at = path.display();
+        let reason = match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_attributes() & REPARSE_POINT != 0 => format!(
+                "{at} is a symbolic link or a junction. Give the path of the folder that it points to"
+            ),
+            Ok(meta) if !meta.is_dir() => format!("{at} is not a folder"),
+            Err(_) if error.kind() == io::ErrorKind::NotFound => format!("{at} does not exist"),
+            _ => format!("{at}: {error}"),
+        };
+        io::Error::new(error.kind(), reason)
     }
 
     fn open_shared(path: &Path, directory: bool, share_mode: u32) -> io::Result<File> {
