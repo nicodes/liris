@@ -390,12 +390,11 @@ pub(super) fn io_error(error: std::io::Error) -> String {
     format!("compressed media I/O error: {error}")
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
     #[test]
-    #[cfg(target_os = "linux")]
     fn a_tool_may_be_slow_but_not_stand_still() {
         let start = |program: &str, args: &[&str]| {
             Command::new(program)
