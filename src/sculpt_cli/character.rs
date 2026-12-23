@@ -59,7 +59,7 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
     Some(json!({
         "verb":verb,"syntax":format!("liris sculpt {verb} PROJECT {syntax}"),
         "arguments":arguments,"options":options,"behavior":behavior,"examples":examples,
-        "object_default":"Leave the object out if only one object in the scene has a skeleton.",
+        "object_default":"Leave the object out if only one object in the scene has a skeleton. Objects that hang from another object, such as a lamp in a hand, do not count.",
     }))
 }
 
@@ -255,7 +255,7 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
                 .get("--bone")
                 .ok_or("Name the bone with --bone. read-rig lists the bones.")?;
             let parts = document.sculpt_model_parts(subject)?;
-            let parent = document.sculpt_rigged_object(flags.get("--to"))?;
+            let parent = document.sculpt_rigged_object_beside(flags.get("--to"), &parts)?;
             let operations: Vec<_> = parts
                 .iter()
                 .map(|id| {

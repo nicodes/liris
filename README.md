@@ -6664,7 +6664,7 @@ The character gets its id from the name of its file, here `hero`. A second chara
 
 `attach` hangs an object on a bone. The object follows every pose, and its transform counts from the bone. If a model has several parts, such as blade and handle, `attach` with the name of its file moves all parts together. A mesh below a bone in the file, such as a sword in a hand, is attached already. Take an object off with the `reparent` action of `edit-scene` and a null parent.
 
-A skeleton can have up to 255 bones, and a character up to 256 clips. Four bones can move one vertex. Bones with a skew or a negative scale are refused. Each command makes one revision with Undo. Several characters in one scene need `--object ID`.
+A skeleton can have up to 255 bones, and a character up to 256 clips. Four bones can move one vertex. Bones with a skew or a negative scale are refused. Each command makes one revision with Undo. Several characters in one scene need `--object ID`. A thing with its own skeleton that hangs from a character does not count.
 
 ### Capture a sculpt brush stroke for review
 

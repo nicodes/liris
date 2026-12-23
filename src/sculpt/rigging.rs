@@ -701,14 +701,35 @@ impl Document {
     }
 
     /// The object to pose: the named one, or the only one that has a rig.
+    /// A rigged thing that hangs from another object, such as a lamp in a hand,
+    /// is only meant if somebody names it.
     pub fn sculpt_rigged_object(&self, object: Option<&str>) -> Result<String, String> {
+        self.sculpt_rigged_object_beside(object, &[])
+    }
+
+    /// The same, but never one of the objects in `others`.
+    pub fn sculpt_rigged_object_beside(
+        &self,
+        object: Option<&str>,
+        others: &[String],
+    ) -> Result<String, String> {
         let scene = self.inspect_sculpt_scene()?;
-        let rigged: Vec<_> = scene
-            .objects
-            .iter()
-            .filter(|object| !object.rig_bones.is_empty())
-            .map(|object| object.id)
-            .collect();
+        let rigged = |held: bool| -> Vec<_> {
+            scene
+                .objects
+                .iter()
+                .filter(|object| !object.rig_bones.is_empty())
+                .filter(|object| held || object.parent.is_none())
+                .map(|object| object.id)
+                .filter(|&id| !others.iter().any(|other| other == id))
+                .collect()
+        };
+        if object.is_none()
+            && let [id] = rigged(false).as_slice()
+        {
+            return Ok((*id).into());
+        }
+        let rigged = rigged(true);
         match (object, rigged.as_slice()) {
             (Some(id), _) if rigged.contains(&id) => Ok(id.into()),
             (None, [id]) => Ok((*id).into()),

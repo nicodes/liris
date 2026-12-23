@@ -460,6 +460,23 @@ fn sculpt_names_a_model_after_its_file() {
             "knife-3"
         ]
     );
+    // A thing with a skeleton that somebody holds is not the one to pose.
+    let mut held = document.clone();
+    assert!(held.sculpt_rigged_object(None).is_err());
+    let beside =
+        held.sculpt_rigged_object_beside(None, &["right-leg".into(), "right-leg-2".into()]);
+    assert_eq!(beside.unwrap(), "left-leg");
+    held.edit(&[json!({"op":"sculpt_scene","edit":{"operations":[
+        {"action":"reparent","id":"right-leg","parent":"left-leg","bone":"Hip"},
+        {"action":"reparent","id":"right-leg-2","parent":"left-leg","bone":"Knee.L"}
+    ]}})])
+    .unwrap();
+    assert_eq!(held.sculpt_rigged_object(None).unwrap(), "left-leg");
+    assert_eq!(
+        held.sculpt_rigged_object(Some("right-leg")).unwrap(),
+        "right-leg"
+    );
+
     // The knife hangs from the leg, so the leg alone moves the whole model.
     let parts = |name| document.sculpt_model_parts(name);
     assert_eq!(parts("Left Leg").unwrap(), ["left-leg"]);
