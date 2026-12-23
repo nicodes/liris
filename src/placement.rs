@@ -123,10 +123,10 @@ impl Document {
                 ));
             }
         }
-        if from != into {
-            if let Some(index) = into {
-                hierarchy.unlocked(self, &self.groups[index].id)?;
-            }
+        if from != into
+            && let Some(index) = into
+        {
+            hierarchy.unlocked(self, &self.groups[index].id)?;
         }
         let world = |group: Option<usize>| match group {
             Some(index) => {
