@@ -1,6 +1,6 @@
 version = 2
 managed_tests = true
-merge = { mode = "review", required_checks = ["Build and test (Linux-x86_64)", "Build and test (Darwin-arm64)", "Build and test (Windows-x86_64)"] }
+merge = { mode = "review", required_checks = ["Lint (all platforms)", "Build and test (Linux-x86_64)", "Build and test (Darwin-arm64)", "Build and test (Windows-x86_64)"] }
 
 [[recipes]]
 name = "rust-cli"
