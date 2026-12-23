@@ -5586,7 +5586,13 @@ liris video build-episode harbor.json harbor-plan.json
 
 A dissolve takes pictures of both recordings: half of its frames after the first shot and half before the second one. If a recording does not have them, nothing is saved. The error names the shot, the recording, the missing frames and the times that work. A recording without a tag for its color transfer counts as BT.709, and the answer says so under `warnings`.
 
-#### If the colors of a recording are wrong
+A graphic with `clip` shows from second `from` to second `to` of that clip and follows it. Without `clip`, the seconds count from the start of the film.
+
+Then look at the film with `liris video render-episode harbor.json look.mp4 --draft true`.
+
+Change the file and run the command again. Liris changes only what differs and lists it. If nothing differs, the project keeps its revision. A part that is absent from the plan stays as it is in the project. If a part is wrong, nothing is saved, and the error names the field, for example `clips[2]`. The commands for single changes work on the same project.
+
+### If the colors of a recording are wrong
 
 A video file says with a tag how its values become colors. Liris uses the tag. Without a tag it reads the file as BT.601, because FFmpeg writes such files when it makes a video from pictures. The answer then has a warning. A wrong choice shows as a small shift: a red gets more orange, a green gets darker.
 
@@ -5602,13 +5608,6 @@ liris video set-recording-matrix edit.json take bt709 --if-revision 3
 ```
 
 The values are `bt601`, `bt709` and `auto`. `auto` goes back to the tag or the rule.
-
-
-A graphic with `clip` shows from second `from` to second `to` of that clip and follows it. Without `clip`, the seconds count from the start of the film.
-
-Then look at the film with `liris video render-episode harbor.json look.mp4 --draft true`.
-
-Change the file and run the command again. Liris changes only what differs and lists it. If nothing differs, the project keeps its revision. A part that is absent from the plan stays as it is in the project. If a part is wrong, nothing is saved, and the error names the field, for example `clips[2]`. The commands for single changes work on the same project.
 
 ### Put your own animated drawing over a film
 
