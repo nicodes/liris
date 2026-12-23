@@ -130,10 +130,10 @@ impl StrokeStyle {
         if !(0.0..=1.0).contains(&self.pressure) {
             return Err("stroke pressure must be from 0 to 1".into());
         }
-        if let Some(light) = &self.light {
-            if !(0.0..=1.0).contains(&light.amount) || direction(light.from).is_none() {
-                return Err("stroke light needs a direction in from, such as [-1,-1] for the upper left, and an amount from 0 to 1".into());
-            }
+        if let Some(light) = &self.light
+            && (!(0.0..=1.0).contains(&light.amount) || direction(light.from).is_none())
+        {
+            return Err("stroke light needs a direction in from, such as [-1,-1] for the upper left, and an amount from 0 to 1".into());
         }
         if let Some(edge) = &self.edge {
             if !crate::valid_hex_paint(&edge.color) {
