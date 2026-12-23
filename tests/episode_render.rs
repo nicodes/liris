@@ -16,7 +16,8 @@ impl Project {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("episode-render-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
-        Self(root)
+        // macOS keeps temporary files below a symbolic link, and Liris refuses links to media.
+        Self(fs::canonicalize(root).unwrap())
     }
 
     fn run(&self, args: &[&str]) -> Output {

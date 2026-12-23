@@ -149,7 +149,9 @@ fn long_movies_stream_to_a_file_with_the_same_bytes_for_any_number_of_jobs() {
 
 #[test]
 fn episode_full_range_quicktime_round_trips_into_delivery_preset() {
-    let workspace = Workspace::new();
+    let mut workspace = Workspace::new();
+    // macOS keeps temporary files below a symbolic link, and Liris refuses links to media.
+    workspace.0 = fs::canonicalize(&workspace.0).unwrap();
     let Some(ffmpeg) = ffmpeg::ffmpeg() else {
         return;
     };
@@ -278,7 +280,9 @@ fn episode_full_range_quicktime_round_trips_into_delivery_preset() {
 #[test]
 fn episode_package_exports_verified_pinned_public_assets_and_refuses_changed_inputs() {
     use sha2::{Digest, Sha256};
-    let workspace = Workspace::new();
+    let mut workspace = Workspace::new();
+    // macOS keeps temporary files below a symbolic link, and Liris refuses links to media.
+    workspace.0 = fs::canonicalize(&workspace.0).unwrap();
     let Some(ffmpeg) = ffmpeg::ffmpeg() else {
         return;
     };

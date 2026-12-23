@@ -18,7 +18,8 @@ impl Workspace {
         let directory =
             std::env::temp_dir().join(format!("recording-seek-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
-        Self(directory)
+        // macOS keeps temporary files below a symbolic link, and Liris refuses links to media.
+        Self(fs::canonicalize(directory).unwrap())
     }
 
     fn liris(&self, args: &[&str]) -> Output {
