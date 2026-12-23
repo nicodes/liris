@@ -383,6 +383,9 @@ fn place(project: &str, source: &str, mut flags: BTreeMap<&str, &str>) -> Result
     let saved = file
         .update(Some(revision), edit.map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
+    if let Some(clip) = report["clip"].as_str() {
+        report = saved.document.audio_clip_place(clip)?;
+    }
     report["revision"] = json!(saved.revision);
     Ok(report)
 }

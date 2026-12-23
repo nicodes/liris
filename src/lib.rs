@@ -289,7 +289,7 @@ use artboards::BoardPatch;
 pub use audio::{
     AIFF_IMPORT_MAX_BYTES, AUDIO_EXPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
     AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions,
-    FLAC_IMPORT_MAX_BYTES, INSTRUMENT_MAX_LAYERS, MAX_MIX_BUSES, MAX_MIX_SENDS,
+    ClipSettings, FLAC_IMPORT_MAX_BYTES, INSTRUMENT_MAX_LAYERS, MAX_MIX_BUSES, MAX_MIX_SENDS,
     MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES,
     MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ, MIXER_MAX_RENDER_WORK,
     MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport, MidiImportGroup, MidiImportSummary,
@@ -1619,6 +1619,16 @@ enum Change {
         gain_db: Option<f64>,
         #[serde(default, deserialize_with = "present")]
         muted: Option<bool>,
+        #[serde(default, deserialize_with = "present")]
+        track: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        from: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        to: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        fade_in: Option<u32>,
+        #[serde(default, deserialize_with = "present")]
+        fade_out: Option<u32>,
     },
     /// Loads a sound file into a sequencer voice.
     SetBeatSample {
@@ -4053,15 +4063,23 @@ impl Document {
                 audio_data,
                 gain_db,
                 muted,
+                track,
+                from,
+                to,
+                fade_in,
+                fade_out,
             } => {
-                self.apply_wav(audio::WavPlacement::detect(
-                    &audio::decode(&audio_data)?,
-                    &id,
-                    start,
-                )?)?;
-                if gain_db.is_some() || muted.is_some() {
-                    self.set_audio_clip(&id, gain_db, muted, None)?;
-                }
+                let settings = audio::ClipSettings {
+                    track,
+                    gain_db,
+                    muted,
+                    from,
+                    to,
+                    fade_in,
+                    fade_out,
+                };
+                let clip = audio::WavPlacement::detect(&audio::decode(&audio_data)?, &id, start)?;
+                self.place_audio_clip(clip.with_settings(settings)?)?;
             }
             Change::SetBeatSample {
                 voice,
