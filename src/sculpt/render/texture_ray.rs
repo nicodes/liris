@@ -2,7 +2,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Document, SculptRenderOptions, Triangle, View, surface_vertices, texture::texture_tile_uv,
+    Document, SculptRenderOptions, Triangle, View, sculpt_fitted_bounds, surface_vertices,
+    texture::texture_tile_uv,
 };
 use crate::sculpt::texture::{PickChannel, TextureLayerPoint};
 
@@ -48,7 +49,7 @@ impl Document {
             .as_deref()
             .map(|name| self.camera_pose(name))
             .transpose()?;
-        let config = spec.render.config(saved)?;
+        let mut config = spec.render.config(saved)?;
         let channels = spec.channels.clone().unwrap_or_else(|| match config.view {
             View::Roughness => vec![PickChannel::Roughness],
             View::Metallic => vec![PickChannel::Metallic],
@@ -78,13 +79,19 @@ impl Document {
                 return Err("Projected texture picking requires one evaluated mesh.".into());
             };
             let bounds = doc.sculpt_raster_bounds(&objects)?;
+            let (center, radius) = sculpt_fitted_bounds(bounds);
+            config.aim(center, radius)?;
             let vertices = surface_vertices(mesh, bounds, &config);
             let mut closest = None;
             let mut depth = f64::NEG_INFINITY;
             for (index, (&indices, &material)) in
                 mesh.triangles.iter().zip(mesh.material_indices).enumerate()
             {
-                let projected = indices.map(|index| vertices[index as usize]);
+                let [Some(a), Some(b), Some(c)] = indices.map(|index| vertices[index as usize])
+                else {
+                    continue;
+                };
+                let projected = [a, b, c];
                 let Some(triangle) = Triangle::new(projected, [0.0; 3], 0) else {
                     continue;
                 };

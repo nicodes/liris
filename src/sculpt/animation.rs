@@ -354,13 +354,16 @@ pub(super) fn sample_validated_pose(
     }
 }
 
-fn camera_at(keys: &[SculptCameraKey], frame: u32) -> Option<SculptCameraPose> {
+pub(super) fn camera_at(keys: &[SculptCameraKey], frame: u32) -> Option<SculptCameraPose> {
     let (before, next) = bracket(keys, frame)?;
     let a = before.pose;
     let Some((after, t)) = next else {
         return Some(a);
     };
     let b = after.pose;
+    if let Some(pose) = a.eye_toward(b, t) {
+        return Some(pose);
+    }
     let [pitch, zoom, distance] = lerp(
         [a.pitch, a.zoom, a.distance],
         [b.pitch, b.zoom, b.distance],
@@ -374,6 +377,7 @@ fn camera_at(keys: &[SculptCameraKey], frame: u32) -> Option<SculptCameraPose> {
         zoom,
         distance,
         target: lerp(a.target, b.target, t),
+        eye: None,
     })
 }
 
@@ -455,6 +459,12 @@ impl SculptAnimation {
             for key in keys {
                 key.pose.validate()?;
             }
+            let in_scene = keys.iter().filter(|key| key.pose.eye.is_some()).count();
+            if in_scene != 0 && in_scene != keys.len() {
+                return Err(format!(
+                    "The keys of the camera {name:?} must all use from and look_at, or all use radii of the mesh"
+                ));
+            }
         }
         for (object, keys) in &self.clips {
             check_keys(keys, timeline)?;
@@ -529,6 +539,25 @@ impl Document {
         if let Some(animation) = self.sculpt_animation() {
             animation.validate(self)?;
         }
+        Ok(())
+    }
+
+    /// Gives a camera new keys instead of all its old ones.
+    pub(super) fn replace_sculpt_camera_keys(
+        &mut self,
+        camera: &str,
+        keys: Vec<SculptCameraKey>,
+    ) -> Result<(), String> {
+        let mut animation = self.sculpt_animation().cloned().unwrap_or_default();
+        animation.cameras.remove(camera);
+        if !keys.is_empty() {
+            self.require_timeline()?;
+            animation.cameras.insert(camera.into(), keys);
+        }
+        if !animation.is_empty() {
+            animation.validate(self)?;
+        }
+        self.sculpt_animation = (!animation.is_empty()).then(|| Arc::new(animation));
         Ok(())
     }
 

@@ -288,7 +288,7 @@ fn sculpt_routes_help() -> Value {
                    "cli_describe":"liris sculpt describe edit-rig"},
         "export":"GET [PROJECT_PREFIX]/export.obj?revision=N",
         "fit_camera":"GET [PROJECT_PREFIX]/sculpt-fit-camera?revision=N[&width=N&height=N&margin=PX&object=ID&frame=N&camera=NAME or projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&target=X,Y,Z&distance=RADII]",
-        "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv|material|roughness|metallic&camera=NAME or projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&target=X,Y,Z&distance=RADII&background=transparent|%23RRGGBB]",
+        "png":"GET [PROJECT_PREFIX]/sculpt.png?revision=N[&width=N&height=N&view=shaded|color|wire|uv|material|roughness|metallic&camera=NAME or projection=ortho|perspective&yaw=DEGREES&pitch=DEGREES&zoom=FACTOR&target=X,Y,Z&distance=RADII or from=X,Y,Z&look-at=X,Y,Z&fov=DEGREES&background=transparent|%23RRGGBB]",
         "motion_review":"GET [PROJECT_PREFIX]/sculpt-motion-sheet?revision=N&camera=NAME&from=N&to=N&samples=N&columns=N&width=N&height=N[&view=material|shaded|wire]",
         "motion_review_response":{"report":"Frame times, boxes and sampled alpha bounds","png":"Lossless PNG as base64"},
         "png_media_type":PNG,

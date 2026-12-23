@@ -49,6 +49,9 @@ impl Document {
             .map(|name| self.camera_pose(name))
             .transpose()?;
         let config = options.config(saved)?;
+        if config.eye.is_some() {
+            return Err("fit-camera moves a camera in radii of the mesh. A camera with from and look_at stays where it is.".into());
+        }
         if config.view == View::Uv || options.lighting.is_some() {
             return Err("Sculpt camera fit requires the native 3D mesh view".into());
         }
@@ -118,6 +121,7 @@ impl Document {
             zoom,
             target: camera.world_target([center[0], center[1], depth]),
             distance: camera.distance,
+            eye: None,
         };
         pose.validate()?;
         drop(points);
