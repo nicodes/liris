@@ -106,7 +106,7 @@ read-handoff: Read the handoff note of the project. | message next agent
 read-symbol: Read one symbol and its layers.
 read-symbols: List the symbols of the project. | nested library
 redo: Redo the last undone edit. | history
-refresh-asset-link: Update a linked picture from its changed source file. | reload
+refresh-asset-link: Update a linked picture from its changed source file. | replace reload
 relink-asset-link: Point a linked picture to a moved or renamed file. | missing path
 remove-gradient-preset: Delete a saved gradient fill. | swatch
 remove-hint: Remove one shape hint. | morph tween
@@ -247,7 +247,7 @@ set-beat-sample-controls: Change the root key and playback of a sample voice. | 
 set-beat-synth: Set the synth sound of a beat voice. | instrument waveform oscillator envelope
 set-clip: Set the gain, mute or lock of a clip. | volume louder quieter silence loudness song music
 set-instrument: Design a layered instrument for the patterns. | synth sound bell drum pad pluck bass wind lead
-set-mix-track: Set the volume, pan, mute, solo, sends or effects of a track. | mixer gain echo delay low pass filter ducking sidechain level loudness song
+set-mix-track: Set the volume, pan, mute, solo, sends or effects of a track. | mixer gain reverb room echo delay low pass filter ducking sidechain level loudness song
 set-note: Change the pitch, time, length or velocity of a note. | shift transpose
 set-pattern: Change the name or length of a pattern. | bars
 set-placement: Change the pattern, start, track or mute of a placement. | move
@@ -808,7 +808,7 @@ new: Create a blank picture project. | start image canvas file
 paint: Paint or erase on a raster layer or its mask. | brush draw stroke airbrush eraser
 perspective-crop: Straighten a picture from four corners. | rectify skew deskew keystone
 photos: List and filter the photos in the library. | search catalog
-place: Place a PNG or JPEG picture as a new layer. | insert image add import logo screenshot photo
+place: Place a PNG or JPEG picture as a new layer. | put insert image add import logo screenshot photo page
 place-photo: Place a library photo as a layer. | insert
 place-smart: Place a picture or a project as a smart object. | nested embed
 place-smart-stack: Combine several exposures in one smart object. | average median noise hdr
