@@ -1965,3 +1965,6 @@ pub(crate) fn slide_wave(bytes: Vec<u8>, normalized: bool) -> Result<Vec<u8>, St
     }
     Ok(wave.bytes.into_vec())
 }
+
+#[cfg(target_os = "macos")]
+fn only_on_macos() {}
