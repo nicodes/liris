@@ -51,3 +51,8 @@ libc = "0.2"
 [[bin]]
 name = "liris"
 path = "src/main.rs"
+
+# Full debug information makes the build of the tests much slower on macOS and Windows.
+# Line tables keep the file and the line in a backtrace.
+[profile.dev]
+debug = "line-tables-only"
