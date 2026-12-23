@@ -8,8 +8,8 @@ use std::{
 use liris::{
     Document, OBJ_IMPORT_MAX_BYTES, PNG_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile,
     SCULPT_PNG_MAX_DIMENSION, SCULPT_TEXTURE_MAX_COUNT, SCULPT_TEXTURE_MAX_DIMENSION,
-    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SculptInk, SculptRenderOptions, Snapshot,
-    is_valid_sculpt_material_name,
+    SCULPT_TEXTURE_MAX_PIXELS, SCULPT_TEXTURE_MAX_TILE, SculptExportKind, SculptInk,
+    SculptRenderOptions, Snapshot, is_valid_sculpt_material_name,
 };
 use serde_json::{Value, json};
 
@@ -502,7 +502,8 @@ pub(super) fn glb_help() -> Value {
         "media_type":GLB_MEDIA_TYPE,
         "maximum_output_bytes":liris::GLB_MAX_BYTES,
         "atlas_limits":{"pictures":ATLAS_PICTURES,"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
-        "file_response":["revision","output","bytes","format"],
+        "file_response":["revision","output","bytes","format","left_out"],
+        "left_out":LEFT_OUT,
         "scope":"Exports transformed mesh geometry with material groups and embedded PNG atlases. Base-color alpha is baked over the fallback material color for opaque output. Roughness and metallic are exported as linear data in the green and blue channels of a packed PNG when a scalar channel is present.",
         "formats":"A .glb filename selects binary glTF. Raw stdout defaults to OBJ. Use --format glb with - for binary glTF on stdout. Existing destinations are protected."
     })
@@ -516,7 +517,8 @@ pub(super) fn scene_glb_help() -> Value {
         "maximum_output_bytes":liris::GLB_MAX_BYTES,
         "maximum_metadata_bytes":2 * 1024 * 1024,
         "atlas_limits":{"pictures":ATLAS_PICTURES,"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432},
-        "file_response":["revision","output","bytes","format","scene"],
+        "file_response":["revision","output","bytes","format","scene","left_out"],
+        "left_out":LEFT_OUT,
         "scope":"Exports visible objects and their hierarchy as static Y-up geometry in meters. Object modifiers and rig deformation are baked. Use --frame to bake one exact animation frame. Hidden evaluator operands are excluded from geometry. Embedded textures include composited base color and packed roughness and metallic. The scene summary counts omitted tangent normal and ambient occlusion maps. Cameras, lighting, animation tracks and editable texture layers stay in the native project."
     })
 }
@@ -542,9 +544,14 @@ pub(super) fn export_scene_glb(snapshot: &Snapshot, args: &[String]) -> Result<O
     let (bytes, summary) = snapshot
         .write_scene_glb(path, frame)
         .map_err(|error| error.to_string())?;
-    Ok(Some(json!({
+    let result = json!({
         "revision":snapshot.revision,"output":target,"bytes":bytes,"format":"glb","scene":summary
-    })))
+    });
+    Ok(Some(with_left_out(
+        result,
+        snapshot,
+        SculptExportKind::SceneGlb,
+    )))
 }
 
 pub(super) fn animated_glb_help() -> Value {
@@ -604,7 +611,8 @@ pub(super) fn usd_help() -> Value {
         "encodings":{"usd":"usda","usda":"usda"},
         "maximum_output_bytes":liris::USD_MAX_BYTES,
         "atlas_limits":{"pictures":ATLAS_PICTURES,"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
-        "file_response":["revision","output","bytes","format","assets"],
+        "file_response":["revision","output","bytes","format","assets","left_out"],
+        "left_out":LEFT_OUT,
         "scope":"Writes an editable standalone USDA scene with evaluated Y-up mesh geometry, normals, UVs, material bindings, opaque base color, roughness, metallic and assigned tangent normals and occlusion. PNG textures are saved in a relative companion directory when present. The normal and occlusion atlases retain 16-bit linear samples.",
         "formats":"Use a .usd or .usda destination. Use --format usd with - for a mesh that has no texture assets. Studio downloads a ZIP of model.usd and any companion textures. Extract it before opening the layer. Existing destinations are protected."
     })
@@ -616,7 +624,8 @@ pub(super) fn usdz_help() -> Value {
         "media_type":USDZ_MEDIA_TYPE,
         "maximum_output_bytes":liris::USDZ_MAX_BYTES,
         "atlas_limits":{"pictures":ATLAS_PICTURES,"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
-        "file_response":["revision","output","bytes","format"],
+        "file_response":["revision","output","bytes","format","left_out"],
+        "left_out":LEFT_OUT,
         "scope":"Exports a portable USDZ with a USDA root layer, evaluated Y-up mesh geometry, indexed triangles, normals, UVs, material bindings, and embedded PNG atlas textures. Base color is opaque. Optional roughness and metallic are sampled from green and blue channels of a linear PNG. Assigned normal and occlusion maps are omitted.",
         "formats":"A .usdz filename selects USDZ. Use --format usdz with - for USDZ on stdout. Existing destinations are protected."
     })
@@ -673,21 +682,30 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         let (bytes, assets) = snapshot
             .write_usd(path)
             .map_err(|error| error.to_string())?;
-        return Ok(Some(
-            json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,"assets":assets}),
-        ));
+        let result = json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,"assets":assets});
+        return Ok(Some(with_left_out(result, snapshot, SculptExportKind::Usd)));
     }
-    let bytes = match format {
-        "glb" => snapshot.write_glb(path),
-        "usdz" => snapshot.write_usdz(path),
-        _ => snapshot.write_obj(path),
-    }
-    .map_err(|error| error.to_string())?;
+    let (written, kind) = match format {
+        "glb" => (snapshot.write_glb(path), SculptExportKind::Glb),
+        "usdz" => (snapshot.write_usdz(path), SculptExportKind::Usdz),
+        _ => (snapshot.write_obj(path), SculptExportKind::Obj),
+    };
+    let bytes = written.map_err(|error| error.to_string())?;
     let mut result = json!({"revision":snapshot.revision,"output":target,"bytes":bytes});
     if format != "obj" {
         result["format"] = json!(format);
     }
-    Ok(Some(result))
+    Ok(Some(with_left_out(result, snapshot, kind)))
+}
+
+const LEFT_OUT: &str = "The answer has left_out if the file does not have a part of the model, for example its bones, clips or other objects. These parts stay in the project.";
+
+fn with_left_out(mut result: Value, snapshot: &Snapshot, kind: SculptExportKind) -> Value {
+    let left_out = snapshot.document.sculpt_left_out(kind);
+    if !left_out.is_empty() {
+        result["left_out"] = json!(left_out);
+    }
+    result
 }
 
 pub(super) const CAMERA_POSE_SYNTAX: &str = "NAME [--projection ortho|perspective] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--target X,Y,Z] [--distance RADII] | [--from X,Y,Z] [--look-at X,Y,Z] [--fov DEGREES]";
