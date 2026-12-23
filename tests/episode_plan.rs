@@ -7,6 +7,9 @@ use std::{
 
 use serde_json::{Value, json};
 
+#[path = "support/ffmpeg.rs"]
+mod ffmpeg;
+
 struct Folder(PathBuf);
 
 impl Folder {
@@ -70,12 +73,6 @@ impl Drop for Folder {
     }
 }
 
-fn ffmpeg() -> Option<PathBuf> {
-    std::env::var_os("LIRIS_FFMPEG")
-        .filter(|_| liris::CodecTools::discover().is_ok())
-        .map(PathBuf::from)
-}
-
 fn two_shots(one: &str, two: &str) -> Value {
     json!({
         "width":64, "height":36, "fps":30,
@@ -91,7 +88,9 @@ const FILM: &str = "films here/film.json";
 
 #[test]
 fn the_project_finds_the_footage_of_its_plan_without_an_option() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
+        return;
+    };
     let folder = Folder::new();
     folder.record(&ffmpeg, "one.mp4", "2", &[]);
     folder.record(&ffmpeg, "two.mp4", "2", &[]);
@@ -166,21 +165,17 @@ fn the_project_finds_the_footage_of_its_plan_without_an_option() {
 
 #[test]
 fn a_dissolve_that_cannot_work_stops_the_plan() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
+        return;
+    };
     let folder = Folder::new();
-    let tags = |primaries: &'static str, transfer: &'static str| {
-        [
-            "-color_primaries",
-            primaries,
-            "-color_trc",
-            transfer,
-            "-colorspace",
-            "bt709",
-        ]
+    // Not each version of FFmpeg writes the tags of options such as `-color_primaries`.
+    let tags = |primaries: &str| {
+        format!("setparams=color_primaries={primaries}:color_trc=bt709:colorspace=bt709")
     };
     folder.record(&ffmpeg, "plain.mp4", "2", &[]);
-    folder.record(&ffmpeg, "tagged.mp4", "2", &tags("bt709", "bt709"));
-    folder.record(&ffmpeg, "wide.mp4", "2", &tags("bt2020", "bt709"));
+    folder.record(&ffmpeg, "tagged.mp4", "2", &["-vf", &tags("bt709")]);
+    folder.record(&ffmpeg, "wide.mp4", "2", &["-vf", &tags("bt2020")]);
     folder.record(&ffmpeg, "short.mp4", "1.1", &[]);
     let build = |name: &str, one: &str, two: &str, change: &dyn Fn(&mut Value)| {
         let mut plan = two_shots(one, two);
@@ -342,7 +337,9 @@ fn a_media_root_never_follows_a_symbolic_link() {
 
 #[test]
 fn a_scene_with_a_recording_does_not_break_the_episode() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
+        return;
+    };
     let folder = Folder::new();
     folder.record(&ffmpeg, "one.mp4", "2", &[]);
     folder.record(&ffmpeg, "two.mp4", "2", &[]);
