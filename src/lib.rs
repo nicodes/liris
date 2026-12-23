@@ -1197,6 +1197,7 @@ enum FillRule {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
+    PlaceImage(raster::batch_place::PlaceImage),
     PasteToArtboards {
         spec: PasteToArtboards,
     },
@@ -2926,6 +2927,7 @@ impl Document {
                         | Change::Precompose(_)
                         | Change::UnpackComposition(_)
                         | Change::PlaceComposition(_)
+                        | Change::PlaceImage(_)
                         | Change::SetCompositionInstance(_)
                         | Change::MoveToTrack { .. }
                         | Change::Slip { .. }
@@ -3507,6 +3509,7 @@ impl Document {
             Change::UnpackComposition(args) => self.unpack_composition(args)?,
             Change::DetachSymbol(args) => self.detach_symbol(args)?,
             Change::PlaceComposition(args) => self.place_composition(args)?,
+            Change::PlaceImage(place) => self.place_image(place)?,
             Change::SetCompositionInstance(args) => self.set_composition_instance(args)?,
             Change::EditComposition(args) => self.edit_composition(args)?,
             Change::EditDrawScene { edit } => self.edit_draw_scene(edit)?,

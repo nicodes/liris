@@ -2439,9 +2439,9 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             "scene.json --frame 9".into(),
         ),
         "apply" => (
-            vec![argument("source", "json-array-or-stdin", true)],
+            vec![argument("source", "json-array-or-file-or-stdin", true)],
             vec![],
-            "JSON_ARRAY or - for stdin",
+            "JSON_ARRAY|FILE.json|-",
             format!("drawing.json '{}'", batch_example(workspace)),
         ),
         "undo" | "redo" => (vec![], vec![], "", "drawing.json".into()),
@@ -4313,7 +4313,14 @@ fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
             }
         }
         "apply" => {
+            description["pictures"] = json!({
+                "example":{"op":"place_image","id":"hero","source":"hero.png","x":0,"y":0,"width":640},
+                "source":"A PNG or JPEG file, read from the folder where you run the command. The project keeps a copy. Many layers with the same file share its pixels.",
+                "size":"Native size without width and height. With one of them the other follows.",
+                "inside_a_composition":"Place the pictures, then add a precompose change with their IDs to the same batch."
+            });
             description["operations"] = Value::from(vec![
+                "place_image",
                 "create",
                 "select",
                 "move",
@@ -5176,8 +5183,12 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
         ("apply", [source]) => {
             let input = if source == "-" {
                 data(std::io::stdin().lock())?
-            } else {
+            } else if source.trim_start().starts_with(['[', '{']) {
                 source.as_bytes().to_vec()
+            } else {
+                data(File::open(source).map_err(|error| {
+                    format!("Expected a JSON array, a file with one, or -: {source}: {error}")
+                })?)?
             };
             return serde_json::from_slice(&input).map_err(|e| e.to_string());
         }
@@ -7449,7 +7460,17 @@ fn run() -> Result<Option<Value>> {
             {
                 return Err("Saving intermediate easing points requires --if-revision".into());
             }
-            ProjectEdit::Batch(EditBatch::try_from(changes).map_err(|e| e.to_string())?)
+            let batch = if op == "apply" {
+                EditBatch::with_files(changes, &mut |source, limit| {
+                    if source == "-" {
+                        return Err("place_image needs a file, not standard input".into());
+                    }
+                    photo::read_input(source, limit, "Picture")
+                })
+            } else {
+                EditBatch::try_from(changes)
+            };
+            ProjectEdit::Batch(batch.map_err(|e| e.to_string())?)
         }
     };
     let saved = project.update(expected, edit).map_err(|e| e.to_string())?;

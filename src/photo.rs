@@ -1019,7 +1019,7 @@ pub(super) fn read_png(source: &str) -> Result<Vec<u8>> {
     read_input(source, PNG_IMPORT_MAX_BYTES, "PNG")
 }
 
-fn read_input(source: &str, limit: usize, kind: &str) -> Result<Vec<u8>> {
+pub(super) fn read_input(source: &str, limit: usize, kind: &str) -> Result<Vec<u8>> {
     fn read(source: impl Read, limit: usize, kind: &str) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         source

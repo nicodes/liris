@@ -1928,6 +1928,25 @@ impl TryFrom<Vec<Value>> for EditBatch {
     }
 }
 
+impl EditBatch {
+    /// Prepares a batch that can name files, as `place_image` does.
+    ///
+    /// `read` gets the name of a file and the most bytes that it may return.
+    pub fn with_files(
+        values: Vec<Value>,
+        read: &mut dyn FnMut(&str, usize) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, ProjectError> {
+        let mut batch = Self::try_from(values)?;
+        crate::raster::batch_place::load(&mut batch.0, read).map_err(ProjectError::InvalidEdit)?;
+        Ok(batch)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_changes(self) -> Vec<Change> {
+        self.0
+    }
+}
+
 /// An episode edit whose local recordings were verified at the expected revision.
 pub struct VerifiedEpisodeEdit(Box<crate::episode::EpisodeEdit>, u64);
 

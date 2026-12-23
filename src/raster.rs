@@ -78,6 +78,7 @@ pub use catalog::{
 pub use catalog::{PHOTO_MAX_TONE_POINTS, PhotoCatalogCropEdit, PhotoOpticsEdit, PhotoToneCurve};
 pub use catalog::{PHOTO_SYNC_MAX_TARGETS, PhotoCatalogSync};
 pub use catalog::{PHOTO_XMP_MAX_BYTES, PHOTO_XMP_MAX_TARGETS, PhotoXmpEdit, PhotoXmpScope};
+pub(crate) mod batch_place;
 mod clone_stamp;
 pub(crate) use brush::{
     MaskDeposit, Stroke, TextureChannelStroke, TextureMaskStroke, TextureStroke,
@@ -1025,16 +1026,16 @@ impl Placement {
         format: &str,
         normalize: impl FnOnce(&[u8]) -> Result<Image, String>,
     ) -> Result<Self, String> {
-        if !valid_layer_id(id) || !x.is_finite() || !y.is_finite() {
-            return Err(format!(
-                "{format} placement requires a valid layer ID and finite origin"
-            ));
-        }
         let image = normalize(bytes)?;
+        Self::from_image(image, id, x, y).map_err(|error| format!("{format} {error}"))
+    }
+
+    fn from_image(image: Image, id: &str, x: f64, y: f64) -> Result<Self, String> {
+        if !valid_layer_id(id) || !x.is_finite() || !y.is_finite() {
+            return Err("placement requires a valid layer ID and finite origin".into());
+        }
         if x + f64::from(image.width) <= x || y + f64::from(image.height) <= y {
-            return Err(format!(
-                "{format} placement exceeds the coordinate precision"
-            ));
+            return Err("placement exceeds the coordinate precision".into());
         }
         let raster = Raster {
             asset: digest(&image.png),
