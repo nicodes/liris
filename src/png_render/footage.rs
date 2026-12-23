@@ -7,12 +7,32 @@ use resvg::tiny_skia as sk;
 /// Differences below this part of a pixel are rounding.
 const SNAP: f32 = 0.01;
 
-/// Opaque RGB pixels without padding.
+/// Pixels without padding: RGB, or RGBA whose colors are not multiplied by alpha.
 #[derive(Clone, Copy)]
 pub(crate) struct Frame<'a> {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) pixels: &'a [u8],
+}
+
+impl Frame<'_> {
+    /// Four bytes for each pixel if the recording has alpha, or else three.
+    fn channels(self) -> usize {
+        if self.pixels.len() == self.width as usize * self.height as usize * 4 {
+            4
+        } else {
+            3
+        }
+    }
+}
+
+/// Puts one color with an alpha from 0 to 1 over a pixel. The color is
+/// already multiplied by that alpha.
+fn blend(pixel: &mut [u8], color: [f32; 3], alpha: f32) {
+    let [red, green, blue] = color;
+    for (value, color) in pixel.iter_mut().zip([red, green, blue, alpha * 255.0]) {
+        *value = (color + f32::from(*value) * (1.0 - alpha) + 0.5) as u8;
+    }
 }
 
 pub(super) fn draw(frame: Frame<'_>, transform: sk::Transform, target: &mut sk::Pixmap) {
@@ -51,15 +71,28 @@ fn copy(frame: Frame<'_>, x: i64, y: i64, target: &mut sk::Pixmap) {
         return;
     }
     let data = target.data_mut();
+    let channels = frame.channels();
     for row in top..bottom {
-        let from = (((row - y) * i64::from(frame.width) + left - x) * 3) as usize;
+        let from = ((row - y) * i64::from(frame.width) + left - x) as usize * channels;
         let to = ((row * width + left) * 4) as usize;
         let count = (right - left) as usize;
-        let source = &frame.pixels[from..from + count * 3];
-        for (pixel, rgb) in data[to..to + count * 4]
-            .chunks_exact_mut(4)
-            .zip(source.chunks_exact(3))
-        {
+        let source = &frame.pixels[from..from + count * channels];
+        let pixels = data[to..to + count * 4].chunks_exact_mut(4);
+        if channels == 4 {
+            for (pixel, rgba) in pixels.zip(source.chunks_exact(4)) {
+                match rgba[3] {
+                    0 => {}
+                    255 => pixel.copy_from_slice(rgba),
+                    part => {
+                        let alpha = f32::from(part) / 255.0;
+                        let color = [rgba[0], rgba[1], rgba[2]];
+                        blend(pixel, color.map(|value| f32::from(value) * alpha), alpha);
+                    }
+                }
+            }
+            continue;
+        }
+        for (pixel, rgb) in pixels.zip(source.chunks_exact(3)) {
             pixel.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
         }
     }
@@ -136,7 +169,8 @@ fn kernel(distance: f64) -> f64 {
 fn resample(frame: Frame<'_>, columns: &Axis, rows: &Axis, target: &mut sk::Pixmap) {
     let width = columns.coverage.len();
     let stride = target.width() as usize * 4;
-    let source_stride = frame.width as usize * 3;
+    let channels = frame.channels();
+    let source_stride = frame.width as usize * channels;
     // The last rows that were resampled along x. Neighbouring target rows share most of them.
     let mut ready = vec![vec![[0.0_f32; 4]; width]; rows.taps];
     let mut held = vec![usize::MAX; rows.taps];
@@ -150,8 +184,18 @@ fn resample(frame: Frame<'_>, columns: &Axis, rows: &Axis, target: &mut sk::Pixm
             if held[slot] != row {
                 let source = &frame.pixels[row * source_stride..][..source_stride];
                 // Four values for each pixel let the compiler use vector instructions.
-                for (pixel, rgb) in wide.iter_mut().zip(source.chunks_exact(3)) {
-                    *pixel = [f32::from(rgb[0]), f32::from(rgb[1]), f32::from(rgb[2]), 0.0];
+                if channels == 4 {
+                    // Hidden colors must not reach the visible pixels beside them.
+                    for (pixel, rgba) in wide.iter_mut().zip(source.chunks_exact(4)) {
+                        let alpha = f32::from(rgba[3]) / 255.0;
+                        let [red, green, blue] =
+                            [rgba[0], rgba[1], rgba[2]].map(|value| f32::from(value) * alpha);
+                        *pixel = [red, green, blue, f32::from(rgba[3])];
+                    }
+                } else {
+                    for (pixel, rgb) in wide.iter_mut().zip(source.chunks_exact(3)) {
+                        *pixel = [f32::from(rgb[0]), f32::from(rgb[1]), f32::from(rgb[2]), 0.0];
+                    }
                 }
                 resample_row(&wide, columns, &mut ready[slot]);
                 held[slot] = row;
@@ -166,7 +210,12 @@ fn resample(frame: Frame<'_>, columns: &Axis, rows: &Axis, target: &mut sk::Pixm
         let line = &mut target.data_mut()[start..start + width * 4];
         for ((pixel, rgb), across) in line.chunks_exact_mut(4).zip(&mixed).zip(&columns.coverage) {
             let alpha = across * down;
-            if alpha > 0.999 {
+            if channels == 4 {
+                let part = (rgb[3] / 255.0).clamp(0.0, 1.0);
+                let color = [rgb[0], rgb[1], rgb[2]];
+                let color = color.map(|value| (value - 0.5).clamp(0.0, part * 255.0) * alpha);
+                blend(pixel, color, part * alpha);
+            } else if alpha > 0.999 {
                 pixel.copy_from_slice(&[rgb[0] as u8, rgb[1] as u8, rgb[2] as u8, 255]);
             } else {
                 let source = [rgb[0] - 0.5, rgb[1] - 0.5, rgb[2] - 0.5, 255.0];
@@ -260,6 +309,44 @@ mod tests {
         assert_eq!([alpha(0, 3), alpha(1, 3), alpha(2, 3)], [0, 191, 255]);
         assert_eq!([alpha(6, 3), alpha(7, 3), alpha(8, 3)], [255, 64, 0]);
         assert_eq!(target.pixel(3, 3).unwrap().red(), 200);
+    }
+
+    #[test]
+    fn footage_with_alpha_shows_what_is_under_it() {
+        // Red, then green that is hidden, in each row.
+        let row = [
+            [255, 0, 0, 255],
+            [255, 0, 0, 255],
+            [0, 255, 0, 0],
+            [0, 255, 0, 0],
+        ];
+        let pixels = row.repeat(4).concat();
+        let frame = Frame {
+            width: 4,
+            height: 4,
+            pixels: &pixels,
+        };
+        for scale in [1.0, 4.0, 0.75] {
+            let mut target = sk::Pixmap::new(16, 16).unwrap();
+            target.fill(sk::Color::from_rgba8(0, 0, 200, 255));
+            draw(frame, sk::Transform::from_scale(scale, scale), &mut target);
+            let at = |x: f32| {
+                let pixel = target.pixel((x * scale) as u32, scale as u32).unwrap();
+                [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]
+            };
+            assert_eq!(at(0.5), [255, 0, 0, 255], "{scale}");
+            assert_eq!(at(3.5), [0, 0, 200, 255], "{scale}");
+            assert!(target.pixels().iter().all(|pixel| pixel.green() == 0));
+        }
+        let half = [100, 200, 40, 128];
+        let mut target = sk::Pixmap::new(1, 1).unwrap();
+        let frame = Frame {
+            width: 1,
+            height: 1,
+            pixels: &half,
+        };
+        draw(frame, sk::Transform::identity(), &mut target);
+        assert_eq!(target.data(), [50, 100, 20, 128]);
     }
 
     #[test]

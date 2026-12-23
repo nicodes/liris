@@ -38,7 +38,7 @@ const PREROLL_US: u64 = 500_000;
 /// Tolerance for timestamps that were rounded to microseconds.
 const ROUNDING_US: f64 = 200.0;
 
-/// Opaque RGB pixels of one picture, without padding.
+/// Pixels of one picture, without padding: RGB, or straight RGBA if the recording has alpha.
 pub(crate) type Picture = Arc<Vec<u8>>;
 
 /// Finds linked recordings and keeps their decoders open.
@@ -64,6 +64,7 @@ struct Source {
     identity: Metadata,
     tools: CodecTools,
     untagged_hd: bool,
+    alpha: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -220,7 +221,8 @@ impl Source {
             .open_verified_with_stamp(recording, || false)
             .map_err(|error| format!("Recording {:?}: {error}", recording.id))?;
         let tools = CodecTools::discover()?;
-        let color = tools.probe_recording(&file)?.color;
+        let probe = tools.probe_recording(&file)?;
+        let color = probe.color;
         if matches!(
             color.transfer.as_deref(),
             Some("smpte2084" | "arib-std-b67")
@@ -234,6 +236,7 @@ impl Source {
             // FFmpeg reads untagged pictures as BT.601. Untagged HD video is BT.709.
             untagged_hd: matches!(color.matrix.as_deref(), None | Some("unknown"))
                 && recording.width.max(recording.height) >= 1280,
+            alpha: probe.alpha,
             recording: recording.clone(),
             root,
             identity,
@@ -281,7 +284,13 @@ impl Source {
         if self.untagged_hd {
             filter.push_str(":in_color_matrix=bt709");
         }
-        filter.push_str(",format=rgb24");
+        let (format, channels) = if self.alpha {
+            ("rgba", 4)
+        } else {
+            ("rgb24", 3)
+        };
+        filter.push_str(",format=");
+        filter.push_str(format);
         let mut command = self.tools.ffmpeg();
         if seek > 0 {
             command
@@ -325,7 +334,7 @@ impl Source {
             scratch,
             next: first,
             end,
-            size: width as usize * height as usize * 3,
+            size: width as usize * height as usize * channels,
             waiting: VecDeque::new(),
             used: VecDeque::new(),
             spare: None,

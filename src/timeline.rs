@@ -132,6 +132,11 @@ fn parse_fps(text: &str) -> Result<f64, &'static str> {
 }
 
 impl Document {
+    /// The number of frames of the timeline.
+    pub fn timeline_frames(&self) -> Option<u32> {
+        self.timeline.map(|timeline| timeline.frames)
+    }
+
     /// Returns the movie clock used for the current saved frame rate.
     pub fn timeline_clock(&self) -> Option<TimelineClock> {
         let (numerator, denominator) = crate::animation_export::frame_rate(self.timeline?.fps);

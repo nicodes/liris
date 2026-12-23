@@ -155,6 +155,40 @@ pub struct SculptCameraKey {
     pub interpolation: SculptInterpolation,
 }
 
+/// Plays a clip of a character from a frame of the timeline, until the next clip starts.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SculptClipKey {
+    pub frame: u32,
+    pub clip: String,
+    /// The moment of the clip that the first frame shows, in seconds.
+    #[serde(default)]
+    pub from: f64,
+    /// Seconds of the clip for each second of the timeline.
+    #[serde(default = "normal_speed")]
+    pub speed: f64,
+    /// Starts again at the end. Without it, the last moment stays.
+    #[serde(default)]
+    pub repeat: bool,
+}
+
+const fn normal_speed() -> f64 {
+    1.0
+}
+
+impl SculptClipKey {
+    /// The moment of the clip that a frame shows. Before the start, that is the first one.
+    fn seconds(&self, frame: u32, length: f64, frames_per_second: f64) -> f64 {
+        let passed = f64::from(frame.saturating_sub(self.frame)) / frames_per_second;
+        let seconds = self.speed.mul_add(passed, self.from);
+        if self.repeat && length > 0.0 {
+            seconds.rem_euclid(length)
+        } else {
+            seconds.clamp(0.0, length)
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SculptAnimation {
@@ -164,6 +198,9 @@ pub struct SculptAnimation {
     pub cameras: BTreeMap<String, Vec<SculptCameraKey>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bones: BTreeMap<String, BTreeMap<String, Vec<SculptTransformKey>>>,
+    /// The clips that each character plays.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clips: BTreeMap<String, Vec<SculptClipKey>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -211,6 +248,17 @@ pub enum SculptAnimationOperation {
         object: String,
         bone: String,
     },
+    SetClipKey {
+        object: String,
+        key: SculptClipKey,
+    },
+    RemoveClipKey {
+        object: String,
+        frame: u32,
+    },
+    ClearClipTrack {
+        object: String,
+    },
 }
 
 trait FrameKey {
@@ -233,6 +281,15 @@ impl FrameKey for SculptCameraKey {
     }
     fn interpolation(&self) -> SculptInterpolation {
         self.interpolation
+    }
+}
+
+impl FrameKey for SculptClipKey {
+    fn frame(&self) -> u32 {
+        self.frame
+    }
+    fn interpolation(&self) -> SculptInterpolation {
+        SculptInterpolation::Hold
     }
 }
 
@@ -342,7 +399,10 @@ fn check_keys<K: FrameKey>(keys: &[K], timeline: crate::timeline::Timeline) -> R
 
 impl SculptAnimation {
     fn is_empty(&self) -> bool {
-        self.objects.is_empty() && self.cameras.is_empty() && self.bones.is_empty()
+        self.objects.is_empty()
+            && self.cameras.is_empty()
+            && self.bones.is_empty()
+            && self.clips.is_empty()
     }
 
     fn validate(&self, document: &Document) -> Result<(), String> {
@@ -357,6 +417,7 @@ impl SculptAnimation {
                     .values()
                     .flat_map(|tracks| tracks.values().map(Vec::len)),
             )
+            .chain(self.clips.values().map(Vec::len))
             .sum::<usize>();
         if count > MAX_KEYS || count == 0 {
             return Err("Sculpt animation must have between 1 and 4096 keys".into());
@@ -373,6 +434,21 @@ impl SculptAnimation {
             check_keys(keys, timeline)?;
             for key in keys {
                 key.pose.validate()?;
+            }
+        }
+        for (object, keys) in &self.clips {
+            check_keys(keys, timeline)?;
+            for key in keys {
+                let length = document.sculpt_clip_seconds(object, &key.clip)?;
+                if !(0.0..=length).contains(&key.from) {
+                    return Err(format!(
+                        "The clip {:?} runs from 0 to {length} seconds, and cannot start at {}",
+                        key.clip, key.from
+                    ));
+                }
+                if !(0.01..=100.0).contains(&key.speed) {
+                    return Err("The speed of a Sculpt clip must be from 0.01 to 100".into());
+                }
             }
         }
         for (object, tracks) in &self.bones {
@@ -484,6 +560,18 @@ impl Document {
                         animation.bones.remove(&object);
                     }
                 }
+                SculptAnimationOperation::SetClipKey { object, key } => {
+                    set(&mut animation.clips, object, key)
+                }
+                SculptAnimationOperation::RemoveClipKey { object, frame } => {
+                    remove(&mut animation.clips, &object, frame)?
+                }
+                SculptAnimationOperation::ClearClipTrack { object } => {
+                    animation
+                        .clips
+                        .remove(&object)
+                        .ok_or_else(|| format!("{object:?} plays no clip on the timeline"))?;
+                }
                 SculptAnimationOperation::ClearBoneTrack { object, bone } => {
                     let tracks = animation
                         .bones
@@ -520,9 +608,10 @@ impl Document {
         let Some(animation) = self.sculpt_animation.clone() else {
             return Ok(());
         };
-        if (!animation.objects.is_empty() || !animation.bones.is_empty())
-            && self.sculpt_frame_bounds.is_none()
-        {
+        let moves = !animation.objects.is_empty()
+            || !animation.bones.is_empty()
+            || !animation.clips.is_empty();
+        if moves && self.sculpt_frame_bounds.is_none() {
             self.sculpt_frame_bounds = Some(self.with_sculpt_evaluation(|document| {
                 let objects = document.evaluated_sculpt_scene()?;
                 super::Bounds::of(
@@ -542,6 +631,17 @@ impl Document {
             })
             .collect::<Result<Vec<_>, String>>()?;
         self.apply_sculpt_sampled_transforms(&transforms)?;
+        if !animation.clips.is_empty() {
+            let frames_per_second = self.require_timeline()?.fps;
+            for (object, keys) in &animation.clips {
+                let Some((key, _)) = bracket(keys, frame) else {
+                    continue;
+                };
+                let length = self.sculpt_clip_seconds(object, &key.clip)?;
+                let seconds = key.seconds(frame, length, frames_per_second);
+                self.show_sculpt_clip(object, &key.clip, seconds)?;
+            }
+        }
         for (object, tracks) in &animation.bones {
             for (bone, keys) in tracks {
                 let pose = sample_sculpt_pose(keys, frame)?

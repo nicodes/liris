@@ -55,6 +55,8 @@ pub(super) const VERBS: &[&str] = &[
     "import-dense-mesh",
     "add-clips",
     "pose",
+    "play",
+    "render-frames",
     "attach",
     "read-rig",
     "preview-rig",

@@ -873,6 +873,7 @@
       "Animate a model and inspect the in-between frames",
       "Rig and pose a flexible form",
       "Pose a character from a GLB",
+      "Make a moving picture of a character",
       "Bake a falling object and inspect its trajectory",
       "Review a Sculpt motion range",
       "Export an animated Sculpt scene",

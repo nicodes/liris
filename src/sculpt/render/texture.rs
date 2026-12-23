@@ -1,4 +1,7 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
+};
 
 use super::super::{
     Document, EvaluatedMesh, MaterialSurface, Point, Sculpt, SculptMeshMap, Uv,
@@ -42,7 +45,25 @@ pub(super) struct MaterialSample {
 pub(in crate::sculpt) struct Image {
     width: usize,
     height: usize,
-    rgba: Vec<u8>,
+    rgba: Arc<Vec<u8>>,
+}
+
+/// Decoded pictures that some render still uses, by the digest of the PNG.
+/// The frames of a moving picture share them.
+fn decoded_pictures() -> &'static Mutex<HashMap<String, Weak<Vec<u8>>>> {
+    static DECODED: OnceLock<Mutex<HashMap<String, Weak<Vec<u8>>>>> = OnceLock::new();
+    DECODED.get_or_init(Mutex::default)
+}
+
+impl Document {
+    /// The decoded color textures of the scene. While the caller holds them,
+    /// a render does not decode them again.
+    pub(crate) fn hold_sculpt_textures(&self) -> Result<Vec<Arc<Vec<u8>>>, String> {
+        self.sculpt_states()
+            .flat_map(|sculpt| &sculpt.textures)
+            .map(|texture| Image::load(self, texture).map(|image| image.rgba))
+            .collect()
+    }
 }
 
 impl Sampler {
@@ -395,10 +416,26 @@ impl Image {
         let bytes = document
             .asset_png(&slot.asset)
             .ok_or_else(|| format!("missing Sculpt texture asset {:?}", slot.asset))?;
+        let pictures = || {
+            decoded_pictures()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let known = pictures().get(&slot.asset).and_then(Weak::upgrade);
+        let rgba = match known {
+            Some(rgba) => rgba,
+            None => {
+                let rgba = Arc::new(decode_texture_png(bytes)?);
+                let mut pictures = pictures();
+                pictures.retain(|_, picture| picture.strong_count() > 0);
+                pictures.insert(slot.asset.clone(), Arc::downgrade(&rgba));
+                rgba
+            }
+        };
         Ok(Self {
             width: slot.width as usize,
             height: slot.height as usize,
-            rgba: decode_texture_png(bytes)?,
+            rgba,
         })
     }
 
@@ -462,7 +499,7 @@ mod tests {
         let image = Image {
             width: 2,
             height: 1,
-            rgba: vec![255, 0, 0, 255, 0, 0, 255, 0],
+            rgba: Arc::new(vec![255, 0, 0, 255, 0, 0, 255, 0]),
         };
         assert_eq!(image.bilinear(0.5, 0.5), [0.5, 0.0, 0.0, 0.5]);
         assert_eq!(image.bilinear(0.0, 0.0), [1.0, 0.0, 0.0, 1.0]);
