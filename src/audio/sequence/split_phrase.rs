@@ -309,11 +309,7 @@ mod tests {
         let sample = BeatSample::new(
             &tone(1, 48000, 20000),
             "hat",
-            BeatSampleOptions {
-                name: "Original sample".into(),
-                root_key: 60,
-                playback: SamplePlayback::OneShot,
-            },
+            BeatSampleOptions::new("Original sample", 60, SamplePlayback::OneShot),
         )
         .unwrap();
         doc.apply_beat_sample(sample).unwrap();

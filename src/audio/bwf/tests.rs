@@ -188,12 +188,12 @@ fn bounce_uses_identical_pcm_and_explicit_rebased_metadata() {
         let ceiling = depth.max_bwf_frames();
         assert!(
             depth.header_bytes() + CHUNK_BYTES + ceiling as usize * 2 * depth.sample_bytes()
-                <= crate::MAX_FILE_BYTES as usize
+                <= crate::AUDIO_EXPORT_MAX_BYTES as usize
         );
         assert!(
-            doc.bounce_bwf_with_depth(None, Some(ceiling + 1), depth, None)
+            doc.bounce_bwf_with_depth(None, Some(crate::AUDIO_MAX_END + 1), depth, None)
                 .unwrap_err()
-                .contains("frame output limit")
+                .contains("sample frames")
         );
     }
     assert!(

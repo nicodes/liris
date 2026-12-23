@@ -482,6 +482,12 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Audio && verb == audio::transients::VERB {
         return Ok(audio::transients::describe());
     }
+    if workspace == Workspace::Audio && verb == audio::note::VERB {
+        return Ok(audio::note::describe());
+    }
+    if workspace == Workspace::Audio && verb == audio::analyze::VERB {
+        return Ok(audio::analyze::describe());
+    }
     if workspace == Workspace::Audio && verb == audio::stereo_review::VERB {
         return Ok(audio::stereo_review::describe());
     }
@@ -1579,9 +1585,11 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                 audio::depth_option(),
                 json!({"name":"--format","type":"enum","values":["wav","aiff","flac","bwf","m4a"],"required":false}),
                 json!({"name":"--bwf-from","type":"clip-id","required":false,"scope":"Broadcast Wave output"}),
+                json!({"name":"--loudness","type":"integrated LUFS from -50 to -5","required":false}),
+                json!({"name":"--true-peak","type":"ceiling from -20 to 0 dB","required":false,"default":-1,"requires":"this option or --loudness"}),
             ],
-            "OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|OUTPUT.m4a|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf|m4a] [--bwf-from ID]",
-            "sound.json mix.wav --start 3600 --end 12000".into(),
+            "OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|OUTPUT.m4a|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf|m4a] [--bwf-from ID] [--loudness LUFS] [--true-peak DB]",
+            "sound.json mix.wav --loudness -14 --true-peak -1".into(),
         ),
         "import" if workspace == Workspace::Photo => (
             vec![argument("source", "png-jpeg-ora-psd-or-psb-file-or-stdin", true)],
@@ -4014,6 +4022,12 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             description["aiff"] = audio::aiff_help();
             description["flac"] = audio::flac_help();
             description["aac"] = audio::aac_help();
+            description["mastering"] = json!({
+                "loudness":"Brings the integrated loudness of the range to this value. -14 is usual for online video, -16 for speech and -23 for European broadcast.",
+                "true_peak":"A look-ahead limiter keeps the true peak below this value. AAC can add up to about 1 dB, so use -2 or lower for M4A.",
+                "report":"mastering.lufs and true_peak_db are measured on the result. largest_reduction_db says how much the limiter lowers the loudest peak. Read mastering.warnings.",
+                "stems":"export-stems accepts the same two options. Each stem gets the gain of the complete mix, so that the stems still add up to the mastered mix."
+            });
             description["bwf"] = audio::bwf_help();
             description["behavior"] = json!(
                 "Mixes clips into stereo WAV, AIFF, FLAC or Broadcast Wave. Range boundaries are integer sample frames with an inclusive start and exclusive end. Defaults are zero and the last clip end. Explicit ranges may include tail silence. Use - for raw bytes on stdout."
@@ -4641,6 +4655,10 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
                 "remove_texture",
                 "remove_mesh_map",
             ]);
+            if workspace == Workspace::Audio {
+                description["operations"] = json!(liris::audio_operations());
+                description["describe_operation"] = json!("liris audio describe OPERATION");
+            }
             if workspace == Workspace::Photo {
                 description["operations"]
                     .as_array_mut()
@@ -5134,7 +5152,10 @@ fn steps(workspace: Workspace, op: &str, a: &[String]) -> Result<Vec<Value>> {
                     format!("Expected a JSON array, a file with one, or -: {source}: {error}")
                 })?)?
             };
-            return serde_json::from_slice(&input).map_err(|e| e.to_string());
+            let mut changes: Vec<Value> =
+                serde_json::from_slice(&input).map_err(|e| e.to_string())?;
+            audio::operations::load_files(&mut changes)?;
+            return Ok(changes);
         }
         ("create", [kind, id, flags @ ..]) => {
             let mut p = props(flags)?;
@@ -6181,6 +6202,12 @@ fn run() -> Result<Option<Value>> {
         [verb, flag] if matches!(flag.as_str(), "--help" | "-h") => {
             return Ok(Some(describe(workspace, verb)?));
         }
+        [command, name]
+            if matches!(command.as_str(), "describe" | "help")
+                && audio::operations::is_only(workspace, name) =>
+        {
+            return Ok(Some(audio::operations::describe(workspace.name(), name)?));
+        }
         [command, verb] if matches!(command.as_str(), "describe" | "help") => {
             return Ok(Some(describe(workspace, verb)?));
         }
@@ -6595,6 +6622,12 @@ fn run() -> Result<Option<Value>> {
     }
     if workspace == Workspace::Audio && input[0] == audio::transients::VERB {
         return audio::transients::run(&input[1..]);
+    }
+    if workspace == Workspace::Audio && input[0] == audio::note::VERB {
+        return audio::note::run(&input[1..]);
+    }
+    if workspace == Workspace::Audio && input[0] == audio::analyze::VERB {
+        return audio::analyze::run(&input[1..]);
     }
     if workspace == Workspace::Audio && input[0] == audio::stereo_review::VERB {
         return audio::stereo_review::run(&input[1..]);

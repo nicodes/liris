@@ -163,14 +163,9 @@ fn streamed_mix_matches_wav_and_honors_bounds_at_both_depths() {
             doc.bounce_wav_with_depth(start, end, depth).unwrap()
         );
         let limit = doc
-            .bounce_flac_with_depth(None, Some(depth.max_flac_frames() + 1), depth)
+            .bounce_flac_with_depth(None, Some(crate::AUDIO_MAX_END + 1), depth)
             .unwrap_err();
-        let expected = if depth == WavDepth::Pcm16 {
-            "sample frames"
-        } else {
-            "frame output limit"
-        };
-        assert!(limit.contains(expected), "{limit}");
+        assert!(limit.contains("sample frames"), "{limit}");
     }
     assert!(
         doc.bounce_flac_with_depth(None, None, WavDepth::Float32)

@@ -693,6 +693,8 @@
     "title": "Tracks, mixer and automation",
     "workspace": "audio",
     "sections": [
+      "Measure a mix without hearing it",
+      "Master a mix to a loudness",
       "Reuse a mixer strip preset",
       "Lower a track when another plays",
       "Split a stereo track into mono tracks",
@@ -702,6 +704,7 @@
       "Listen to a saved mixer range",
       "Automate a mix",
       "Route a send through an effects bus",
+      "Put tracks in a room with a reverb",
       "Write an exact mixer automation range",
       "Transfer a mixer automation range",
       "Thin mixer automation",
@@ -762,7 +765,10 @@
       "Set an exact note duration",
       "Audition and place a sample",
       "Export MIDI or separate WAV stems",
+      "Design an instrument and test one note",
       "Change tempo and instrument sounds",
+      "Play a melody with samples",
+      "Build a song in one batch",
       "Open and add MIDI files"
     ],
     "references": {

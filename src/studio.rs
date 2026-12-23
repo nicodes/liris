@@ -211,7 +211,7 @@ fn wav_bounce_capabilities() -> Value {
         "default_bit_depth":"16",
         "maximum_output_sample_frames_by_bit_depth":crate::audio::depth_frame_limits(),
         "maximum_sample_endpoint":liris::AUDIO_MAX_END,
-        "maximum_output_bytes":MAX_FILE_BYTES
+        "maximum_output_bytes":liris::AUDIO_EXPORT_MAX_BYTES
     })
 }
 

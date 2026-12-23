@@ -1,9 +1,10 @@
 //! Bounded integer-sample alignment of two saved PCM clips.
-use std::f64::consts::TAU;
-
 use serde::{Deserialize, Serialize};
 
-use super::{AUDIO_MAX_END, Document, Wave};
+use super::{
+    AUDIO_MAX_END, Document, Wave,
+    fft::{Fft, multiply},
+};
 
 pub(super) const MIN_MATCH: f64 = 0.8;
 pub(super) const MIN_MARGIN: f64 = 0.06;
@@ -266,12 +267,13 @@ pub(super) fn normalized_scores(
         squares += value * value;
         moments.push((sum, squares));
     }
-    fft(&mut left, false);
-    fft(&mut right, false);
+    let transform = Fft::new(size);
+    transform.run(&mut left, false);
+    transform.run(&mut right, false);
     for (bin, pair) in left.iter_mut().zip(right) {
         *bin = multiply(*bin, pair);
     }
-    fft(&mut left, true);
+    transform.run(&mut left, true);
     Ok((0..count)
         .map(|i| {
             let sum = moments[i + n].0 - moments[i].0;
@@ -283,38 +285,6 @@ pub(super) fn normalized_scores(
             (left[i + n - 1][0] / (size as f64 * (needle_energy * energy).sqrt())).clamp(-1., 1.)
         })
         .collect())
-}
-
-fn multiply(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
-    [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
-}
-
-/// Iterative radix-two transform. The inverse is unscaled.
-fn fft(values: &mut [[f64; 2]], inverse: bool) {
-    let n = values.len();
-    let bits = n.trailing_zeros();
-    for i in 0..n {
-        let j = i.reverse_bits() >> (usize::BITS - bits);
-        if j > i {
-            values.swap(i, j);
-        }
-    }
-    let sign = if inverse { 1. } else { -1. };
-    for stage in 1..=bits {
-        let width = 1 << stage;
-        let (sin, cos) = (sign * TAU / width as f64).sin_cos();
-        let step = [cos, sin];
-        for segment in values.chunks_exact_mut(width) {
-            let (low, high) = segment.split_at_mut(width / 2);
-            let mut angle = [1., 0.];
-            for (a, b) in low.iter_mut().zip(high) {
-                let rotated = multiply(*b, angle);
-                *b = [a[0] - rotated[0], a[1] - rotated[1]];
-                *a = [a[0] + rotated[0], a[1] + rotated[1]];
-                angle = multiply(angle, step);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

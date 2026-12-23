@@ -4224,7 +4224,7 @@ Positions count sample frames from zero, including the start and excluding the e
 
 Use mono or stereo WAV, BWF, AIFF or FLAC files up to 1 GiB, all at the same rate of 44.1 or 48 kHz. You can mix signed 16-bit PCM, signed 24-bit PCM and 32-bit IEEE float clips. Float samples must be finite. Extensible WAV input requires matching valid and container bit counts and a standard mono or stereo channel mask or an unspecified mask.
 
-A project accepts up to 128 clips. Up to 4 MiB of sound stays inside the project file. Larger sounds are WAV files in a folder next to it: `song.json` has the folder `song.json.liris-media`. Move or copy the two together. Liris removes a sound from the folder when no clip and no Undo step uses it. The last clip or bounce must end by sample frame 8,388,597.
+A project accepts up to 128 clips. Up to 4 MiB of sound stays inside the project file. Larger sounds are WAV files in a folder next to it: `song.json` has the folder `song.json.liris-media`. Move or copy the two together. Liris removes a sound from the folder when no clip and no Undo step uses it. The last clip or bounce must end by sample frame 86,400,000, which is 30 minutes at 48 kHz.
 
 Liris detects the file format from its contents. It reads PCM from AIFF and accepts AIFF-C with a version chunk and these encodings. Use `NONE` for big-endian PCM, `sowt` for little-endian PCM, or `fl32` and `FL32` for float. Liris embeds the original sample values as WAV. Broadcast Wave metadata stays on the clip.
 
@@ -4404,13 +4404,7 @@ liris audio place session.json backing source.wav --start 2400
 liris audio bounce session.json - --format aiff --bit-depth 32f > stereo.aifc
 ```
 
-A stereo audio export can contain up to 32 MiB. FLAC uses the same sample frame limits as WAV at 16 or 24 bits. The encoded file must also fit within 32 MiB. Use WAV or AIFF-C for 32-bit float. If a mix exceeds the limit, select a shorter range or choose a lower bit depth.
-
-| Bit depth | CLI value | WAV sample frames | AIFF sample frames |
-| --- | --- | ---: | ---: |
-| 16-bit PCM | `16` | 8,388,597 | 8,388,594 |
-| 24-bit PCM | `24` | 5,592,398 | 5,592,396 |
-| 32-bit float | `32f` | 4,194,297 | 4,194,293 |
+A stereo audio export can hold a complete session of 30 minutes at each depth. The CLI values for the depth are `16`, `24` and `32f`. FLAC accepts 16 or 24 bits. Use WAV or AIFF-C for 32-bit float.
 
 ### Remove quiet sections without shifting the take
 
@@ -4503,6 +4497,55 @@ liris audio review-stereo-mix session.json --from 48000 --to 96000 --if-revision
 ```
 
 The range includes its first sample and excludes its end. The review uses the saved stereo master mix, including routing, processing and automation. A request covers up to eight seconds and reports windows of 50 to 1000 milliseconds. The mono signal is the arithmetic mean of the left and right samples. Correlation is a normalized zero-lag comparison and is unavailable in a window with a digitally silent channel. Sample peaks above full scale describe the rendered samples. Metering and audition leave the saved project untouched.
+
+### Measure a mix without hearing it
+
+`analyze` answers the questions that you normally answer by ear. Give it a project, or a WAV, AIFF or FLAC file. It changes nothing.
+
+```sh
+liris audio analyze song.json --png song.png
+liris audio analyze song.json --track beats:3 --from bar:5 --to bar:9
+liris audio analyze mix.wav --bpm 120
+liris audio analyze mix.wav --bpm 120 --since mix-before.wav
+```
+
+Read `warnings` first. It names problems in words: clipping, clicks, a cut end, silences, a track that other tracks hide, a written note that has no tone, sound that a phone speaker cannot play, and loss in mono. The rest is numbers:
+
+- `loudness` holds the integrated loudness, the loudness range, the loudest 3 seconds and 400 ms, and the true peak. They follow ITU-R BS.1770 and EBU R 128. `lufs` is null for a sound that is shorter than 400 ms.
+- `levels` has one row for each bar: loudness, the level below 200 Hz, up to 2 kHz and above, and the strongest pitches without their overtones. Without a tempo there is one row for each second. A long program joins 2, 4 or more bars, so there are at most 40 rows.
+- `hits` compares the starts that can be heard with the written notes and clips. `off_ms` lists starts that are more than 12 ms early (negative) or late. For a sound file with `--bpm`, it compares with the nearest sixteenth.
+- `tracks` has the level of each mixer channel after its fader, and before its bus and the master. `hidden_percent` counts the rows in which other tracks cover at least three quarters of its sound.
+- `changes` appears with `--since`. It says where the sound differs from an earlier project or file, how much louder it is, which rows changed, and which hits are new or lost.
+
+Times are seconds, `bar:9`, or `bar:9:2.5` for a beat in that bar. Bars and beats count from one. A pitch such as `A3+14c` is 14 cents sharp, and `C4` is MIDI key 60. A full-scale sine in both channels is 0 dB.
+
+`--track` measures one channel instead of the mix, with its own hits and pitches. `--full true` adds octave bands, the loudest track in each band, every hit, every bar and up to six pitches. `--png` draws one picture: pitch over time with bars, hits and clicks, then the level, then one lane for each track with a red line where it is hidden. It replaces an existing PNG at that path. A range can hold up to 30 minutes.
+
+The measurement of hidden tracks is an estimate. It compares the energy in thirds of an octave, and it counts a sound as covered when the other tracks are at least 6 dB stronger there.
+
+### Master a mix to a loudness
+
+Video sites and broadcasters play sound at a fixed loudness. Give `bounce` that number, and it finds the gain and limits the peaks.
+
+```sh
+liris audio bounce song.json song.wav --loudness -14 --true-peak -1
+liris audio export-stems song.json song-stems.zip --loudness -14 --true-peak -1
+liris audio analyze song.wav
+```
+
+`--loudness` is the integrated loudness in LUFS, as ITU-R BS.1770 defines it. Common targets are -14 for online video, -16 for speech and -23 for European broadcast. `--true-peak` is the ceiling in dB, and -1 is the default. Use one of the two options or both. With only `--true-peak`, the level stays and the limiter catches the peaks. The saved project does not change.
+
+The report has `mastering`, with values that are measured on the result: `lufs`, `true_peak_db`, the `gain_db` that was added, `limited_percent` of the time, and `largest_reduction_db`. Read its `warnings`. A reduction above 6 dB can be heard. Then lower the loudest sound in the mix, or choose a lower target. An M4A can add up to about 1 dB to the peaks, so use a ceiling of -2 for it.
+
+The limiter looks 5 ms ahead, and it moves both sides together. Stems get the same gain as the complete mix at each moment. If you add the stems, you get the mastered mix. Use `32f`, which is the default for stems.
+
+For one track or bus, use a compressor insert. It lowers the sound above its threshold: a ratio of 3 leaves a third of the excess. `output_db` brings the level back.
+
+```sh
+liris audio set-mix-track song.json beats:1 --inserts '[{"effect":{"kind":"compressor","threshold_db":-20,"ratio":4,"attack_ms":10,"release_ms":150,"output_db":4}}]'
+```
+
+A compressor reacts to the sum of its input, so stems with an active compressor do not add up. Bypass it before you export stems.
 
 ### Find transients in a saved clip
 
@@ -4649,7 +4692,7 @@ liris audio edit-arrangements session.json --spec "$edit" --if-revision 1
 liris audio edit-arrangements session.json --spec '{"action":"select","id":"main"}' --if-revision 2
 ```
 
-Each arrangement has its own placements, including trims, mutes and held-note splits. Patterns, tempo, instruments, mixer and recorded audio are shared. To change notes in just one arrangement, first use **Make pattern unique** on the placement. An empty active arrangement contributes no notes to playback or song MIDI. Explicitly exporting one pattern from the MIDI menu still works. The first arrangement edit preserves any first pattern that played implicitly by creating an equivalent placement in Main. You can keep up to eight arrangements and 512 placements in total. A pattern in use by any arrangement and the last arrangement cannot be deleted. This applies to Audio projects without a Video timeline or Episode.
+Each arrangement has its own placements, including trims, mutes and held-note splits. Patterns, tempo, instruments, mixer and recorded audio are shared. To change notes in just one arrangement, first use **Make pattern unique** on the placement. An empty active arrangement contributes no notes to playback or song MIDI. Explicitly exporting one pattern from the MIDI menu still works. The first arrangement edit preserves any first pattern that played implicitly by creating an equivalent placement in Main. You can keep up to eight arrangements and 4,096 placements in total. A pattern in use by any arrangement and the last arrangement cannot be deleted. This applies to Audio projects without a Video timeline or Episode.
 
 ### Split an authored pattern without interrupting held notes
 
@@ -4774,11 +4817,11 @@ liris audio bounce groove.json groove.wav
 
 Note and placement positions count ticks from zero. A quarter note lasts 96 ticks, a sixteenth lasts 24 and a bar of 4/4 lasts 384. The example produces four seconds at 120 BPM. Swing delays the second sixteenth of each pair by up to eight ticks. At 50% the hat moves from tick 24 to tick 28 in each bar. Only exact offbeats move. Notes must fit in their pattern before swing. A delayed note can ring across a placement boundary until the arrangement ends.
 
-Tempo accepts 10 to 522 BPM. CLI swing and velocity run from 0 to 1. Studio shows percentages. Pan ranges from −1 on the left to 1 on the right. Keys and bass use MIDI pitches 0 to 127, with 69 for A at 440 Hz. The three drum sounds have fixed timbres. All five voices are synthesized locally. Note IDs belong to their pattern. Inspect `audio.sequence` for the saved patterns, notes and placements.
+Tempo accepts 10 to 522 BPM. CLI swing and velocity run from 0 to 1. Studio shows percentages. Pan ranges from −1 on the left to 1 on the right. Keys and bass use MIDI pitches 0 to 127, with 69 for A at 440 Hz. The three drum sounds have fixed timbres. All five voices are synthesized locally. Define more voices with names of your own, as “Design an instrument and test one note” shows. Note IDs belong to their pattern. Inspect `audio.sequence` for the saved patterns, notes and placements.
 
 Without placements, the first pattern plays. Once you place a pattern, all unmuted placements play alongside recorded clips. Overlapping sounds mix together. Use `set-placement` to move or mute one occurrence. CLI tracks 0 through 15 correspond to tracks 1 through 16 in Studio. Remove placements before removing a pattern. A new sequence uses the existing project sample rate or starts at 48 kHz.
 
-A sequence holds up to 32 patterns of 1 to 16 bars each, 4,096 notes in total and 128 placements. Playback allows up to 65,536 sounding notes after repetition and 32 million sample frames summed over those notes. The project audio duration limit also applies. WAV, AIFF and QuickTime mixes include the sequence. OTIO and FCPXML exports reject projects containing patterns.
+A sequence holds up to 128 patterns of 1 to 16 bars each, 4,096 notes in total and 1,024 placements. Playback allows up to 65,536 sounding notes after repetition and 4 billion sample frames summed over those notes, which is 23 hours at 48 kHz. The project audio duration limit also applies. WAV, AIFF and QuickTime mixes include the sequence. OTIO and FCPXML exports reject projects containing patterns.
 
 ### Process a track in an external plug-in host
 
@@ -4927,7 +4970,27 @@ liris audio read-mixer automate.json
 liris audio bounce automate.json room-return.wav --end 48000 --bit-depth 24
 ```
 
-Set `--output` to `master`, `bus:room` or `none`. A pre-fader send taps the signal after the channel inserts and before gain, pan, filtering and echo. Mute silences the sends too. Each send list or insert list replaces the previous one. Pass `[]` to clear a list. The four built-in inserts adjust gain, invert polarity, delay samples or rectify the signal. Use linear processing when you need stems that add back up to the mix. Disconnect references before removing a bus.
+Set `--output` to `master`, `bus:room` or `none`. A pre-fader send taps the signal after the channel inserts and before gain, pan, filtering and echo. Mute silences the sends too. Each send list or insert list replaces the previous one. Pass `[]` to clear a list. The built-in inserts adjust gain, invert polarity, delay samples, rectify, compress or reverberate the signal. Use linear processing when you need stems that add back up to the mix. Disconnect references before removing a bus.
+
+### Put tracks in a room with a reverb
+
+A `reverb` insert goes on a bus. The tracks send to the bus, and each send level says how far away its track sounds.
+
+```sh
+liris audio add-mix-bus song.json hall --name Hall
+liris audio set-mix-track song.json bus:hall --inserts '[{"effect":{"kind":"reverb","t60":2.8,"pre_delay_ms":25,"damping_hz":5000,"wet_db":0}}]'
+liris audio set-mix-track song.json beats:1 --sends '[{"bus":"hall","gain_db":-10}]'
+liris audio analyze song.json --track bus:hall
+```
+
+- `t60` is the time in seconds in which the tail falls by 60 dB. A room has about 0.5, a hall 2 and a cathedral 6.
+- `damping_hz` is the frequency that falls in half of that time. A lower value sounds darker and further away.
+- `pre_delay_ms` is the silence before the reverb. 20 to 40 keeps a hit clear. `size` from 0.2 to 3 changes the distance between the echoes.
+- `low_cut_hz` keeps low drums and bass out of the reverb.
+- With `wet_db` 0, a steady sound comes back as loud as it goes in. A short hit comes back quieter.
+- `dry` is 0 on a bus. Set it to 1 if you put the reverb directly on a track.
+
+The same project always gives the same reverb, and nothing in it moves. So stems with a reverb still add up to the mix. A tail stops at the end of the program. Add an empty bar if you need it.
 
 ### Export MIDI or separate WAV stems
 
@@ -4946,13 +5009,57 @@ The default `--split voice` writes a type 1 file with a tempo track and a track 
 
 Stems cover the same sample range as the stereo bounce. Start is inclusive and end is exclusive. Each recorded clip has its own stereo WAV. Sequenced notes are grouped by instrument voice or, with `--group track`, by playlist track. Without placements the first pattern uses track 0. Track filenames use the one-based numbers shown in Studio. The ZIP includes `manifest.json` with the sample rate, depth, common range and filenames mapped to clip IDs, voice names or zero-based tracks.
 
-Line up all files at the same start. Muted sources contribute silence. Stems include gain, pan and fades. Use the default `32f` to preserve headroom when recombining. Integer stems at 16 or 24 bits round and clip independently. Each WAV can be up to 32 MiB, all WAVs together up to 128 MiB and the compressed ZIP up to 64 MiB. Shorten the range to export longer projects in parts. Use `-` for binary MIDI or ZIP on standard output.
+Line up all files at the same start. Muted sources contribute silence. Stems include gain, pan and fades. Use the default `32f` to preserve headroom when recombining. Integer stems at 16 or 24 bits round and clip independently. All WAVs together can have up to 2 GiB. Shorten the range to export longer projects in parts. Use `-` for binary MIDI or ZIP on standard output.
+
+### Design an instrument and test one note
+
+A note names its voice. `kick`, `snare`, `hat`, `bass` and `keys` always have a sound. Any other name works after you define its instrument, and a project can hold 64 of them. An instrument is one JSON value: up to 32 layers of waves and noise that share an envelope, a filter, a pitch fall and a vibrato.
+
+Save this bell as `bell.json`:
+
+```json
+{
+  "gain_db": -14,
+  "layers": [
+    {"wave": "sine", "ratio": 0.5, "db": -8, "t60": 7},
+    {"wave": "sine", "t60": 4},
+    {"wave": "sine", "ratio": 1.2, "db": -4, "t60": 2.6, "cents": 3},
+    {"wave": "sine", "ratio": 2, "db": -3, "t60": 1.8},
+    {"wave": "sine", "ratio": 2.7, "db": -9, "t60": 0.9},
+    {"wave": "noise", "db": -20, "t60": 0.03, "band_hz": [3000, 9000]}
+  ],
+  "amp": {"attack_ms": 0, "ring": true}
+}
+```
+
+Test one note before you write a song with it. Then give the instrument a name and play it.
+
+```sh
+liris audio test-instrument bell.json --key 69
+liris audio new chimes.json
+liris audio set-instrument chimes.json bell bell.json
+liris audio add-pattern chimes.json loop --bars 2
+liris audio add-note chimes.json loop first --voice bell --start 0 --key 69
+liris audio add-note chimes.json loop second --voice bell --start 192 --key 64 --velocity 0.5
+liris audio test-instrument chimes.json bell --key 64 --velocity 0.5 --wav bell.wav
+liris audio analyze chimes.json
+```
+
+`test-instrument` answers with the level, the time to half of the peak, the time of a 60 dB fall, the brightness in `center_hz`, the level of each octave, and up to 12 separate tones. Each tone has its pitch, its ratio to the note, its level and its fall. Change the JSON and test again until the numbers are right.
+
+- `t60`, `decay_ms` and `release_ms` are all the time of a 60 dB fall. A layer without `t60` holds its level.
+- `ratio` follows the note, and `hz` stays at one frequency. A struck bell or a metal plate has ratios that are not whole numbers.
+- `amp.ring` lets a note sound until its layers are silent, whatever its length. Without it, the note falls in `release_ms` after its end. Both can sound past the end of a placed pattern, up to the end of the arrangement. Add an empty bar for the last tail.
+- `pitch` starts the note higher and lets it fall, as a drum does. `filter.semitones` does the same with the cutoff.
+- `soft_db` on a layer and `soft_semitones` on the filter make soft notes dull. That sounds more natural than a change of level alone.
+
+A full-scale wave has 0 dB, so an instrument with many layers needs a negative `gain_db`. `liris audio describe set-instrument` lists every field with examples of a bell, a deep drum, strings and a pluck. The result is always the same for the same project. Noise depends on the note ID, so two hits with different IDs differ a little. Studio plays named voices and shows them in the piano roll. Edit their layers with the CLI. MIDI export gives each named voice its own track and leaves out its sound.
 
 ### Change tempo and instrument sounds
 
 In **Audio → Beats**, choose **Tempo map** to add stepped changes at song ticks. The original BPM applies up to the first point. Give each point a unique tick. In the CLI, list the points in increasing order. Pass `--points '[]'` to clear them. Use `read-beat-clock` to convert a tick to a sample frame at the project rate.
 
-**Instruments** lets you give each voice its own sound. This example reuses the previous mix as a pitched sample. A gate stops playback at note-off. A one-shot can play through note-off. Both stop at the end of the placed pattern.
+**Instruments** lets you give each voice its own sound. This example reuses the previous mix as a pitched sample. A gate fades the sample after note-off, in `--release-ms`. A one-shot plays through note-off, up to the end of the placed pattern.
 
 ```sh
 liris audio set-tempo-map groove.json --points '[{"tick":192,"bpm":90},{"tick":384,"bpm":134}]'
@@ -4963,7 +5070,44 @@ liris audio read-beat-instruments groove.json
 liris audio bounce groove.json variations.wav --bit-depth 32f
 ```
 
-Choose sine, triangle, saw or square for the oscillator. Load a local WAV, AIFF or FLAC file of up to 4 MiB and ten seconds at 44.1 or 48 kHz. The project embeds the sample. Use `set-beat-sample-controls` to retune it or change playback without the original file. MIDI carries note timing, pitches and stepped tempo. Export WAV or stems to share the sounds.
+Choose sine, triangle, saw or square for the oscillator. Load a local WAV, AIFF or FLAC file of up to 16 MiB and 60 seconds at 44.1 or 48 kHz. The project embeds the sample. Use `set-beat-sample-controls` to retune it or change playback without the original file. MIDI carries note timing, pitches and stepped tempo. Export WAV or stems to share the sounds.
+
+### Play a melody with samples
+
+A sample becomes an instrument if it is in tune, holds long notes and ends softly. These options do that:
+
+```sh
+liris audio set-beat-sample song.json horn horn-a3.wav --root-key 57 --tune-cents -12 --attack-ms 5 --release-ms 250 --loop-ms 400:1900
+liris audio set-beat-sample song.json horn horn-a4.wav --root-key 69 --keys 64:80 --release-ms 250
+liris audio set-beat-sample song.json drum soft.wav --playback one-shot
+liris audio set-beat-sample song.json drum hard.wav --playback one-shot --velocities 0.7:1
+liris audio add-note song.json loop call --voice horn --start 0 --length 192 --key 62 --cents 8 --brightness -0.3
+liris audio test-instrument song.json horn --key 62 --seconds 3
+```
+
+- `--root-key` and `--tune-cents` say which note the file has. `test-instrument` shows the pitch that comes out. Set the tuning until it reads as the key.
+- `--loop-ms FROM:TO` repeats a part of the file while the key is held. Choose a part with a whole number of waves, or you hear a click in each turn. `--start-ms` skips the beginning.
+- `--release-ms` is the time of a 60 dB fall after the note. The default is 5, which prevents a click.
+- `--keys` and `--velocities` make a zone. The file then plays only these keys or velocities. A file without them plays all other notes. A second file for the same zone replaces the first. A voice can hold 64 zones.
+
+Each note can have `cents` from -1200 to 1200, and `brightness` from -1 to 1. Brightness turns the sound above 2 kHz up or down by up to 24 dB. Use it to make quiet hits duller and loud hits brighter. Both work with every voice.
+
+### Build a song in one batch
+
+`liris audio apply` runs many operations as one revision and one undo step. If one operation is wrong, it changes nothing.
+
+```sh
+liris audio apply song.json '[
+  {"op":"place_clip","id":"rain","path":"rain.wav","start":0,"gain_db":-12},
+  {"op":"set_beat_sample","voice":"keys","path":"bell.wav"},
+  {"op":"add_pattern","id":"loop"},
+  {"op":"add_note","pattern":"loop","id":"n1","voice":"keys","start":0,"key":60}
+]'
+liris audio describe apply
+liris audio describe set_beat_synth
+```
+
+`describe apply` lists the operations for sound. `describe OPERATION` gives the fields of one operation, their types, which fields it needs and an example that you can copy. It works for the operations of every workspace. `place_clip` and `set_beat_sample` read a local file from `path`. A wrong operation name gives the three closest names.
 
 ### Open and add MIDI files
 
@@ -4983,7 +5127,7 @@ Placement adds a tick offset to all parts at 96 ticks per quarter note. Pick a u
 
 Liris reads Standard MIDI type 0 and 1 files up to 8 MiB with quarter-note timing, constant tempo from 10 to 522 BPM and 4/4 meter. Sustain extends note lengths. Channel 10 maps to kick, snare and hat. Track names can also select these drum voices. Bass programs select bass and other instruments use keys. Original key numbers remain editable. Pitch bends and many controllers are ignored. Review `midi-info` warnings before importing.
 
-Files may have up to 128 source tracks and 4,096 notes. The result must fit the project's 16 playlist tracks, 32 patterns and audio length limit. Individual notes can last up to 16 bars.
+Files may have up to 128 source tracks and 4,096 notes. The result must fit the project's 16 playlist tracks, 128 patterns and audio length limit. Individual notes can last up to 16 bars.
 
 ### Export audio by video frame
 

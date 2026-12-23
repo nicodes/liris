@@ -36,7 +36,7 @@ pub(crate) fn describe(verb: &str) -> Value {
         "examples":[format!("liris audio {verb} {example}")],
         "arguments":[argument("project","project-file",true)],"options":options,
         "read_only":verb!=APPLY,"behavior":behavior,
-        "scope":"Eight named pattern playlists with stable IDs, with up to 128 placements per playlist and 512 in total. Placement IDs are local to a playlist. Patterns, tempo, instruments, audio clips and mix controls are shared.",
+        "scope":"Eight named pattern playlists with stable IDs, with up to 1024 placements per playlist and 4096 in total. Placement IDs are local to a playlist. Patterns, tempo, instruments, audio clips and mix controls are shared.",
         "operations":[{"action":"add","id":"intro","name":"Intro"},{"action":"clone","source":"main","id":"bridge","name":"Bridge"},
             {"action":"select","id":"bridge"},{"action":"rename","id":"bridge","name":"Lift"},
             {"action":"move","id":"bridge","to":0},{"action":"remove","id":"bridge"}],

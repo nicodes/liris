@@ -46,7 +46,8 @@ impl WavDepth {
 
     /// Largest stereo bounce duration in sample frames at this depth.
     pub const fn max_frames(self) -> u32 {
-        ((crate::MAX_FILE_BYTES as usize - self.header_bytes()) / (2 * self.sample_bytes())) as u32
+        ((super::AUDIO_EXPORT_MAX_BYTES as usize - self.header_bytes()) / (2 * self.sample_bytes()))
+            as u32
     }
 
     pub(super) fn is_pcm16(&self) -> bool {
@@ -324,6 +325,7 @@ fn four(bytes: &[u8]) -> u32 {
 #[derive(Clone, Copy)]
 enum WavInput {
     Project,
+    Sound,
     Speech,
 }
 
@@ -334,7 +336,7 @@ fn parse_format(chunk: &[u8], input: WavInput) -> Result<Format, String> {
     let channels = two(&chunk[2..4]);
     let sample_rate = four(&chunk[4..8]);
     match input {
-        WavInput::Project
+        WavInput::Project | WavInput::Sound
             if !matches!(channels, 1 | 2) || !matches!(sample_rate, 44_100 | 48_000) =>
         {
             return Err("WAV must use mono or stereo at 44.1 or 48 kHz".into());
@@ -391,13 +393,19 @@ pub(super) fn parse(bytes: &[u8]) -> Result<(Format, &[u8], Option<Bwf>), String
     parse_input(bytes, WavInput::Project)
 }
 
+/// Reads WAV samples in place, without the size limit of a project asset.
+pub(super) fn parse_sound(bytes: &[u8]) -> Result<(Format, &[u8]), String> {
+    let (format, samples, _) = parse_input(bytes, WavInput::Sound)?;
+    Ok((format, samples))
+}
+
 pub(crate) fn speech_wav_frames(bytes: &[u8]) -> Result<u32, String> {
     let (format, _, _) = parse_input(bytes, WavInput::Speech)?;
     Ok(format.frames)
 }
 
 fn parse_input(bytes: &[u8], input: WavInput) -> Result<(Format, &[u8], Option<Bwf>), String> {
-    if bytes.len() > WAV_IMPORT_MAX_BYTES {
+    if bytes.len() > WAV_IMPORT_MAX_BYTES && !matches!(input, WavInput::Sound) {
         return Err("WAV input exceeds the 1 GiB limit".into());
     }
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {

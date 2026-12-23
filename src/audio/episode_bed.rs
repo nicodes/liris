@@ -47,7 +47,7 @@ impl<'a> EpisodeBed<'a> {
         .min(u128::from(AUDIO_MAX_END)) as u32;
         let start = ((u128::from(first) * u128::from(rate)) / u128::from(EPISODE_SAMPLE_RATE))
             .min(u128::from(end.saturating_sub(1))) as u32;
-        let renderer = Render::always(
+        let renderer = Render::with_channels(
             document,
             audio,
             start,

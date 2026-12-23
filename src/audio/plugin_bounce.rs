@@ -590,6 +590,7 @@ impl Document {
             WavDepth::Float32,
             BounceContainer::Wav,
             Some(StemSource::AudioTrack(track)),
+            None,
             || Ok(()),
         )?;
         if wav.len() > PLUGIN_BOUNCE_MAX_WAV {

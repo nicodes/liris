@@ -1584,6 +1584,15 @@ impl Snapshot {
             .map_err(ProjectError::InvalidDocument)
     }
 
+    /// Writes finished bytes without replacing an existing file.
+    pub fn write_export(&self, path: &Path, bytes: &[u8]) -> Result<usize, ProjectError> {
+        if optional_metadata(path)?.is_some() {
+            return Err(ProjectError::AlreadyExists(path.to_owned()));
+        }
+        store_tracked_limit(path, bytes, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
+        Ok(bytes.len())
+    }
+
     /// Writes an AAC mix in an M4A without replacing an existing file.
     pub fn write_aac(
         &self,
@@ -1597,7 +1606,7 @@ impl Snapshot {
         let bytes = crate::CodecTools::discover()
             .and_then(|tools| tools.render_aac(&self.document, start, end, || false))
             .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
+        store_tracked_limit(path, &bytes, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
         Ok(bytes.len())
     }
 
@@ -1881,7 +1890,7 @@ impl Snapshot {
             .document
             .bounce_wav_with_depth(start, end, depth)
             .map_err(ProjectError::InvalidDocument)?;
-        store(path, &wav, false)?;
+        store_tracked_limit(path, &wav, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
         Ok(wav.len())
     }
     /// Writes stereo PCM AIFF or float AIFC without replacing an existing file.
@@ -1896,7 +1905,7 @@ impl Snapshot {
             .document
             .bounce_aiff_with_depth(start, end, depth)
             .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
+        store_tracked_limit(path, &bytes, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
         Ok(bytes.len())
     }
     /// Writes Broadcast Wave without replacing an existing file.
@@ -1915,7 +1924,7 @@ impl Snapshot {
             .document
             .bounce_bwf_with_depth(start, end, depth, bwf_from)
             .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
+        store_tracked_limit(path, &bytes, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
         Ok(bytes.len())
     }
 
@@ -1934,7 +1943,7 @@ impl Snapshot {
             .document
             .bounce_flac_with_depth(start, end, depth)
             .map_err(ProjectError::InvalidDocument)?;
-        store(path, &bytes, false)?;
+        store_tracked_limit(path, &bytes, false, crate::AUDIO_EXPORT_MAX_BYTES)?;
         Ok(bytes.len())
     }
 }

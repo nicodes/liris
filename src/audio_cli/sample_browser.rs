@@ -366,11 +366,7 @@ fn place(project: &str, source: &str, mut flags: BTreeMap<&str, &str>) -> Result
             .parse()
             .map_err(|_| "Expected a root MIDI note")?;
         no_leftover(flags)?;
-        let options = BeatSampleOptions {
-            name: name.into(),
-            root_key,
-            playback: SamplePlayback::Gate,
-        };
+        let options = BeatSampleOptions::new(name, root_key, SamplePlayback::Gate);
         (
             ProjectEdit::set_beat_sample(&sample(source)?, voice, options),
             json!({"voice":voice}),

@@ -1,3 +1,4 @@
+pub(crate) mod analyze;
 pub(crate) mod beat_export;
 pub(crate) mod clip_gain;
 pub(crate) mod consolidate;
@@ -8,7 +9,9 @@ pub(crate) mod mix_range;
 pub(crate) mod mix_transfer;
 pub(crate) mod mixer;
 pub(crate) mod monitor;
+pub(crate) mod note;
 pub(crate) mod offline_clap;
+pub(crate) mod operations;
 pub(crate) mod return_test;
 pub(crate) mod roundtrip;
 pub(crate) mod take_timing;
@@ -42,8 +45,8 @@ use std::{
 };
 
 use liris::{
-    AIFF_IMPORT_MAX_BYTES, Document, FLAC_IMPORT_MAX_BYTES, ProjectEdit, ProjectFile, Snapshot,
-    WAV_IMPORT_MAX_BYTES, WavDepth,
+    AIFF_IMPORT_MAX_BYTES, Document, FLAC_IMPORT_MAX_BYTES, MasteredFile, ProjectEdit, ProjectFile,
+    Snapshot, WAV_IMPORT_MAX_BYTES, WavDepth,
 };
 use serde_json::{Value, json};
 
@@ -69,6 +72,8 @@ pub(super) const VERBS: &[&str] = &[
     "midi-info",
     "place",
     "inspect",
+    analyze::VERB,
+    note::VERB,
     "read-mixer",
     "read-clip-gain",
     "edit-clip-gain",
@@ -417,7 +422,7 @@ pub(crate) fn aiff_help() -> Value {
         "input":"Import and place accept WAV or AIFF/AIFF-C by container signature. AIFF assets are normalized to embedded WAV in the project.",
         "maximum_input_bytes":AIFF_IMPORT_MAX_BYTES,
         "output":"Audio bounce chooses AIFF for .aif, .aiff or .aifc filenames, or use --format aiff. Stdout defaults to WAV. PCM16 and PCM24 use AIFF, and 32f uses AIFF-C.",
-        "maximum_output_bytes":liris::MAX_FILE_BYTES,
+        "maximum_output_bytes":liris::AUDIO_EXPORT_MAX_BYTES,
         "maximum_output_sample_frames_by_bit_depth":aiff_depth_frame_limits()
     })
 }
@@ -428,7 +433,7 @@ pub(crate) fn flac_help() -> Value {
         "maximum_input_bytes":FLAC_IMPORT_MAX_BYTES,
         "maximum_decoded_wav_bytes":WAV_IMPORT_MAX_BYTES,
         "output":"Audio bounce chooses FLAC for .flac filenames or --format flac. Output is stereo PCM16 by default; use --bit-depth 24 for PCM24.",
-        "maximum_output_bytes":liris::MAX_FILE_BYTES,
+        "maximum_output_bytes":liris::AUDIO_EXPORT_MAX_BYTES,
         "maximum_output_sample_frames_by_bit_depth":{
             "16":WavDepth::Pcm16.max_flac_frames(),
             "24":WavDepth::Pcm24.max_flac_frames()
@@ -454,7 +459,7 @@ pub(crate) fn bwf_help() -> Value {
         "output":"Use a .bwf filename or --format bwf for stereo Broadcast Wave. WAV exports omit Broadcast Wave metadata.",
         "metadata":"By default the fields are blank and time reference is the bounce start. Opt in with --bwf-from ID to copy metadata and rebase its sample clock to the bounce start.",
         "maximum_input_bytes":WAV_IMPORT_MAX_BYTES,
-        "maximum_output_bytes":liris::MAX_FILE_BYTES,
+        "maximum_output_bytes":liris::AUDIO_EXPORT_MAX_BYTES,
         "maximum_output_sample_frames_by_bit_depth":frame_limits
     })
 }
@@ -465,6 +470,7 @@ pub(super) struct BounceOptions {
     pub depth: Option<WavDepth>,
     format: Option<AudioFormat>,
     bwf_from: Option<String>,
+    target: liris::LoudnessTarget,
 }
 
 pub(super) fn bounce_options(
@@ -492,6 +498,7 @@ fn parse_bounce(
         depth: None,
         format: None,
         bwf_from: None,
+        target: liris::LoudnessTarget::default(),
     };
     for pair in flags.chunks_exact(2) {
         let flag = pair[0].as_str();
@@ -500,6 +507,20 @@ fn parse_bounce(
                 return Err("Repeated bounce option --bit-depth".into());
             }
             options.depth = Some(WavDepth::parse(&pair[1])?);
+            continue;
+        }
+        if allow_format && matches!(flag, "--loudness" | "--true-peak") {
+            let field = if flag == "--loudness" {
+                &mut options.target.lufs
+            } else {
+                &mut options.target.true_peak_db
+            };
+            if field
+                .replace(crate::finite_number(&pair[1], flag)?)
+                .is_some()
+            {
+                return Err(format!("Repeated bounce option {flag}"));
+            }
             continue;
         }
         if allow_format && flag == "--bwf-from" {
@@ -539,11 +560,14 @@ fn parse_bounce(
 pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Value>> {
     let [target, flags @ ..] = args else {
         return Err(
-            "Expected liris audio bounce PROJECT OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|OUTPUT.m4a|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf|m4a] [--bwf-from ID]".into(),
+            "Expected liris audio bounce PROJECT OUTPUT.wav|OUTPUT.aiff|OUTPUT.flac|OUTPUT.bwf|OUTPUT.m4a|- [--start N] [--end N] [--bit-depth 16|24|32f] [--format wav|aiff|flac|bwf|m4a] [--bwf-from ID] [--loudness LUFS] [--true-peak DB]".into(),
         );
     };
     let options = parse_bounce(flags, "--start", "--end", sample_frame, true)?;
     let format = options.format.unwrap_or_else(|| AudioFormat::infer(target));
+    if !options.target.is_none() {
+        return bounce_mastered(snapshot, target, &options, format);
+    }
     bounce_output_as(
         snapshot,
         target,
@@ -553,6 +577,47 @@ pub(super) fn bounce(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
         format,
         options.bwf_from.as_deref(),
     )
+}
+
+/// Bounces to a loudness and a true peak. The report says what the limiter did.
+fn bounce_mastered(
+    snapshot: &Snapshot,
+    target: &str,
+    options: &BounceOptions,
+    format: AudioFormat,
+) -> Result<Option<Value>> {
+    let depth = options.depth.unwrap_or(WavDepth::Pcm16);
+    format.validate_depth(depth)?;
+    let bwf_from = options.bwf_from.as_deref();
+    if bwf_from.is_some() && !matches!(format, AudioFormat::Bwf) {
+        return Err("--bwf-from requires Broadcast Wave output".into());
+    }
+    let master = snapshot
+        .document
+        .master_audio(options.start, options.end, options.target)?;
+    let file = match format {
+        AudioFormat::Wav | AudioFormat::M4a => MasteredFile::Wav,
+        AudioFormat::Aiff => MasteredFile::Aiff,
+        AudioFormat::Flac => MasteredFile::Flac,
+        AudioFormat::Bwf => MasteredFile::Bwf(bwf_from),
+    };
+    let mut bytes =
+        snapshot
+            .document
+            .bounce_mastered(options.start, options.end, depth, file, &master)?;
+    if matches!(format, AudioFormat::M4a) {
+        bytes = liris::CodecTools::discover()?.encode_aac(&bytes, || false)?;
+    }
+    if target == "-" {
+        return crate::write_binary_stdout(&bytes);
+    }
+    let size = snapshot
+        .write_export(Path::new(target), &bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(json!({
+        "revision":snapshot.revision, "output":target, "bytes":size,
+        "bit_depth":depth.as_str(), "mastering":master.report(),
+    })))
 }
 
 pub(super) fn bounce_output(
@@ -693,12 +758,18 @@ pub(super) fn sequence_command(verb: &str) -> Option<SequenceCommand> {
     ];
     let note_opts = |required| {
         [
-            ("voice", "kick|snare|hat|bass|keys", required),
+            (
+                "voice",
+                "kick, snare, hat, bass, keys or a named instrument",
+                required,
+            ),
             ("start", "tick", required),
             ("length", "positive-ticks", false),
             ("key", "midi-key-0-through-127", false), // gitleaks:allow MIDI note range
             ("velocity", "number-0-through-1", false),
             ("pan", "number-minus-1-through-1", false),
+            ("cents", "fine-tuning-minus-1200-through-1200", false),
+            ("brightness", "number-minus-1-dull-through-1-bright", false),
         ]
     };
     let placement_opts = |required| {
@@ -860,7 +931,7 @@ impl SequenceCommand {
                 "notes" | "tool" => {
                     serde_json::from_str(raw).map_err(|_| format!("--{flag} requires JSON"))?
                 }
-                "bpm" | "swing" | "velocity" | "pan" => {
+                "bpm" | "swing" | "velocity" | "pan" | "cents" | "brightness" => {
                     let value = raw
                         .parse::<f64>()
                         .ok()
@@ -998,7 +1069,7 @@ pub(super) fn sequence_help() -> Value {
     json!({
         "state":"audio.sequence",
         "note_tools":note_tool_help(),
-        "operations":["set_tempo","set_tempo_map","set_beat_synth","set_beat_sample_controls","reset_beat_instrument","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","note_tool","place_pattern","set_placement","split_placement","remove_placement"],
+        "operations":["set_tempo","set_tempo_map","set_instrument","set_beat_synth","set_beat_sample_controls","reset_beat_instrument","add_pattern","set_pattern","remove_pattern","add_note","set_note","remove_note","note_tool","place_pattern","set_placement","split_placement","remove_placement"],
         "ticks_per_quarter":liris::SEQUENCE_TICKS_PER_QUARTER,
         "ticks_per_bar":liris::SEQUENCE_TICKS_PER_BAR,
         "defaults":{"sample_rate":48000,"bpm":120,"swing":0,"bars":1,"length":24,"key":60,"velocity":0.78,"pan":0,"track":0,"muted":false},
@@ -1014,12 +1085,14 @@ pub(super) fn sequence_help() -> Value {
             "maximum_sample_endpoint":liris::AUDIO_MAX_END
         },
         "work_budget":"Counts nonzero-velocity notes in unmuted placements or in the auditioned pattern. Sums their rendered lengths in sample frames, including overlaps.",
-        "voices":["kick","snare","hat","bass","keys"],
+        "voices":"kick, snare, hat, bass and keys always exist. Every other name needs set_instrument first.",
         "tempo_map":"Stepped song tempo changes use ascending absolute ticks. Set BPM before the first point with set-tempo. Replace the points with set-tempo-map and clear them with []. Linear or curved tempo is outside this workflow.",
         "maximum_tempo_points":liris::TEMPO_MAX_POINTS,
         "placement_trim":"Offset and length are in source pattern ticks. Trimming omits notes starting before the left edge and ends all notes at the right edge. Set --full-length true to restore the remaining pattern length.",
         "pitch":"The built-in kick, snare and hat have fixed pitch. Built-in bass and keys, local samples and custom synths follow the note key.",
-        "instruments":{"slots":["kick","snare","hat","bass","keys"],"maximum_sample_input_bytes":liris::BEAT_SAMPLE_MAX_BYTES,
+        "instruments":{"maximum":liris::SEQUENCE_MAX_INSTRUMENTS,"maximum_name_bytes":liris::VOICE_MAX_NAME_BYTES,
+            "layers":"Give a voice of any name its own instrument with set-instrument: up to 32 layers of waves and noise with envelopes, filter, vibrato and pitch fall. describe set-instrument lists the fields. test-instrument plays and measures one note. Notes ring on after their placement, up to the end of the arrangement.",
+            "maximum_sample_input_bytes":liris::BEAT_SAMPLE_MAX_BYTES,
             "samples":"Attach up to 10 seconds of local mono/stereo WAV, AIFF or FLAC at 44.1/48 kHz. Source is embedded. Gate ends at note-off or the clip edge. One-shot runs to the sample end or clip edge. Both are pitched from the root key.",
             "synth":"Set sine, triangle, saw or square with gain, attack and release. All voices share playlist mixer and stem routing.",
             "midi":"MIDI stores written pitches and stepped tempo. It cannot encode embedded samples, custom oscillator sounds, gain envelopes or one-shot tails."},

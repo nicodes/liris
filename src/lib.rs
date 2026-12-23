@@ -44,6 +44,11 @@ pub use video_guides::{
     VideoGuideAxis, VideoGuideEdit, VideoGuideSettings, VideoGuideUnit,
 };
 mod audio;
+pub use audio::MasteredFile;
+pub use audio::analysis::{
+    ANALYSIS_MAX_SECONDS, Analysis, AnalysisOptions, NoteTest, TestedNote, TimePoint,
+};
+pub use audio::mastering::{LoudnessTarget, Master};
 pub use audio::{MIX_AUDITION_MAX_SECONDS, MixAuditionRange};
 pub use audio::{
     audition_sample, consolidate, plugin_bounce, punch, roundtrip, stereo_review, strip_silence,
@@ -150,6 +155,8 @@ pub use raster::{
 mod extensions;
 mod jpeg_render;
 mod local_path;
+mod operations;
+pub use operations::{audio_operations, describe_operation, is_operation};
 pub mod org;
 mod path;
 mod placement;
@@ -273,19 +280,20 @@ use arrange::Arrange;
 pub use artboards::Artboard;
 use artboards::BoardPatch;
 pub use audio::{
-    AIFF_IMPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END, AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB,
-    BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions, FLAC_IMPORT_MAX_BYTES, MAX_MIX_BUSES,
-    MAX_MIX_SENDS, MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES,
-    MIDI_MAX_BYTES, MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ,
-    MIXER_MAX_RENDER_WORK, MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport,
-    MidiImportGroup, MidiImportSummary, MidiOptions, MidiRecording, MidiSplit, MidiSplitMode,
-    MidiTiming, MonitorFilterPlan, MonitorMeter, MonitorOptions, PCM_CAPTURE_FORMATS,
-    PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE, PCM_CAPTURE_MIN_RATE, PcmCapture,
-    RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS, SEQUENCE_MAX_EVENT_FRAMES,
-    SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES,
-    SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS, SEQUENCE_TICKS_PER_BAR,
-    SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES, SamplePlayback, StemsGroup,
-    StemsOptions, TEMPO_MAX_POINTS, WAV_IMPORT_MAX_BYTES, WavDepth, mixer_effect_catalog,
+    AIFF_IMPORT_MAX_BYTES, AUDIO_EXPORT_MAX_BYTES, AUDIO_MAX_CLIPS, AUDIO_MAX_END,
+    AUDIO_MAX_GAIN_DB, AUDIO_MIN_GAIN_DB, BEAT_SAMPLE_MAX_BYTES, BeatSample, BeatSampleOptions,
+    FLAC_IMPORT_MAX_BYTES, INSTRUMENT_MAX_LAYERS, MAX_MIX_BUSES, MAX_MIX_SENDS,
+    MIDI_CAPTURE_MAX_BYTES, MIDI_CAPTURE_MAX_EVENTS, MIDI_IMPORT_MAX_BYTES, MIDI_MAX_BYTES,
+    MIXER_MAX_ECHO_MS, MIXER_MAX_KEYS, MIXER_MAX_LOW_PASS_HZ, MIXER_MAX_RENDER_WORK,
+    MIXER_MIN_LOW_PASS_HZ, MidiCapture, MidiDrums, MidiImport, MidiImportGroup, MidiImportSummary,
+    MidiOptions, MidiRecording, MidiSplit, MidiSplitMode, MidiTiming, MonitorFilterPlan,
+    MonitorMeter, MonitorOptions, PCM_CAPTURE_FORMATS, PCM_CAPTURE_MAX_BYTES, PCM_CAPTURE_MAX_RATE,
+    PCM_CAPTURE_MIN_RATE, PcmCapture, RECORDING_MAX_SECONDS, SEQUENCE_MAX_BARS,
+    SEQUENCE_MAX_EVENT_FRAMES, SEQUENCE_MAX_EXPANDED_EVENTS, SEQUENCE_MAX_INSTRUMENTS,
+    SEQUENCE_MAX_NAME_BYTES, SEQUENCE_MAX_NOTES, SEQUENCE_MAX_PATTERNS, SEQUENCE_MAX_PLACEMENTS,
+    SEQUENCE_TICKS_PER_BAR, SEQUENCE_TICKS_PER_QUARTER, STEMS_MAX_BYTES, STEMS_MAX_WAV_BYTES,
+    SamplePlayback, StemsGroup, StemsOptions, TEMPO_MAX_POINTS, VOICE_MAX_NAME_BYTES,
+    WAV_IMPORT_MAX_BYTES, WavDepth, mixer_effect_catalog,
 };
 use audio::{Audio, FadeShape, FadeSide, WavePool, WaveRecord, WaveRecords};
 use boolean::BooleanMode;
@@ -1593,6 +1601,23 @@ enum Change {
     Unclip {
         id: String,
     },
+    /// Places a sound file. `audio_data` is base64 of a WAV, AIFF or FLAC file.
+    PlaceClip {
+        id: String,
+        start: u32,
+        audio_data: String,
+        #[serde(default, deserialize_with = "present")]
+        gain_db: Option<f64>,
+        #[serde(default, deserialize_with = "present")]
+        muted: Option<bool>,
+    },
+    /// Loads a sound file into a sequencer voice.
+    SetBeatSample {
+        voice: String,
+        audio_data: String,
+        #[serde(default, deserialize_with = "present")]
+        options: Option<BeatSampleOptions>,
+    },
     MoveClip {
         id: String,
         start: u32,
@@ -2346,33 +2371,20 @@ impl Change {
     }
 
     fn parse(value: &Value) -> Result<Self, serde_json::Error> {
-        if matches!(
-            value.get("op").and_then(Value::as_str),
-            Some(
-                "edit_arrangements"
-                    | "set_tempo"
-                    | "set_tempo_map"
-                    | "set_beat_synth"
-                    | "set_beat_sample_controls"
-                    | "reset_beat_instrument"
-                    | "add_pattern"
-                    | "set_pattern"
-                    | "remove_pattern"
-                    | "add_note"
-                    | "set_note"
-                    | "remove_note"
-                    | "note_tool"
-                    | "place_pattern"
-                    | "set_placement"
-                    | "split_placement"
-                    | "make_pattern_unique"
-                    | "remove_placement"
-            )
-        ) {
-            audio::SequenceEdit::deserialize(value).map(Self::Sequence)
-        } else {
-            Self::deserialize(value)
+        let name = value.get("op").and_then(Value::as_str);
+        if name.is_some_and(|name| {
+            operations::sequence_operations()
+                .iter()
+                .any(|known| known == name)
+        }) {
+            return audio::SequenceEdit::deserialize(value).map(Self::Sequence);
         }
+        Self::deserialize(value).map_err(|error| match name {
+            Some(name) if !operations::is_operation(name) => {
+                <serde_json::Error as serde::de::Error>::custom(operations::unknown_operation(name))
+            }
+            _ => error,
+        })
     }
 
     fn layer_or_group_id_mut(&mut self) -> Option<&mut String> {
@@ -2524,6 +2536,8 @@ impl Change {
             | Self::Distribute(_)
             | Self::MoveClip { .. }
             | Self::TrimClip { .. }
+            | Self::PlaceClip { .. }
+            | Self::SetBeatSample { .. }
             | Self::SetClip { .. }
             | Self::EditClipGain { .. }
             | Self::FadeClip { .. }
@@ -3006,6 +3020,8 @@ impl Document {
                         | Change::JoinThroughEdit(..)
                         | Change::Link { .. }
                         | Change::Unlink { .. }
+                        | Change::PlaceClip { .. }
+                        | Change::SetBeatSample { .. }
                         | Change::MoveClip { .. }
                         | Change::TrimClip { .. }
                         | Change::SplitClip { .. }
@@ -3979,6 +3995,35 @@ impl Document {
             Change::Distribute(options) => self.arrange(options, true)?,
             Change::Clip { id, mask } => self.set_clip(&id, Some(mask))?,
             Change::Unclip { id } => self.set_clip(&id, None)?,
+            Change::PlaceClip {
+                id,
+                start,
+                audio_data,
+                gain_db,
+                muted,
+            } => {
+                self.apply_wav(audio::WavPlacement::detect(
+                    &audio::decode(&audio_data)?,
+                    &id,
+                    start,
+                )?)?;
+                if gain_db.is_some() || muted.is_some() {
+                    self.set_audio_clip(&id, gain_db, muted, None)?;
+                }
+            }
+            Change::SetBeatSample {
+                voice,
+                audio_data,
+                options,
+            } => {
+                let options = options
+                    .unwrap_or_else(|| BeatSampleOptions::new(&voice, 60, SamplePlayback::Gate));
+                self.apply_beat_sample(BeatSample::new(
+                    &audio::decode(&audio_data)?,
+                    &voice,
+                    options,
+                )?)?;
+            }
             Change::MoveClip { id, start } => self.move_clip(&id, start)?,
             Change::TrimClip { id, start, end } => self.trim_clip(&id, start, end)?,
             Change::EditClipGain { edit } => self.edit_clip_gain(edit)?,

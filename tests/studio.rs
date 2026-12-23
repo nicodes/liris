@@ -2895,7 +2895,7 @@ fn studio_rejects_malformed_wav_requests_and_preserves_revision_and_locked_audio
         .get("/bounce.wav?revision=1&start=20&end=10")
         .assert_status(422);
     studio
-        .get("/bounce.wav?revision=1&end=8388598")
+        .get("/bounce.wav?revision=1&end=86400001")
         .assert_status(422);
     studio
         .post(

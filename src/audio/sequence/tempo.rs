@@ -15,7 +15,7 @@ pub(crate) struct TempoPoint {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Clock(Vec<Section>);
+pub(in crate::audio) struct Clock(Vec<Section>);
 
 #[derive(Clone, Copy, Debug)]
 struct Section {
@@ -25,7 +25,7 @@ struct Section {
 }
 
 impl Clock {
-    pub(super) fn new(base: f64, points: &[TempoPoint]) -> Result<Self, String> {
+    pub(in crate::audio) fn new(base: f64, points: &[TempoPoint]) -> Result<Self, String> {
         if points.len() > TEMPO_MAX_POINTS {
             return Err(format!(
                 "tempo map supports up to {TEMPO_MAX_POINTS} points"
@@ -75,14 +75,14 @@ impl Clock {
         )
     }
 
-    pub(super) fn sample(&self, tick: u32, rate: u32) -> u32 {
+    pub(in crate::audio) fn sample(&self, tick: u32, rate: u32) -> u32 {
         let section = self.0[self.0.partition_point(|section| section.tick <= tick) - 1];
         let elapsed =
             f64::from(tick - section.tick) * f64::from(rate) * 60.0 / (section.bpm * TICKS);
         round_position(section.seconds * f64::from(rate) + elapsed)
     }
 
-    pub(super) fn tick(&self, frame: u32, rate: u32) -> u32 {
+    pub(in crate::audio) fn tick(&self, frame: u32, rate: u32) -> u32 {
         let elapsed = f64::from(frame) / f64::from(rate);
         let section = self.0[self.0.partition_point(|section| section.seconds <= elapsed) - 1];
         let tick =
