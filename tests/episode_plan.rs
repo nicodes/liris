@@ -247,7 +247,7 @@ fn a_dissolve_that_cannot_work_stops_the_plan() {
 #[test]
 fn a_film_accepts_a_path_to_the_folder_of_its_project() {
     let folder = Folder::new();
-    folder.ok(&["video", "new", FILM]);
+    folder.ok(&["video", "new", FILM, "--width", "64", "--height", "36"]);
     let queue = ["video", "queue-episode-render", FILM, "--if-revision", "0"];
     let fails = |film: &str| {
         let queued = folder.fails(&[&queue[..], &["--filename", film]].concat());
