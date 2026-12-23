@@ -9,6 +9,7 @@ mod asset_links_cli;
 mod audio_cli;
 mod audio_keys_cli;
 mod canvas;
+mod command_search;
 mod compound_cli;
 mod discovery_cli;
 mod docs_cli;
@@ -27,6 +28,7 @@ mod extensions_cli;
 mod fonts_cli;
 mod gradient_presets_cli;
 mod handoff_cli;
+mod help_cli;
 mod inspection_cli;
 mod jpeg_cli;
 mod level_controls_cli;
@@ -86,36 +88,6 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, String>;
-
-const WORKSPACES: &[(&str, &str, &str)] = &[
-    (
-        "canvas",
-        "partial",
-        "Graphic design, UI design, layout, and typography",
-    ),
-    ("draw", "partial", "Illustration and 2D animation"),
-    (
-        "photo",
-        "partial",
-        "Photo editing, RAW development, and retouching",
-    ),
-    ("video", "partial", "Video editing, compositing, and VFX"),
-    (
-        "audio",
-        "partial",
-        "Audio editing, music production, and mixing",
-    ),
-    (
-        "sculpt",
-        "partial",
-        "3D modeling and materials, CAD, and fabrication",
-    ),
-    (
-        "docs",
-        "partial",
-        "Documents, spreadsheets, presentations, and PDF",
-    ),
-];
 
 const DRAW_VERBS: &[&str] = &[
     "read-symbols",
@@ -250,7 +222,8 @@ impl Workspace {
             Self::Docs => "Docs",
             Self::Sculpt => "Sculpt",
         };
-        format!("Unknown {title} verb {verb}. Run liris {name} help")
+        let hint = discovery_cli::suggest(Some(self), verb);
+        format!("Unknown {title} verb {verb}. {hint}. Run liris {name} help for all names")
     }
 }
 
@@ -303,7 +276,18 @@ fn stroke_style_help() -> Value {
     })
 }
 
+/// Everything about one command. Every description starts from the same
+/// summary and full syntax that search and help use.
 fn describe(workspace: Workspace, verb: &str) -> Result<Value> {
+    let mut description = describe_details(workspace, verb)?;
+    if let Some(verb) = command_verbs(workspace).find(|name| *name == verb) {
+        description["summary"] = json!(discovery_cli::summary(workspace, verb).text);
+        description["syntax"] = json!(discovery_cli::full_syntax(workspace, verb, &description));
+    }
+    Ok(description)
+}
+
+fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
     if workspace == Workspace::Docs
         && let Some(description) = docs_cli::merge_recipients::describe(verb)
     {
@@ -4747,232 +4731,6 @@ fn command_verbs(workspace: Workspace) -> impl Iterator<Item = &'static str> {
         )
 }
 
-fn command_help(workspace: Workspace) -> serde_json::Map<String, Value> {
-    command_verbs(workspace)
-        .map(|verb| {
-            (
-                verb.into(),
-                describe(workspace, verb).unwrap()["syntax"].clone(),
-            )
-        })
-        .collect()
-}
-
-fn help(workspace: Workspace) -> Value {
-    let namespace = workspace.name();
-    let workspaces: Vec<Value> = WORKSPACES
-        .iter()
-        .map(|(name, status, scope)| json!({"name": name, "status": status, "scope": scope}))
-        .collect();
-    let mut help = json!({
-        "workspaces": workspaces,
-        "studio": studio::help(),
-        "organizations": org_cli::help(),
-        "usage":format!("liris {namespace} VERB FILE [arguments] or liris {namespace} describe VERB"),
-        "draw_aliases": ["vector"],
-        "revision_guard":"Use --if-revision N on a saved project to reject stale reads, exports and edits. A guarded export reads one snapshot and checks its revision before writing output.",
-        "commands": command_help(workspace),
-        "raster_options":"Use render for PNG or JPEG snapshots of individual artboards. See render --help for scales, backgrounds, quality, and size limits.",
-        "board_options":"Use liris canvas boards to list stable artboard IDs and dimensions, and fit-board to fit a viewport to artwork. Artboard dimensions can be fractional. Draw, Canvas, Photo, and Video export one artboard by ID or a range by ordinal.",
-        "example_batch":serde_json::from_str::<Value>(batch_example(workspace)).unwrap()
-    });
-    if workspace.verbs().contains(&"add-text") {
-        help["type_options"] = json!(
-            "Use add-text with an embedded static or supported variable font with TrueType outlines (.ttf or .otf). Use text-on-path to shape one line along an existing path. Use set-text to revise content and layout, or outline-text to edit the resulting path. See describe add-text for the embedding requirements."
-        );
-    }
-    if workspace.verbs().contains(&"set") {
-        help["stroke_options"] = json!(
-            "Use create or set --stroke-style JSON for line caps, joins, miter limit, dashes, dash offset and stroke scaling. Style edits replace the entire style. Use {} to reset it."
-        );
-        help["gradient_options"] = json!(
-            "Use create or set --gradient JSON for editable fills. See describe create or describe set for linear and radial examples. Use set --fill to replace a gradient."
-        );
-        help["layer_options"] = json!(
-            "Use set --name to rename a layer or group and set --blend to change its compositing mode. See set --help for modes and group settings."
-        );
-    }
-    if workspace == Workspace::Video {
-        help["compositions"] = video::compositions::help();
-    }
-    if workspace.supports_timeline() {
-        help["symbols"] = video::symbols::help();
-        help["layer_timing"] = video::span_help();
-        help["onion"] = video::onion::help();
-        help["keep_area"] = video::keep_area_help();
-        help["shape_hints"] = video::hint_help();
-        help["motion_path"] = video::motion_path_help();
-        help["timeline_options"] = json!(
-            "Set the frame rate and count with set-timeline. Use set-key and remove-key for position, opacity, rotation, scale, anchor and shape. Add --ease or --easing to change interpolation independently by channel. Use sample or render --frame N to evaluate the result. Use render --format apng, gif, or sequence for a frame range. Default inspect and exports use the base artwork."
-        );
-    }
-    if workspace == Workspace::Video {
-        help["image_sequence"] = video::sequence::help();
-        help["cut_edit"] = video::cut_help();
-        help["opentimelineio"] = video::InterchangeFormat::Otio.help();
-        help["fcpxml"] = video::InterchangeFormat::Fcpxml.help();
-        help["span_preview"] = video::span_preview_help();
-        help["timeline_lanes"] = video::lanes_help();
-        help["tracks"] = video::tracks::help();
-        help["linked_clips"] = video::link_help();
-        help["quicktime"] = video::quicktime::help();
-        help["mp4"] = video::quicktime::mp4_help();
-        help["prores"] = video::quicktime::prores_help();
-        help["captions"] = video::captions::help();
-        help["title_keys"] = video::title_holds::help();
-        help["quicktime_import"] = video::movie_import::help();
-        help["otio_import"] = video::movie_import::otio_import_help();
-        help["timeline_import"] = video::movie_import::timeline_import_help();
-        help["quicktime_placement"] = video::movie_import::placement_help();
-        help["sound_options"] = json!(
-            "Use bounce to export the project's audio mix for an inclusive video frame range. Choose 16-bit PCM, 24-bit PCM, or 32-bit float with --bit-depth."
-        );
-    }
-    if workspace == Workspace::Draw {
-        help["video_commands"] = json!(command_help(Workspace::Video));
-        help["audio_commands"] = json!(command_help(Workspace::Audio));
-        help["sculpt_commands"] = json!(command_help(Workspace::Sculpt));
-        help["docs_commands"] = json!(command_help(Workspace::Docs));
-        help["canvas_commands"] = json!(command_help(Workspace::Canvas));
-        help["photo_commands"] = json!(command_help(Workspace::Photo));
-        help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
-        help["paint_options"] = json!(
-            "--fill PAINT or --gradient JSON, plus --fill-rule nonzero|evenodd --stroke PAINT --stroke-width N --stroke-style JSON --opacity 0..1 --visible BOOL --locked BOOL. Paint is #RGB, #RRGGBB, or none."
-        );
-        help["path_options"] = json!(
-            "Path creation requires --d with absolute SVG M, L, Q, C, and Z commands. Use liris draw points to inspect path points, liris draw move-point to edit a local coordinate pair, and liris draw set --d to replace path geometry."
-        );
-        help["group_options"] = json!(
-            "Use liris draw inspect for layer or group data and liris draw bounds for document-space geometry. A clip mask is a direct child layer of the group. Selection remains on layers."
-        );
-        help["compounds"] = compound_cli::help();
-        help["envelopes"] = envelope_cli::help();
-        help["appearance"] = appearance_cli::help();
-        help["vector_pdf"] = vector_pdf_cli::help();
-        help["animation_import"] = draw_animation_import_cli::help();
-        help["combine_options"] = json!(
-            "Use liris draw combine to apply a Boolean operation to two top-level layers. Use liris draw describe combine for modes and a batch example."
-        );
-        help["edit_options"] =
-            json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
-    } else if workspace == Workspace::Canvas {
-        help["fonts"] = fonts_cli::help();
-        help["font_collections"] = fonts_cli::collection_help();
-        help["frames"] = canvas::frame_help();
-        help["frame_items"] = canvas::frame_item_help();
-        help["prototype"] = canvas::prototype_help();
-        help["prototype_export"] = canvas::prototype_export_help();
-        help["color_tokens"] = canvas::color_help();
-        help["palette_export"] = canvas::palette_help();
-        help["palette_import"] = canvas::palette_import_help();
-        help["sketch_exchange"] = canvas::sketch_design::help();
-        help["coordinates"] =
-            json!("Artboard origins are in document pixels. Reorder index 0 is the first board.");
-        help["edit_options"] = json!("--if-revision N rejects stale writes.");
-    } else if workspace == Workspace::Sculpt {
-        help["mesh_scope"] = json!(sculpt_cli::SCOPE);
-        help["cameras"] = sculpt_cli::camera_help();
-        help["geometry_nodes"] = json!({
-            "template":"liris sculpt geometry-template","read":"liris sculpt read-geometry",
-            "preview":"liris sculpt preview-geometry","edit":"liris sculpt edit-geometry",
-        });
-        help["rigging"] = json!({"read":"liris sculpt read-rig","preview":"liris sculpt preview-rig","edit":"liris sculpt edit-rig"});
-        help["sketch"] = sketch_cli::help();
-        help["dxf"] = sketch_dxf_cli::help();
-        help["dwg"] = sketch_dxf_cli::dwg_help();
-        help["material"] = material_cli::help();
-        help["material_transfer"] = json!(
-            material_transfer_cli::VERBS
-                .iter()
-                .filter_map(|verb| material_transfer_cli::describe(verb))
-                .collect::<Vec<_>>()
-        );
-        help["sbs"] = material_sbs_cli::help();
-        help["stencil"] = stencil_cli::help();
-        help["bake"] = sculpt_cli::bake_help();
-        help["mesh_maps"] = sculpt_cli::mesh_map_help();
-        help["mesh_import"] = sculpt_cli::mesh_import_help();
-        help["glb"] = sculpt_cli::glb_help();
-        help["scene_glb"] = sculpt_cli::scene_glb_help();
-        help["animated_glb"] = sculpt_cli::animated_glb_help();
-        help["usdz"] = sculpt_cli::usdz_help();
-        help["usd"] = sculpt_cli::usd_help();
-        help["texture_layers"] = sculpt_cli::texture_layer_help();
-        help["texture_masks"] = sculpt_cli::texture_mask_help();
-        help["texture_channels"] = sculpt_cli::texture_channel_help();
-        help["texture_options"] = json!(
-            "Use create-texture and paint-texture for embedded UDIM base colors, or set-texture, remove-texture and export-texture to manage PNGs. Inspect the material names and their eligible UDIM tiles."
-        );
-        help["raster_options"] = json!(
-            "Use render for shaded, color, wireframe, UV, material, roughness or metallic PNG views. See render --help for camera options and image size limits."
-        );
-        help["edit_options"] = json!("--if-revision N rejects stale writes.");
-    } else if workspace == Workspace::Docs {
-        help["slides"] = docs_cli::slide_help();
-        help["slide_masters"] = master_cli::help();
-        help["slide_media"] = slide_media_cli::help();
-        help["slide_links"] = json!(slide_links_cli::VERBS);
-        help["pdf"] = pdf_cli::help();
-        help["report"] = report_cli::help();
-        help["slide_export"] = docs_cli::slide_export_help();
-        help["slide_render"] = docs_cli::slide_render_help();
-        help["slide_import"] = docs_cli::slide_import_help();
-        help["slide_outline"] = docs_cli::outline_help();
-        help["docx_scope"] = json!(docs_cli::DOCX_SCOPE);
-        help["document_exchange"] = docs_cli::exchange_help();
-        help["inline_formatting"] = docs_cli::inline_format_help();
-        help["review"] = docs_cli::review_help();
-        help["spreadsheet"] = docs_cli::spreadsheet_help();
-        help["charts"] = docs_cli::chart::help();
-        help["tables"] = docs_cli::table::help();
-        help["pivots"] = docs_cli::pivot::help();
-        help["delimited_scope"] = json!(docs_cli::DELIMITED_SCOPE);
-        help["import_sheet"] = json!(docs_cli::IMPORT_SHEET_SCOPE);
-        help["xlsx_scope"] = json!(docs_cli::XLSX_SCOPE);
-        help["workbook_exchange"] = workbook_cli::help();
-        help["mail_merge"] = json!(docs_cli::MERGE_SCOPE);
-        help["paragraph_options"] = json!(
-            "Use paragraph IDs to inspect, insert, edit, move, or remove text. Use format-text to edit direct marks in a character range. Export to TXT, Markdown, or DOCX."
-        );
-        help["edit_options"] = json!("--if-revision N rejects stale writes.");
-    } else if workspace == Workspace::Audio {
-        help["sequencer"] = audio::sequence_help();
-        help["midi_import"] = audio::midi_import::help();
-        help["recording"] = audio::recording::help();
-        help["monitoring"] = audio::monitor::describe();
-        help["approved_effect_stream"] = audio::approved_stream::describe();
-        help["mixer"] = audio::mixer::help();
-        help["midi_export"] = BeatExport::Midi.help();
-        help["stem_export"] = BeatExport::Stems.help();
-        help["audio_options"] = json!(
-            "Use integer sample frames, with inclusive start and exclusive end. Imported recordings stay embedded as WAV. Use split-clip and fade-clip for clip boundaries and fades. For MIDI import, choose track, channel or single split and use midi-info for a preview. Place MIDI patterns at sequence ticks with place-midi. Bounce mixes to stereo WAV, AIFF or Broadcast Wave at 16, 24 or 32f, or FLAC at 16 or 24."
-        );
-        help["edit_options"] = json!("--if-revision N rejects stale writes.");
-    } else {
-        help["coordinates"] = json!("Pixels from the top left. Reorder index 0 is the back layer.");
-        if workspace == Workspace::Photo {
-            help["depth_photo"] = photo::depth::help();
-            help["smart_objects"] = photo::smart_help();
-            help["photo_library"] = photo::library::help();
-            help["photo_development"] = photo::development::help();
-            help["photo_xmp"] = photo::sidecar::help();
-            help["photo_slides"] = photo::slides::help();
-            help["image_options"] = json!(
-                "Import opens a new project from PNG, JPEG, OpenRaster, PSD or PSB. Place adds an embedded PNG or JPEG. Export writes SVG or layered OpenRaster, PSD or PSB. Use describe import and describe export for formats and scope."
-            );
-            help["layer_mask"] = photo::mask_help();
-            help["paint_options"] = json!(
-                "Use new --background transparent or add-layer to create a blank raster layer. Use paint for round brush or eraser strokes in source-image pixels. Use clone to copy sampled pixels, heal to blend sampled detail toward nearby target tones, or repair for automatic spot correction. See each command’s --help for brush settings."
-            );
-        }
-        help["edit_options"] =
-            json!("--if-revision N rejects stale writes. Use @selection for the active layer ID.");
-    }
-    help["inspect_app"] = inspection_cli::help();
-    help["preferences"] = preferences_cli::help();
-    help
-}
-
 fn import_svg(project: &ProjectFile, source: &str) -> Result<Document> {
     project.check_new_destination().map_err(|e| e.to_string())?;
     let bytes = if source == "-" {
@@ -5477,7 +5235,20 @@ fn write_stdout_line(value: impl std::fmt::Display) -> Result<()> {
     let mut stream = io::stdout().lock();
     writeln!(stream, "{value}")
         .and_then(|()| stream.flush())
-        .map_err(|error| format!("could not write stdout: {error}"))
+        .map_err(stdout_error)
+}
+
+/// A reader such as `head` may close the pipe when it has enough. The command
+/// did its work, so that is not an error.
+fn stdout_error(error: io::Error) -> String {
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        std::process::exit(0);
+    }
+    format!("could not write stdout: {error}")
+}
+
+fn print_text(text: &str) -> Result<Option<Value>> {
+    write_binary_stdout(text.as_bytes())
 }
 
 fn diagnostic(message: Value) {
@@ -5489,7 +5260,7 @@ fn write_binary_stdout(data: &[u8]) -> Result<Option<Value>> {
     stdout
         .write_all(data)
         .and_then(|()| stdout.flush())
-        .map_err(|error| error.to_string())?;
+        .map_err(stdout_error)?;
     Ok(None)
 }
 
@@ -6046,6 +5817,27 @@ fn run() -> Result<Option<Value>> {
     {
         return audio::run_plugin_worker(&input).map(|()| None);
     }
+    match input.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] | ["help" | "--help" | "-h"] => return print_text(&help_cli::root()),
+        ["help" | "--help" | "-h", ..] => {
+            // `liris help draw create` reads as `liris draw help create`.
+            input.remove(0);
+            if input[0].starts_with('-') {
+                return Err(discovery_cli::search_hint(&input));
+            }
+            input.insert(1.min(input.len()), "help".into());
+        }
+        ["--version"] => {
+            return print_text(&format!(
+                "liris {}\n",
+                option_env!("VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+            ));
+        }
+        _ => {}
+    }
+    if input.first().is_some_and(|arg| arg == "find") {
+        return discovery_cli::find(&input[1..]).map(Some);
+    }
     if input.first().is_some_and(|arg| arg == "commands") {
         return discovery_cli::run(&input[1..]).map(Some);
     }
@@ -6090,33 +5882,25 @@ fn run() -> Result<Option<Value>> {
             input.remove(0);
             Workspace::Draw
         }
-        None | Some("help" | "--help" | "-h" | "--version") => Workspace::Draw,
-        Some(namespace)
-            if WORKSPACES
-                .iter()
-                .any(|(name, status, _)| *name == namespace && *status == "planned") =>
-        {
+        Some(word) => {
             return Err(format!(
-                "The {namespace} workspace is planned. Run liris help"
+                "Unknown command {word}. {}. Run liris help",
+                discovery_cli::suggest(None, word)
             ));
         }
-        Some(_) => return Err("Expected liris draw VERB. Run liris help".into()),
+        None => unreachable!("an empty command line shows the help"),
     };
-    if input.is_empty() || matches!(input[0].as_str(), "help" | "--help" | "-h") {
-        return Ok(Some(help(workspace)));
-    }
-    if input == ["--version"] {
-        write_stdout_line(format_args!(
-            "liris {}",
-            option_env!("VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
-        ))?;
-        return Ok(None);
+    if input.is_empty() || matches!(input[0].as_str(), "help" | "--help" | "-h") && input.len() == 1
+    {
+        return print_text(&help_cli::workspace(workspace));
     }
     match input.as_slice() {
         [verb, flag] if matches!(flag.as_str(), "--help" | "-h") => {
             return Ok(Some(describe(workspace, verb)?));
         }
-        [command, verb] if command == "describe" => return Ok(Some(describe(workspace, verb)?)),
+        [command, verb] if matches!(command.as_str(), "describe" | "help") => {
+            return Ok(Some(describe(workspace, verb)?));
+        }
         [command, ..] if command == "describe" => {
             return Err(format!("Expected liris {} describe VERB", workspace.name()));
         }
@@ -7529,11 +7313,17 @@ fn each_advertised_command_has_examples_and_distinct_options() {
         Workspace::Sculpt,
         Workspace::Docs,
     ] {
-        for (verb, syntax) in command_help(workspace) {
-            let description = describe(workspace, &verb).unwrap();
+        for verb in command_verbs(workspace) {
+            let description = describe(workspace, verb).unwrap();
             let name = workspace.name();
             assert_eq!(description["verb"], verb, "{name} {verb}");
-            assert!(syntax.is_string(), "{name} {verb} has no syntax");
+            let syntax = description["syntax"].as_str().unwrap();
+            let command = format!("liris {name} {verb}");
+            assert!(
+                syntax == command || syntax.starts_with(&format!("{command} ")),
+                "{syntax}"
+            );
+            assert_eq!(syntax.matches("liris ").count(), 1, "{syntax}");
             assert!(
                 description["examples"]
                     .as_array()

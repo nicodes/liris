@@ -1,8 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    io::{self, Write},
-    path::Path,
-};
+use std::{collections::BTreeMap, path::Path};
 
 use liris::{MAX_SELECTION_BYTES, ProjectFile, SelectionExportFormat, SelectionExportRequest};
 use serde_json::{Value, json};
@@ -133,11 +129,7 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
             let bytes = project
                 .export_selection(&request)
                 .map_err(|error| error.to_string())?;
-            io::stdout()
-                .lock()
-                .write_all(&bytes)
-                .map_err(|error| error.to_string())?;
-            return Ok(None);
+            return crate::write_binary_stdout(&bytes);
         }
         let bytes = project
             .write_selection_export(Path::new(file), &request)
@@ -158,11 +150,7 @@ pub(crate) fn run(project: &ProjectFile, verb: &str, args: &[String]) -> Result<
             let bytes = project
                 .copy_selection(&ids, expected)
                 .map_err(|error| error.to_string())?;
-            io::stdout()
-                .lock()
-                .write_all(&bytes)
-                .map_err(|error| error.to_string())?;
-            return Ok(None);
+            return crate::write_binary_stdout(&bytes);
         }
         let bytes = project
             .write_selection(Path::new(file), &ids, expected)
