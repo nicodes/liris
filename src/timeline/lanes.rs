@@ -99,8 +99,9 @@ impl Document {
                 playback: layer_sequence(layer)
                     .map(|sequence| sequence.playback_info(span))
                     .or_else(|| {
-                        crate::raster::layer_footage(layer)
-                            .map(|footage| Ok(Some(json!({"rate":footage.rate,"reverse":false}))))
+                        crate::raster::layer_footage(layer).map(|footage| {
+                            Ok(Some(json!({"rate":footage.rate,"reverse":footage.reverse})))
+                        })
                     })
                     .transpose()?
                     .flatten(),

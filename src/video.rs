@@ -134,6 +134,7 @@ pub(super) const VERBS: &[&str] = &[
     "probe-recording",
     "attach-recording",
     "place-recording",
+    "crop-recording",
     "preview-transcript",
     "import-transcript",
     "read-transcript",
