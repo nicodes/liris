@@ -1164,7 +1164,7 @@ fn episode_publication_retimes_approved_speech_and_flags_independent_copy_overri
     assert_eq!(metadata()["copy"]["title"], "The completed experiment");
 
     // Words on the screen become cues only where nobody speaks.
-    for (id, start, end) in [("hook", 32, 40), ("covered", 0, 12)] {
+    for (id, start, end) in [("hook", 40, 50), ("covered", 0, 12)] {
         spec(
             "edit-episode-graphics",
             json!({"action":"set","spec":{"id":id,"anchor":{"kind":"output","start_frame":start,"end_frame":end},
@@ -1180,7 +1180,7 @@ fn episode_publication_retimes_approved_speech_and_flags_independent_copy_overri
     assert_eq!(cues.len(), 3);
     assert_eq!(cues[2]["id"], "graphic:hook:0");
     assert_eq!(cues[2]["text"], "A quiet start\nhook");
-    assert_eq!(cues[2]["end_us"], 1_666_666);
+    assert_eq!(cues[2]["end_us"], 1_668_333);
 }
 
 #[test]
