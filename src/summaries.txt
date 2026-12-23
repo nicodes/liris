@@ -1169,7 +1169,7 @@ paste-keys: Copy keyframes to another layer or time. | animation duplicate
 place-composition: Place a composition on the timeline. | precomp nested
 place-mov: Place a MOV or MP4 clip on the timeline. | footage video movie insert add under graphics
 place-product-insert: Place a rendered 3D view over an episode. | sculpt overlay
-place-recording: Place a movie file as a layer, with its sound. | footage video clip import background mp4 mov
+place-recording: Place a movie file of any length as a picture layer. | footage video clip import background mp4 mov
 place-sequence: Place a folder of numbered PNG frames as a clip. | image sequence import animation frames
 point-track-frame: Render the source frame for a point track.
 precompose: Move layers into a new composition. | nest group
