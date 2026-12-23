@@ -85,10 +85,10 @@ impl ProjectFile {
             .filter(|path| !path.is_empty())
             .map(|path| std::fs::canonicalize(&path).unwrap_or(path.into()));
         let mut folders: Vec<PathBuf> = Vec::new();
-        for folder in [self.kept_media_root(document), given, self.folder()]
-            .into_iter()
-            .flatten()
-        {
+        let kept = self
+            .kept_media_root(document)
+            .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
+        for folder in [kept, given, self.folder()].into_iter().flatten() {
             if !folders.contains(&folder) {
                 folders.push(folder);
             }
@@ -104,7 +104,9 @@ impl ProjectFile {
         }
         let mut folders = self.media_folders(document);
         if let Some(root) = given {
-            folders.insert(0, root.selected().to_path_buf());
+            let given = root.selected();
+            folders.retain(|folder| folder != given);
+            folders.insert(0, given.to_path_buf());
         }
         document.set_project_media(folders, self.folder());
     }
@@ -117,7 +119,15 @@ impl ProjectFile {
         if shown.is_empty() {
             return Ok(SceneFile::new(bytes));
         }
-        let root = ProjectFile::new(path).recording_root(&document, None)?;
+        let drawing = ProjectFile::new(path);
+        let Some(root) = drawing.known_recording_root(&document, None)? else {
+            let recordings = document.recordings().iter();
+            let names: Vec<_> = recordings.map(|source| source.path.as_str()).collect();
+            return Err(format!(
+                "The drawing shows {}, which is not in the folder of the drawing. Put it there, or set LIRIS_MEDIA_ROOT to its folder",
+                names.join(", ")
+            ));
+        };
         for id in shown {
             let source = document.recording(id)?;
             let status = root.status(source);

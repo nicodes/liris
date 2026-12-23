@@ -408,7 +408,7 @@ fn a_scene_shows_a_transparent_recording_over_the_film() {
     // The gray film is behind the clear half.
     let picture = Command::new(&ffmpeg)
         .args(["-v", "error", "-ss", "0.7", "-i"])
-        .arg(folder.0.join("film.mp4"))
+        .arg(folder.0.join("films here/film.mp4"))
         .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
         .output()
         .unwrap()

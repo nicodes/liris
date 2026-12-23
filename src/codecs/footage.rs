@@ -119,9 +119,14 @@ impl FootageMedia {
     pub(crate) fn of_scene(&self, folder: Option<&str>) -> Self {
         let mut roots = Vec::new();
         if let (Some(home), Some(folder)) = (&self.home, folder) {
-            roots.push(home.join(folder));
+            let path = home.join(folder);
+            roots.push(std::fs::canonicalize(&path).unwrap_or(path));
         }
-        roots.extend(self.roots.iter().cloned());
+        for root in &self.roots {
+            if !roots.contains(root) {
+                roots.push(root.clone());
+            }
+        }
         Self::new(roots, None)
     }
 
