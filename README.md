@@ -5585,6 +5585,7 @@ A graphic can be a Liris project. Draw a name tag, an arrow or a full title in C
 ```
 
 - Transparent parts of the drawing show the film.
+- The drawing cannot have a layer from `place-recording`. Use `place-sequence` for moving pictures in it.
 - `text` gives new words to editable text layers, by layer ID. One name tag serves each name.
 - With `hold_at` the drawing waits on this frame. The frames after it play at the end of the graphic, so one animation fits each length. Without it the drawing stays on its last frame. `"playback": "loop"` repeats it.
 - The drawing fills the picture by default and keeps its proportions. Use `placement` for a smaller box.

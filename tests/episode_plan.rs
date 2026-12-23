@@ -309,3 +309,42 @@ fn a_media_root_never_follows_a_symbolic_link() {
         assert!(error.contains("link is a symbolic link"), "{error}");
     }
 }
+
+#[test]
+fn a_scene_with_a_recording_does_not_break_the_episode() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let folder = Folder::new();
+    folder.record(&ffmpeg, "one.mp4", "2", &[]);
+    folder.record(&ffmpeg, "two.mp4", "2", &[]);
+    let tag = "plan/tag.json";
+    folder.ok(&["video", "new", tag, "--width", "64", "--height", "36"]);
+    folder.ok(&[
+        "video",
+        "set-timeline",
+        tag,
+        "--fps",
+        "30",
+        "--frames",
+        "10",
+    ]);
+    let place = ["video", "place-recording", tag, "moving"];
+    folder.ok(&[&place[..], &["plan/footage/one.mp4", "--frames", "10"]].concat());
+
+    let mut plan = two_shots("footage/one.mp4", "footage/two.mp4");
+    folder.plan("plan/film.json", &plan);
+    let build = ["video", "build-episode", FILM, "plan/film.json"];
+    folder.ok(&build);
+    let before = fs::read(folder.0.join(FILM)).unwrap();
+    plan["graphics"] =
+        json!([{"id":"tag","from":0,"to":0.3,"content":{"kind":"scene","file":"tag.json"}}]);
+    folder.plan("plan/film.json", &plan);
+    let error = folder.fails(&build);
+    assert!(error.contains("in the layer \"moving\""), "{error}");
+    let graphic = json!({"action":"set","spec":{"id":"tag",
+        "anchor":{"kind":"output","start_frame":0,"end_frame":9},
+        "content":{"kind":"scene","file":"plan/tag.json"}}});
+    let spec = graphic.to_string();
+    let error = folder.fails(&["video", "edit-episode-graphics", FILM, "--spec", &spec]);
+    assert!(error.contains("in the layer \"moving\""), "{error}");
+    assert_eq!(fs::read(folder.0.join(FILM)).unwrap(), before);
+}

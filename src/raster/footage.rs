@@ -629,6 +629,13 @@ impl Document {
             .map(|layer| layer.id.as_str())
     }
 
+    /// The first layer that shows a recording, and the ID of that recording.
+    pub(crate) fn first_footage(&self) -> Option<(&str, &str)> {
+        self.picture_layers().find_map(|layer| {
+            layer_footage(layer).map(|footage| (layer.id.as_str(), footage.recording.as_str()))
+        })
+    }
+
     /// Checks each footage layer against the recording that it names.
     pub(crate) fn validate_footage_links(&self) -> Result<(), String> {
         for layer in self.picture_layers() {
