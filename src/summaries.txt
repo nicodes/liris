@@ -1312,6 +1312,7 @@ set-multicam-angle: Change the source, name or offset of a camera angle.
 set-multicam-audio: Choose the sound of a multicam program.
 set-multicam-grade: Set the color grade of an angle or a cut. | multicam
 set-multicam-range: Set the start and end of a multicam program.
+set-recording-matrix: Correct the colors of a recording with a wrong or missing color tag. | bt601 bt709 color space matrix wrong colors tint footage
 set-recording-slate: Set the scene and take notes of a recording. | metadata
 set-title-key: Change the words of a title at a frame. | text animate count
 slide: Move a clip between its neighbors and trim them.

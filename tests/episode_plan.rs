@@ -193,7 +193,7 @@ fn a_dissolve_that_cannot_work_stops_the_plan() {
         String::from_utf8(output.stderr).unwrap()
     };
 
-    // A recording without a tag counts as BT.709.
+    // A recording without tags counts as BT.709 in the dissolve, and its matrix is BT.601.
     for blend in ["encoded", "linear_light"] {
         let output = build(blend, "tagged.mp4", "plain.mp4", &|plan| {
             plan["clips"][0]["blend"] = json!(blend);
@@ -201,9 +201,12 @@ fn a_dissolve_that_cannot_work_stops_the_plan() {
         assert!(output.status.success(), "{output:?}");
         let built: Value = serde_json::from_slice(&output.stdout).unwrap();
         let warnings = built["episode"]["warnings"].as_array().unwrap();
-        assert_eq!(warnings.len(), 1, "{built}");
-        let warning = warnings[0].as_str().unwrap();
-        assert!(warning.contains("\"two\" (plain.mp4)"), "{warning}");
+        assert_eq!(warnings.len(), 2, "{built}");
+        for (warning, part) in warnings.iter().zip(["color matrix", "color transfer"]) {
+            let warning = warning.as_str().unwrap();
+            assert!(warning.contains("\"two\" (plain.mp4)"), "{warning}");
+            assert!(warning.contains(part), "{warning}");
+        }
         let film = format!("{blend}.json");
         let film = folder.ok(&["video", "render-episode", &film, &format!("{blend}.mp4")]);
         assert_eq!(film["frames"], 60);
@@ -213,6 +216,24 @@ fn a_dissolve_that_cannot_work_stops_the_plan() {
     for part in ["clips[0].dissolve", "wide.mp4", "bt2020", "needs bt709"] {
         assert!(error.contains(part), "{error}");
     }
+
+    // A chosen matrix wins over the tag, and pictures that store RGB need none.
+    let odd = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt2020nc";
+    folder.record(&ffmpeg, "odd.mp4", "2", &["-vf", odd]);
+    let error = refused(build("odd", "tagged.mp4", "odd.mp4", &|_| {}));
+    assert!(error.contains("color matrix bt2020nc"), "{error}");
+    let output = build("chosen", "tagged.mp4", "odd.mp4", &|plan| {
+        plan["recordings"]["two"] = json!({"file":"odd.mp4","matrix":"bt709"});
+    });
+    assert!(output.status.success(), "{output:?}");
+    folder.record(
+        &ffmpeg,
+        "direct.mp4",
+        "2",
+        &["-c:v", "libx264rgb", "-pix_fmt", "rgb24"],
+    );
+    let output = build("direct", "tagged.mp4", "direct.mp4", &|_| {});
+    assert!(output.status.success(), "{output:?}");
 
     let error = refused(build("late", "plain.mp4", "tagged.mp4", &|plan| {
         plan["clips"][1]["start"] = json!(0);

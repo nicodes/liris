@@ -26,7 +26,8 @@ use crate::{
     audio::WavPlacement,
     codecs::episode::{DissolvePicture, check_dissolve},
     recordings::{
-        PreparedRecording, RecordingEdit, RecordingRational, RecordingRoot, RecordingStatus,
+        ColorMatrix, PreparedRecording, RecordingEdit, RecordingRational, RecordingRoot,
+        RecordingStatus,
     },
     timeline::Timeline,
 };
@@ -43,7 +44,7 @@ struct Sections {
     media_root: Option<String>,
     brand_kit: Option<String>,
     #[serde(default)]
-    recordings: BTreeMap<String, String>,
+    recordings: BTreeMap<String, Value>,
     clips: Option<Vec<Value>>,
     brief: Option<EpisodeBrief>,
     graphics: Option<Vec<Value>>,
@@ -56,6 +57,37 @@ struct Sections {
 
 fn optional_fps<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f64>, D::Error> {
     crate::timeline::deserialize_fps(input).map(Some)
+}
+
+/// A recording is a path, or an object with the path and the color matrix.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlannedRecording {
+    file: String,
+    matrix: Option<String>,
+}
+
+/// The path of a recording, and its matrix if the plan names it.
+struct Link {
+    path: String,
+    matrix: Option<Option<ColorMatrix>>,
+}
+
+impl Link {
+    fn read(value: Value) -> Result<Self, String> {
+        let planned = match value {
+            Value::String(file) => PlannedRecording { file, matrix: None },
+            value => serde_json::from_value(value).map_err(|error| error.to_string())?,
+        };
+        Ok(Self {
+            path: planned.file,
+            matrix: planned
+                .matrix
+                .as_deref()
+                .map(ColorMatrix::parse)
+                .transpose()?,
+        })
+    }
 }
 
 /// A shot. Times are seconds in the recording.
@@ -192,6 +224,7 @@ impl Showing {
 
 pub struct EpisodePlan {
     sections: Sections,
+    links: BTreeMap<String, Link>,
     shots: Option<Vec<Shot>>,
     graphics: Option<Vec<PlannedGraphic>>,
     sounds: Option<Vec<Sound>>,
@@ -202,6 +235,8 @@ pub struct EpisodePlan {
     kept_root: Option<String>,
     /// What the dissolves need to know of their recordings.
     pictures: BTreeMap<String, DissolvePicture>,
+    /// The recordings whose color matrix nobody says.
+    untagged: Vec<String>,
     /// Why some of them are not known.
     unchecked: Option<String>,
     placements: Vec<WavPlacement>,
@@ -285,6 +320,13 @@ impl EpisodePlan {
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
         let mut sections: Sections =
             serde_json::from_slice(bytes).map_err(|error| format!("Episode plan: {error}"))?;
+        let links = std::mem::take(&mut sections.recordings)
+            .into_iter()
+            .map(|(id, value)| {
+                let link = at(format_args!("recordings.{id}"), Link::read(value))?;
+                Ok((id, link))
+            })
+            .collect::<Result<_, String>>()?;
         let shots = list(&mut sections.clips, "clips")?;
         let graphics = sections
             .graphics
@@ -319,6 +361,7 @@ impl EpisodePlan {
             .transpose()?;
         Ok(Self {
             sections,
+            links,
             shots,
             graphics,
             sounds,
@@ -327,6 +370,7 @@ impl EpisodePlan {
             opened_root: None,
             kept_root: None,
             pictures: BTreeMap::new(),
+            untagged: Vec::new(),
             unchecked: None,
             placements: Vec::new(),
             scenes: BTreeMap::new(),
@@ -345,7 +389,7 @@ impl EpisodePlan {
 
     /// The paths of the recordings that the plan links, below the media root.
     pub(crate) fn linked_paths(&self) -> impl Iterator<Item = &str> {
-        self.sections.recordings.values().map(String::as_str)
+        self.links.values().map(|link| link.path.as_str())
     }
 
     /// The media root that `prepare` opened, if the plan links recordings.
@@ -372,7 +416,7 @@ impl EpisodePlan {
         root: impl FnOnce(&Self) -> Result<RecordingRoot, String>,
         read: &mut crate::raster::batch_place::ReadFile<'_>,
     ) -> Result<(), String> {
-        let links = !self.sections.recordings.is_empty();
+        let links = !self.links.is_empty();
         let root = if links || !self.dissolving().is_empty() {
             match root(self) {
                 Ok(root) => Some(root),
@@ -387,16 +431,33 @@ impl EpisodePlan {
         };
         if let Some(root) = root {
             let linked = |id: &str| current.and_then(|document| document.recording(id).ok());
-            for (id, path) in &self.sections.recordings {
+            let mut untagged = BTreeMap::new();
+            for (id, Link { path, matrix }) in &self.links {
                 let same = linked(id).is_some_and(|source| {
                     source.path == *path && root.status(source) == RecordingStatus::Available
                 });
-                if !same {
+                if same {
+                    let source = linked(id).expect("the link of the same file");
+                    if let Some(matrix) = matrix
+                        && source.matrix != *matrix
+                    {
+                        let link = PreparedRecording::known(source.clone());
+                        self.recordings.push(link.with_matrix(*matrix));
+                    }
+                } else {
                     let prepared = root.prepare_with_id(path, id).map_err(|error| {
                         format!("{error}. The media root is {}", root.selected().display())
                     });
-                    self.recordings
-                        .push(at(format_args!("recordings.{id}: {path}"), prepared)?);
+                    let prepared = at(format_args!("recordings.{id}: {path}"), prepared)?;
+                    // A choice belongs to the bytes of its recording.
+                    let kept = linked(id)
+                        .filter(|source| source.sha256 == prepared.source().sha256)
+                        .and_then(|source| source.matrix);
+                    let prepared = prepared.with_matrix(matrix.unwrap_or(kept));
+                    if let Some(warning) = prepared.matrix_warning() {
+                        untagged.insert(id.clone(), warning);
+                    }
+                    self.recordings.push(prepared);
                 }
             }
             let mut pictures = BTreeMap::new();
@@ -409,15 +470,19 @@ impl EpisodePlan {
                 };
                 match DissolvePicture::read(&root, source) {
                     Ok(picture) => {
+                        if picture.no_matrix() {
+                            untagged.insert(id.to_owned(), source.matrix_warning());
+                        }
                         pictures.insert(id.to_owned(), picture);
                     }
-                    Err(error) if self.sections.recordings.contains_key(id) => {
+                    Err(error) if self.links.contains_key(id) => {
                         return Err(format!("recordings.{id}: {error}"));
                     }
                     Err(error) => unchecked = Some(error),
                 }
             }
             self.pictures = pictures;
+            self.untagged = untagged.into_values().collect();
             self.unchecked = unchecked;
             self.opened_root = links.then(|| root.selected().to_path_buf());
         }
@@ -580,7 +645,8 @@ impl Document {
             )?;
         }
         self.build_cut(&plan, next, &mut changed)?;
-        let warnings = self.check_dissolves(&plan)?;
+        let mut warnings = std::mem::take(&mut plan.untagged);
+        warnings.extend(self.check_dissolves(&plan)?);
         if self.episode_program().is_none() {
             return Err("clips: a project without an approved episode needs clips".into());
         }
@@ -641,7 +707,7 @@ impl Document {
         for id in untagged {
             let path = &self.recording(&id)?.path;
             warnings.push(format!(
-                "Recording {id:?} ({path}) has no color tag. The dissolve counts it as BT.709"
+                "Recording {id:?} ({path}) has no tag for its color transfer. The dissolve counts it as BT.709"
             ));
         }
         if let Some(error) = &plan.unchecked {

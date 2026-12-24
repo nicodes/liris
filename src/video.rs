@@ -228,6 +228,7 @@ pub(super) const VERBS: &[&str] = &[
     "recording-status",
     "preview-relink-recording",
     "relink-recording",
+    "set-recording-matrix",
     "remove-recording",
     "read-aaf-export",
     "export-aaf",

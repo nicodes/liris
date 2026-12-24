@@ -51,6 +51,7 @@ impl Fixture {
                 denominator: 1001,
             },
             video_stream_index: 0,
+            matrix: None,
             audio: None,
             transcript: None,
             speaker_aliases: Default::default(),
@@ -239,7 +240,7 @@ fn imported_transcript_is_absent_from_proxy_identity_and_cache_metadata() {
     let linked = project
         .update(
             Some(initial.revision),
-            ProjectEdit::Recording(RecordingEdit::Attach(PreparedRecording(
+            ProjectEdit::Recording(RecordingEdit::Attach(PreparedRecording::known(
                 fixture.source.clone(),
             ))),
         )

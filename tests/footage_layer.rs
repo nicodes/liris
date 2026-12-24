@@ -438,3 +438,165 @@ fn an_export_never_replaces_a_recording_of_its_project() {
         space.video(&["render", "edit.json", "film.mp4", "--overwrite", "true"]);
     }
 }
+
+const X264: [&str; 3] = ["libx264", "-crf", "4"];
+
+/// Half a second of one red, 1280 pixels wide. `matrix` is an FFmpeg filter that writes it.
+fn red(space: &Workspace, ffmpeg: &Path, name: &str, matrix: &str, codec: &[&str]) {
+    let output = Command::new(ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg(format!(
+            "color=0xC82828:s=1280x720:r=30:d=0.5,format=rgb24,{matrix}"
+        ))
+        .args(["-f", "lavfi", "-t", "0.5", "-i", "sine=sample_rate=48000"])
+        .args(["-c:a", "aac", "-c:v"])
+        .args(codec)
+        .arg(space.0.join(name))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// How far a pixel is from the red of the recording.
+fn away_from_red(pixel: &[u8]) -> u8 {
+    let red = [200, 40, 40];
+    let far = pixel.iter().zip(red).map(|(a, b): (&u8, u8)| a.abs_diff(b));
+    far.max().unwrap()
+}
+
+#[test]
+fn a_recording_has_the_same_colors_in_a_layer_and_in_an_episode() {
+    let Some((space, ffmpeg)) = Workspace::new() else {
+        return;
+    };
+    // What FFmpeg writes from pictures, and a file that lost its tag.
+    red(&space, &ffmpeg, "plain.mp4", "format=yuv420p", &X264);
+    red(
+        &space,
+        &ffmpeg,
+        "lost.mp4",
+        "scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=unknown",
+        &X264,
+    );
+    red(
+        &space,
+        &ffmpeg,
+        "tagged.mp4",
+        "scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=unknown",
+        // Older FFmpeg versions write a tag only if x264 gets it by name.
+        &[&X264[..], &["-x264-params", "colormatrix=bt709"]].concat(),
+    );
+    // It stores red, green and blue, so it needs no matrix and no tag.
+    red(&space, &ffmpeg, "direct.mov", "null", &["qtrle"]);
+    let mut films = 0;
+    let mut colors = |file: &str, matrix: &str| {
+        films += 1;
+        let layer = format!("layer-{films}.json");
+        space.video(&["new", &layer, "--width", "80", "--height", "40"]);
+        space.video(&["set-timeline", &layer, "--fps", "30", "--frames", "4"]);
+        let place = ["place-recording", &layer, "shot", file, "--width", "80"];
+        let placed = space.video(&[&place[..], &["--matrix", matrix]].concat());
+        let still = format!("still-{films}.png");
+        space.video(&["render", &layer, &still, "--frame", "1"]);
+        let still = Picture::read(&space.0.join(still)).at(40, 20);
+
+        let plan = json!({
+            "width":80,"height":40,"fps":30,
+            "recordings":{"red":{"file":file,"matrix":matrix}},
+            "clips":[{"recording":"red","start":0,"end":0.4}]
+        });
+        fs::write(space.0.join("plan.json"), plan.to_string()).unwrap();
+        let episode = format!("episode-{films}.json");
+        let built = space.video(&["build-episode", &episode, "plan.json"]);
+        let film = format!("film-{films}.mp4");
+        space.video(&["render-episode", &episode, &film]);
+        let film = Command::new(&ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(space.0.join(film))
+            .args(["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap()
+            .stdout;
+        let film = &film[(20 * WIDTH + 40) * 3..][..3];
+        let warned = !placed["warning"].is_null();
+        assert_eq!(warned, !built["episode"]["warnings"].is_null(), "{built}");
+        (away_from_red(&still[..3]), away_from_red(film), warned)
+    };
+    for (file, matrix, right, warned) in [
+        ("plain.mp4", "auto", true, true),
+        ("plain.mp4", "bt601", true, false),
+        ("plain.mp4", "bt709", false, false),
+        ("lost.mp4", "auto", false, true),
+        ("lost.mp4", "bt709", true, false),
+        ("tagged.mp4", "auto", true, false),
+        ("tagged.mp4", "bt601", false, false),
+        ("direct.mov", "auto", true, false),
+        ("direct.mov", "bt709", true, false),
+    ] {
+        let (layer, film, warning) = colors(file, matrix);
+        let case = format!("{file} as {matrix}: layer {layer}, film {film}");
+        assert_eq!([layer <= 4, film <= 4], [right, right], "{case}");
+        assert_eq!(warning, warned, "{case}");
+    }
+}
+
+#[test]
+fn the_matrix_of_a_linked_recording_changes_with_a_command_or_a_plan() {
+    let Some((space, ffmpeg)) = Workspace::new() else {
+        return;
+    };
+    red(&space, &ffmpeg, "red.mp4", "format=yuv420p", &X264);
+    let build = |recording: Value| {
+        let plan = json!({
+            "width":80,"height":40,"fps":30,"recordings":{"red":recording},
+            "clips":[{"recording":"red","start":0,"end":0.4}]
+        });
+        fs::write(space.0.join("plan.json"), plan.to_string()).unwrap();
+        space.video(&["build-episode", "edit.json", "plan.json"])
+    };
+    let matrix = || {
+        let listed = space.video(&["list-recordings", "edit.json"]);
+        listed["recordings"][0]["matrix"].clone()
+    };
+    let revision = build(json!("red.mp4"))["revision"].to_string();
+    assert_eq!(matrix(), Value::Null);
+    let set = ["set-recording-matrix", "edit.json", "red"];
+    let set = |value: &str, revision: &str| {
+        space.video(&[&set[..], &[value, "--if-revision", revision]].concat())["revision"]
+            .to_string()
+    };
+    let revision = set("bt709", &revision);
+    assert_eq!(matrix(), "bt709");
+    // A plan that does not name the matrix keeps it, and then nothing differs.
+    let same = build(json!("red.mp4"));
+    assert_eq!(same["episode"]["changed"], json!([]));
+    assert_eq!(same["revision"].to_string(), revision);
+    let changed = build(json!({"file":"red.mp4","matrix":"auto"}));
+    assert_eq!(changed["episode"]["changed"], json!(["recording red"]));
+    assert_eq!(matrix(), Value::Null);
+    set("bt601", &changed["revision"].to_string());
+    assert_eq!(matrix(), "bt601");
+
+    space.refused(
+        &[
+            "place-recording",
+            "edit.json",
+            "shot",
+            "red",
+            "--matrix",
+            "bt709",
+        ],
+        "set-recording-matrix",
+    );
+    space.refused(
+        &[
+            "set-recording-matrix",
+            "edit.json",
+            "red",
+            "bt2020",
+            "--if-revision",
+            "9",
+        ],
+        "",
+    );
+}

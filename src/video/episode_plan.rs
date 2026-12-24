@@ -51,7 +51,8 @@ pub(crate) fn describe(verb: &str) -> Option<Value> {
             "The other fields of a graphic, and anchor in place of clip, from and to, have the form of edit-episode-graphics. The field mix has the form of set-episode-audio. A track in mix can be the id of a sound of the plan.",
             "Files are relative to the folder of the plan, recordings to the media root. media_root is relative to the folder of the plan too, and can start with `..`. Without it, that folder is the media root.",
             "The project keeps the media root, relative to the project file. Each later command finds the recordings without an option.",
-            "A dissolve needs pictures of both recordings after the first shot and before the second one, for half of its frames each. A recording without a color tag counts as BT.709, and the answer warns about it."
+            "A dissolve needs pictures of both recordings after the first shot and before the second one, for half of its frames each. A recording without a tag for its color transfer counts as BT.709, and the answer warns about it.",
+            "A recording can also be {\"file\":\"harbor.mp4\",\"matrix\":\"bt709\"}. matrix is bt601, bt709 or auto, and wins over the tag of the file. auto takes the tag, or bt601 if there is none. Then the answer warns about it. Without matrix, a choice that the project has stays."
         ],
     }))
 }
