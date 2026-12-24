@@ -17,7 +17,7 @@ use resvg::{
 /// Smaller pictures are quick enough as they are.
 const SMALL: f32 = 65_536.0;
 /// Encoded bytes of all copies.
-const MAX_COPIES: usize = 64 * 1024 * 1024;
+const MAX_COPIES: usize = 128 * 1024 * 1024;
 
 /// How a frame needs a picture.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -212,7 +212,21 @@ fn reduce(source: &sk::Pixmap, parts: u32) -> Option<Vec<u8>> {
             }
         }
     }
-    target.encode_png().ok()
+    encode(target).ok()
+}
+
+/// Only this program reads the copy. A small file needs ten times longer to write, which is
+/// more than all other steps of the picture together.
+fn encode(picture: sk::Pixmap) -> Result<Vec<u8>, png::EncodingError> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, picture.width(), picture.height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fastest);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&picture.take_demultiplied())?;
+    writer.finish()?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -267,6 +281,18 @@ mod tests {
             image(105, 40)
         );
         assert_eq!(need(&blurred, 1.0), Need::Original);
+    }
+
+    #[test]
+    fn a_quick_copy_has_the_pixels_of_a_small_one() {
+        let mut source = sk::Pixmap::new(64, 48).unwrap();
+        for (index, pixel) in (0_u32..).zip(source.pixels_mut()) {
+            let part = |step: u32| (index * step % 256) as u8;
+            *pixel = sk::ColorU8::from_rgba(part(7), part(31), part(101), part(13)).premultiply();
+        }
+        let small = sk::Pixmap::decode_png(&source.encode_png().unwrap()).unwrap();
+        let quick = sk::Pixmap::decode_png(&encode(source).unwrap()).unwrap();
+        assert_eq!(quick.data(), small.data());
     }
 
     #[test]

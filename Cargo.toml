@@ -56,3 +56,8 @@ path = "src/main.rs"
 # Line tables keep the file and the line in a backtrace.
 [profile.dev]
 debug = "line-tables-only"
+
+# It draws each pixel of a picture. The quick settings of branch builds make it 1.6 times slower.
+[profile.release.package.tiny-skia]
+opt-level = 3
+codegen-units = 16
