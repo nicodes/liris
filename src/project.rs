@@ -6459,7 +6459,7 @@ pub(crate) mod tests {
         ));
         assert!(matches!(
             file.update_with_limit(Some(4), ProjectEdit::JumpRevision(0), original.len() - 100),
-            Err(ProjectError::ProjectTooLarge { .. })
+            Err(ProjectError::OutputTooLarge)
         ));
         assert_eq!(fs::read(&path).unwrap(), original);
 
@@ -9024,7 +9024,7 @@ pub(crate) mod tests {
         ));
         assert!(matches!(
             file.update_with_limit(Some(2), version(), before.len()),
-            Err(ProjectError::ProjectTooLarge { .. })
+            Err(ProjectError::OutputTooLarge)
         ));
         assert_eq!(fs::read(&path).unwrap(), before);
         file.update(Some(2), version()).unwrap();
