@@ -31,13 +31,13 @@ use std::{
 };
 
 use liris::{
-    Document, JPEG_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PHOTO_REPAIR_CONTEXT_MAX,
+    Document, EditBatch, JPEG_IMPORT_MAX_BYTES, ORA_MAX_BYTES, PHOTO_REPAIR_CONTEXT_MAX,
     PHOTO_REPAIR_CONTEXT_MIN, PHOTO_REPAIR_METHODS, PHOTOSHOP_MAX_BYTES, PNG_IMPORT_MAX_BYTES,
     PhotoshopFormat, ProjectEdit, ProjectFile, SMART_SOURCE_MAX_BYTES, Snapshot,
 };
 use serde_json::{Value, json};
 
-use crate::{Result, finite_number, numbers, props};
+use crate::{Result, finite_number, numbers, only_options, props};
 
 pub(super) const VERBS: &[&str] = &[
     "list-photo-export-presets",
@@ -462,7 +462,7 @@ fn input_format(path: &str, format: Option<&str>, allow_layered: bool) -> Result
 pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
     let [id, source, flags @ ..] = args else {
         return Err(
-            "Expected liris photo place PROJECT ID IMAGE|- --x X --y Y [--format png|jpeg|jpg]"
+            "Expected liris photo place PROJECT ID IMAGE|- --x X --y Y [--width W] [--height H] [--format png|jpeg|jpg]"
                 .into(),
         );
     };
@@ -471,13 +471,27 @@ pub(super) fn place(args: &[String]) -> Result<ProjectEdit> {
         return Err("Expected a PNG or JPEG image".into());
     };
     let fields = props(&coordinates)?;
-    if coordinates.len() != 4 {
+    only_options(&fields, &["x", "y", "width", "height"])?;
+    if fields.get("x").is_none() || fields.get("y").is_none() {
         return Err("Provide --x and --y for image placement".into());
     }
     let x = fields["x"].as_f64().ok_or("Expected a number for --x")?;
     let y = fields["y"].as_f64().ok_or("Expected a number for --y")?;
-    input
-        .edit(&input.read(source)?, id, x, y)
+    let bytes = input.read(source)?;
+    if fields.get("width").is_none() && fields.get("height").is_none() {
+        return input
+            .edit(&bytes, id, x, y)
+            .map_err(|error| error.to_string());
+    }
+    // A size is that of `place_image` in a batch: one side keeps the shape of the picture.
+    let mut change = json!({"op":"place_image","id":id,"source":source,"x":x,"y":y});
+    for side in ["width", "height"] {
+        if let Some(size) = fields.get(side) {
+            change[side] = size.clone();
+        }
+    }
+    EditBatch::with_files(vec![change], &mut |_, _| Ok(bytes.clone()))
+        .map(ProjectEdit::Batch)
         .map_err(|error| error.to_string())
 }
 
@@ -508,10 +522,11 @@ pub(super) fn smart_placement(op: &str, args: &[String]) -> Result<ProjectEdit> 
         )
         .map_err(|error| error.to_string());
     }
+    let fields = props(flags)?;
+    only_options(&fields, &["x", "y"])?;
     if flags.len() != 4 {
         return Err("Provide --x and --y for Smart Object placement".into());
     }
-    let fields = props(flags)?;
     let x = fields["x"].as_f64().ok_or("Expected a number for --x")?;
     let y = fields["y"].as_f64().ok_or("Expected a number for --y")?;
     ProjectEdit::place_smart(

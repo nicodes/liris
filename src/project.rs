@@ -2486,8 +2486,26 @@ pub enum ProjectError {
     RevisionOverflow,
     InputTooLarge,
     OutputTooLarge,
+    /// The project file would be larger than its limit.
+    ProjectTooLarge {
+        /// Empty when the project has no file yet.
+        project: PathBuf,
+        size: usize,
+        limit: usize,
+        /// Name and bytes of each part of the file, the largest first.
+        parts: Vec<(&'static str, usize)>,
+    },
     /// The result of the command would not open again.
     Unreadable(String),
+}
+
+impl ProjectError {
+    fn in_project(mut self, path: &Path) -> Self {
+        if let Self::ProjectTooLarge { project, .. } = &mut self {
+            *project = path.to_owned();
+        }
+        self
+    }
 }
 
 impl fmt::Display for ProjectError {
@@ -2516,6 +2534,27 @@ impl fmt::Display for ProjectError {
             Self::RevisionOverflow => f.write_str("Revision overflow"),
             Self::InputTooLarge => f.write_str("Input exceeds 32 MiB"),
             Self::OutputTooLarge => f.write_str("Output exceeds 32 MiB"),
+            Self::ProjectTooLarge {
+                project,
+                size,
+                limit,
+                parts,
+            } => {
+                let name = if project.as_os_str().is_empty() {
+                    "The project file".into()
+                } else {
+                    project.display().to_string()
+                };
+                let parts: Vec<_> = parts
+                    .iter()
+                    .map(|(name, bytes)| format!("{name} {bytes} bytes"))
+                    .collect();
+                write!(
+                    f,
+                    "Nothing was saved. {name} would have {size} bytes, and the limit of a project file is {limit} bytes. Largest parts: {}. Make the largest part smaller, for example with smaller or fewer pictures",
+                    parts.join(", ")
+                )
+            }
             Self::Unreadable(cause) => write!(
                 f,
                 "Nothing was saved, because Liris could not open the result of this command again. This is a defect in Liris, so please report it with the command. Cause: {cause}"
@@ -3360,7 +3399,9 @@ impl ProjectFile {
             past: VecDeque::new(),
             future: VecDeque::new(),
         };
-        let encoded = project.encode_file(MAX_FILE_BYTES as usize)?;
+        let encoded = project
+            .encode_file(MAX_FILE_BYTES as usize)
+            .map_err(|error| error.in_project(&self.path))?;
         let _lock = self.lock()?;
         self.check_new_destination()?;
         self.publish(&encoded, false)?;
@@ -5261,7 +5302,9 @@ impl ProjectFile {
                 };
                 (past, project.future.len())
             });
-        let encoded = project.encode_file(limit)?;
+        let encoded = project
+            .encode_file(limit)
+            .map_err(|error| error.in_project(&self.path))?;
         if let Some((past, future)) = retained_history
             && (project.past.len() != past || project.future.len() != future)
         {
@@ -5737,7 +5780,32 @@ impl StoredProject {
             } else if self.future.len() > keep_future {
                 &mut self.future
             } else {
-                return Err(ProjectError::OutputTooLarge);
+                let mut parts = vec![
+                    ("pictures", assets.field_bytes()),
+                    ("sounds", audio_assets.record_bytes(in_files)),
+                    ("3D meshes", mesh_assets.field_bytes()),
+                    ("fonts", font_assets.field_bytes()),
+                    ("camera raw files", raw_assets.field_bytes()),
+                    ("Smart Objects", smart_assets.field_bytes()),
+                    ("PDF files", pdf_assets.field_bytes()),
+                    ("transcripts", transcript_size.0),
+                    ("brand logos", brand_size.0),
+                    ("layers and history", size.0),
+                ];
+                let total = parts.iter().map(|(_, bytes)| bytes).sum::<usize>();
+                // A pool can be over its own limit while the file is not.
+                if total <= limit {
+                    return Err(ProjectError::OutputTooLarge);
+                }
+                parts.retain(|(_, bytes)| *bytes > 0);
+                parts.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+                parts.truncate(3);
+                return Err(ProjectError::ProjectTooLarge {
+                    project: PathBuf::new(),
+                    size: total,
+                    limit,
+                    parts,
+                });
             };
             let removed = stack.pop_front().ok_or(ProjectError::OutputTooLarge)?;
             let mut removed_size = CountBytes::default();
@@ -8483,7 +8551,7 @@ pub(crate) mod tests {
         let bytes = serde_json::to_vec(&project).unwrap();
         assert!(matches!(
             project.encode(bytes.len() - 1),
-            Err(ProjectError::OutputTooLarge)
+            Err(ProjectError::ProjectTooLarge { .. })
         ));
         assert_eq!(project.encode(bytes.len()).unwrap(), bytes);
     }
@@ -8594,7 +8662,7 @@ pub(crate) mod tests {
             ProjectEdit::replace_smart(&new_source, "embedded").unwrap(),
             fits_without_undo,
         );
-        assert!(matches!(result, Err(ProjectError::OutputTooLarge)));
+        assert!(matches!(result, Err(ProjectError::ProjectTooLarge { .. })));
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(
             file.read()
@@ -8666,10 +8734,18 @@ pub(crate) mod tests {
         );
 
         let before = fs::read(&path).unwrap();
-        assert!(matches!(
-            file.update_with_limit(Some(5), ProjectEdit::Undo, 1),
-            Err(ProjectError::OutputTooLarge)
-        ));
+        let error = file
+            .update_with_limit(Some(5), ProjectEdit::Undo, 1)
+            .unwrap_err();
+        assert!(matches!(error, ProjectError::ProjectTooLarge { .. }));
+        let message = error.to_string();
+        for part in [
+            &path.display().to_string(),
+            "the limit of a project file is 1 bytes",
+            "layers and history ",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(file.read().unwrap().revision, 5);
     }

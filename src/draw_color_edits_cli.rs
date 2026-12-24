@@ -34,6 +34,15 @@ pub(crate) fn run(verb: &str, args: &[String]) -> Result<Option<Value>> {
     let [path, flags @ ..] = args else {
         return Err("Provide a Draw project and options".into());
     };
+    if let Some(flag) = flags
+        .iter()
+        .step_by(2)
+        .find(|flag| !matches!(flag.as_str(), "--spec" | "--if-revision"))
+    {
+        return Err(format!(
+            "Unknown option {flag}. This command has --spec and --if-revision"
+        ));
+    }
     if flags.len() != 4 {
         return Err("Provide --spec JSON and --if-revision N".into());
     }
