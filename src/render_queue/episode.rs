@@ -568,6 +568,9 @@ impl EpisodeRenderQueue {
             return Err("Cancel the episode render before removing its job".into());
         }
         let retired = self.root.join(format!("removed-{id}"));
+        // Windows does not rename a folder with an open file. There, an open file
+        // of another program stops the rename too.
+        let state = (!cfg!(windows)).then_some(state);
         fs::rename(path, &retired).map_err(io_error)?;
         drop(state);
         fs::remove_dir_all(retired).map_err(io_error)
@@ -1007,9 +1010,7 @@ fn render(
     for source in sources.values() {
         source.check()?;
     }
-    File::open(&master_path)
-        .and_then(|file| file.sync_all())
-        .map_err(io_error)?;
+    crate::export_file::sync(&master_path).map_err(io_error)?;
     let artifact = fingerprint(&master_path, MAX_MASTER_BYTES, &mut poll)?;
     let master = Master {
         artifact,
@@ -1057,9 +1058,7 @@ fn checkpoint<C: FnMut() -> bool>(
     remove_file(&receipt)?;
     build(&output, cancelled)?;
     check_cancel(cancelled)?;
-    File::open(&output)
-        .and_then(|file| file.sync_all())
-        .map_err(io_error)?;
+    crate::export_file::sync(&output).map_err(io_error)?;
     let checkpoint = Checkpoint {
         artifact: fingerprint(&output, limit, cancelled)?,
         video_policy: video_policy.map(str::to_owned),

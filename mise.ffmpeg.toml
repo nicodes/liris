@@ -1,0 +1,4 @@
+# FFmpeg for the tests of recordings and movies on macOS and Windows. It loads only with MISE_ENV=ffmpeg:
+#   MISE_ENV=ffmpeg mise install --locked conda:ffmpeg
+[tools]
+"conda:ffmpeg" = "9.1.0"

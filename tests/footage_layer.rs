@@ -8,6 +8,9 @@ use std::{
 
 use serde_json::{Value, json};
 
+#[path = "support/ffmpeg.rs"]
+mod ffmpeg;
+
 const WIDTH: usize = 80;
 const HEIGHT: usize = 40;
 const BITS: usize = 10;
@@ -17,13 +20,7 @@ struct Workspace(PathBuf);
 impl Workspace {
     /// Without a local FFmpeg there is nothing to test.
     fn new() -> Option<(Self, PathBuf)> {
-        let ffmpeg = std::env::var_os("LIRIS_FFMPEG")
-            .map(PathBuf::from)
-            .filter(|_| liris::CodecTools::discover().is_ok());
-        let Some(ffmpeg) = ffmpeg else {
-            eprintln!("Footage layers require the optional local FFmpeg environment");
-            return None;
-        };
+        let ffmpeg = ffmpeg::ffmpeg()?;
         let directory =
             std::env::temp_dir().join(format!("footage-layer-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();

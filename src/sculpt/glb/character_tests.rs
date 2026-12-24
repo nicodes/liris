@@ -617,10 +617,11 @@ fn sculpt_plays_clips_on_the_timeline_and_renders_the_frames() {
     std::fs::remove_dir_all(directory).unwrap();
 
     // The movie keeps the transparent background, also as footage in a film.
-    let Ok(tools) = crate::CodecTools::discover() else {
+    if crate::test_ffmpeg::ffmpeg().is_none() {
         std::fs::remove_file(project).unwrap();
         return;
-    };
+    }
+    let tools = crate::CodecTools::discover().unwrap();
     let movie = project.with_extension("mov");
     let _ = std::fs::remove_file(&movie);
     let clear = SculptRenderOptions {

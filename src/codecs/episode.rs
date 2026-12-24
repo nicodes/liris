@@ -496,6 +496,12 @@ impl CodecTools {
     ) -> Result<EpisodeMediaInspection, String> {
         let scratch = Scratch::with_timeout(LONG_TIMEOUT)?;
         let mut command = self.ffmpeg();
+        // FFmpeg cannot find the files of a playlist with a verbatim Windows path,
+        // such as `\\?\C:\film`. So it starts in the folder of the playlist.
+        let (Some(folder), Some(playlist)) = (playlist.parent(), playlist.file_name()) else {
+            return Err("Episode playlist needs a folder and a name".into());
+        };
+        command.current_dir(folder);
         let clock = length.clock;
         let n = clock.numerator;
         let d = clock.denominator;
@@ -591,10 +597,9 @@ impl CodecTools {
             "-use_absolute_path", "0", "-threads", "1", "-show_streams", "-show_entries",
             "stream=codec_name,width,height,time_base,avg_frame_rate,start_pts,duration_ts,nb_frames,sample_rate,channels",
             "-of", "json", "-i", "fd:"]);
-        scratch.run_with_input(
+        scratch.probe(
             &mut command,
-            Some((&report, 128 * 1024)),
-            None,
+            (&report, 128 * 1024),
             File::open(file).map(Stdio::from).map_err(io_error)?,
             &mut || false,
         )?;
@@ -842,7 +847,7 @@ mod tests {
 
     #[test]
     fn normalization_keeps_untagged_preview_color_without_darkening() {
-        let Some(ffmpeg) = std::env::var_os("LIRIS_FFMPEG") else {
+        let Some(ffmpeg) = crate::test_ffmpeg::ffmpeg() else {
             return;
         };
         let source = "nullsrc=s=96x48:r=24,geq=lum='if(lt(X,24),29,if(lt(X,48),225,if(lt(X,72),94,141)))':cb='if(lt(X,24),128,if(lt(X,36),99,155))':cr='if(lt(X,24),128,if(lt(X,36),182,74))'";

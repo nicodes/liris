@@ -152,7 +152,9 @@ def render() -> str:
             + """<p>For a development executable without Mise, use Rust 1.94.0 and run
             <code>cargo build --locked --target-dir target</code>. Run <code>target/debug/liris</code> from the checkout.</p>"""
             + task_table()
-            + f"""<p>Desktop packaging uses Bash on x86-64 Linux, Apple silicon, or x86-64 Windows.
+            + f"""<p>The tests of recordings and movies need FFmpeg and FFprobe. Without them, each of these tests
+            says that it is skipped. In CI it fails.</p>
+            <p>Desktop packaging uses Bash on x86-64 Linux, Apple silicon, or x86-64 Windows.
             Run <code>mise run build</code> and <code>mise run setup:desktop</code> before packaging.
             The packaged editor is under <code>.artifacts/desktop/</code>. For the keyboard check,
             <code>LIRIS_PLAYWRIGHT_CONFIG</code> selects a custom browser configuration and

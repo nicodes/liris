@@ -8,6 +8,9 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
+#[path = "support/ffmpeg.rs"]
+mod ffmpeg;
+
 struct Workspace(PathBuf);
 
 impl Workspace {
@@ -15,7 +18,8 @@ impl Workspace {
         let directory =
             std::env::temp_dir().join(format!("recording-seek-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
-        Self(directory)
+        // macOS keeps temporary files below a symbolic link, and Liris refuses links to media.
+        Self(fs::canonicalize(directory).unwrap())
     }
 
     fn liris(&self, args: &[&str]) -> Output {
@@ -206,9 +210,7 @@ fn assert_preview(result: &Value, frame: u32, timestamp: u64, first_sample: u64)
 
 #[test]
 fn recording_seek_keeps_fractional_frames_and_audio_on_the_same_clock() {
-    let discovered = std::env::var_os("LIRIS_FFMPEG").map(PathBuf::from);
-    let Some(ffmpeg) = discovered.filter(|_| liris::CodecTools::discover().is_ok()) else {
-        eprintln!("Recording seeks require the optional local FFmpeg environment");
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
         return;
     };
     let workspace = Workspace::new();

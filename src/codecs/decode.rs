@@ -2,6 +2,7 @@ use std::{
     fs::{self, File},
     io::{BufReader, Read},
     path::Path,
+    process::Stdio,
 };
 
 use serde::Deserialize;
@@ -302,7 +303,7 @@ impl CodecTools {
             .args(INPUT)
             .args(["-show_streams", "-of", "json", "-i"])
             .arg(input);
-        scratch.run(&mut command, Some((&data, 1_048_576)), None, cancelled)?;
+        scratch.probe(&mut command, (&data, 1_048_576), Stdio::null(), cancelled)?;
         serde_json::from_slice(&fs::read(data).map_err(io_error)?)
             .map_err(|error| format!("cannot read compressed media metadata: {error}"))
     }
@@ -368,7 +369,12 @@ impl CodecTools {
         // FFprobe emits a short JSON object for each timestamp, including
         // formatting whitespace. Keep the same independent byte bound per frame.
         let timing_bytes = 4096 + u64::from(frames) * 256;
-        scratch.run(&mut command, Some((&target, timing_bytes)), None, cancelled)?;
+        scratch.probe(
+            &mut command,
+            (&target, timing_bytes),
+            Stdio::null(),
+            cancelled,
+        )?;
         let decoded: PictureFrames =
             serde_json::from_slice(&fs::read(target).map_err(io_error)?)
                 .map_err(|error| format!("cannot read H.264 picture timing: {error}"))?;

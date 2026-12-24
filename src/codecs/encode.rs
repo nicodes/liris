@@ -262,8 +262,7 @@ pub(super) fn picture_input(command: &mut Command, summary: &AnimationExport, ra
 
 /// Gives the finished movie its name.
 pub(super) fn publish(output: &Path, path: &Path) -> Result<(), String> {
-    fs::File::open(output)
-        .and_then(|file| file.sync_all())
+    crate::export_file::sync(output)
         .and_then(|()| crate::export_file::publish(output, path))
         .map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
