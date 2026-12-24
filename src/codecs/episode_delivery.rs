@@ -232,13 +232,7 @@ impl CodecTools {
         ]);
         let limit = 1024 * 1024 + u64::from(program.frame_count) * 320 + program.sample_count / 2;
         let decoded = scratch
-            .run_with_input(
-                &mut command,
-                Some((&frames, limit)),
-                None,
-                input(file)?,
-                cancelled,
-            )
+            .probe(&mut command, (&frames, limit), input(file)?, cancelled)
             .and_then(|()| {
                 if fs::metadata(scratch.path("stderr.log"))
                     .map_err(io_error)?
@@ -290,10 +284,9 @@ impl CodecTools {
             "format=format_name:format_tags=major_brand:stream=index,codec_type,codec_name,profile,width,height,field_order,pix_fmt,avg_frame_rate,time_base,start_pts,duration_ts,nb_frames,sample_rate,channels",
             "-of", "json", "-i", "fd:",
         ]);
-        scratch.run_with_input(
+        scratch.probe(
             &mut command,
-            Some((&header_path, 128 * 1024)),
-            None,
+            (&header_path, 128 * 1024),
             input(file)?,
             cancelled,
         )?;

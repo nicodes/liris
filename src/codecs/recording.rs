@@ -276,13 +276,7 @@ impl CodecTools {
         ]);
         let input = Stdio::from(file.try_clone().map_err(io_error)?);
         scratch
-            .run_with_input(
-                &mut command,
-                Some((&report, 128 * 1024)),
-                None,
-                input,
-                cancelled,
-            )
+            .probe(&mut command, (&report, 128 * 1024), input, cancelled)
             .map_err(|error| format!("Cannot probe local recording with ffprobe: {error}"))?;
         let parsed: Probe = serde_json::from_slice(&fs::read(report).map_err(io_error)?)
             .map_err(|_| "Missing or invalid ffprobe recording metadata")?;
