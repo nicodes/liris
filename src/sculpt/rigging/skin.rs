@@ -10,7 +10,8 @@ use crate::sculpt::{
 
 use super::{
     MAX_WEIGHT_ROWS, RigAutomaticWeights, RigBinding, RigInfluence, RigVertexInspection,
-    data::Skin, pose::Skeleton,
+    data::{Skin, VertexWeights},
+    pose::Skeleton,
 };
 
 fn saved_skin<'a>(binding: &RigBinding, assets: &'a MeshPool) -> Result<Option<&'a Skin>, String> {
@@ -298,6 +299,48 @@ impl<'a, 'b> WeightReader<'a, 'b> {
             })
             .collect()
     }
+}
+
+/// The bones that move the mesh, each with its matrix from the mesh to the bone,
+/// and the weights of each mesh vertex. The weights name an entry of the first list.
+pub(super) fn file_weights(
+    binding: &RigBinding,
+    pose: &Skeleton<'_>,
+    mesh: &Mesh,
+    assets: &MeshPool,
+) -> Result<(Vec<(usize, SceneTransform)>, Vec<VertexWeights>), String> {
+    let reader = WeightReader::new(binding, pose, assets)?;
+    let bones = pose.rest.len();
+    let saved = reader.skin.iter().flat_map(|skin| &skin.slots);
+    let mut slots: Vec<_> = saved
+        .map(|slot| (pose.indices[slot.bone.as_str()], slot.bind))
+        .collect();
+    // Weights that somebody set name a bone, which moves the mesh from the rest pose.
+    let mut plain = Vec::with_capacity(bones);
+    for (bone, rest) in pose.rest.iter().enumerate() {
+        let known = slots
+            .iter()
+            .position(|(other, bind)| *other == bone && !rest.compose(*bind).moves());
+        plain.push(match known {
+            Some(slot) => slot,
+            None if reader.skin.is_some() && binding.weights.is_empty() => usize::MAX,
+            None => {
+                slots.push((bone, rest.inverse()?));
+                slots.len() - 1
+            }
+        });
+    }
+    let weld = weld(mesh);
+    let vertices = weld.mapping.iter().enumerate().map(|(render, &id)| {
+        let mut vertex: VertexWeights = [(0, 0.0); 4];
+        let weights = reader.get(id, render, weld.vertices[id]);
+        for (saved, (index, weight)) in vertex.iter_mut().zip(weights.iter()) {
+            let slot = index.checked_sub(bones).unwrap_or_else(|| plain[index]);
+            *saved = (slot as u16, weight as f32);
+        }
+        vertex
+    });
+    Ok((slots, vertices.collect()))
 }
 
 pub(super) fn inspect(

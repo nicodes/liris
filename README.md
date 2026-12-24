@@ -194,7 +194,7 @@ In Sculpt, open **Export 3D model → Export animated scene GLB**. Enter the fir
 liris sculpt export-animated-scene-glb scene.json moving.glb --start 8 --end 32 --if-revision 12
 ```
 
-The GLB embeds visible meshes, their parent hierarchy and supported textures. Object motion is exported as translation, rotation and scale. Cameras, lighting, normal maps and occlusion maps stay outside the export. Scenes with rigs, physics, enabled cross-object Boolean modifiers or local shear need a still export. The existing **Download scene GLB** action can bake the evaluated pose at one frame.
+The GLB embeds visible meshes, their parent hierarchy and supported textures. Object motion is exported as translation, rotation and scale. Cameras, lighting, normal maps and occlusion maps stay outside the export. To export a character with its clips, use `export-scene-glb`. Scenes with rigs, physics, enabled cross-object Boolean modifiers or local shear need a still export. The existing **Download scene GLB** action can bake the evaluated pose at one frame.
 
 ### Fit a Sculpt shot to output pixels
 
@@ -6778,13 +6778,32 @@ liris sculpt render hero.json slash.png --width 1200 --height 1200
 
 `add-clips` takes clips from a separate file, which needs no mesh. Tracks and bones match by name. The answer lists the clips, the names without a bone, and the clips that move no bone. A clip with a known name replaces the old one.
 
-`pose` without options lists the clips and their lengths in seconds. `--at` takes seconds or a part of the clip, such as `40%`. `pose hero.json --at 0.3` moves inside the clip that is shown, and `--rest` returns to the rest pose. Bone poses from `edit-rig` are added to the clip. Renders and exports show the character in its pose.
+`pose` without options lists the clips and their lengths in seconds. `--at` takes seconds or a part of the clip, such as `40%`. `pose hero.json --at 0.3` moves inside the clip that is shown, and `--rest` returns to the rest pose. Bone poses from `edit-rig` are added to the clip. Renders and exports show the character in its pose. Only a GLB is different: it has the skeleton, and thus every pose.
 
 The character gets its id from the name of its file, here `hero`. A second character from the same file is `hero-2`.
 
 `attach` hangs an object on a bone. The object follows every pose, and its transform counts from the bone. If a model has several parts, such as blade and handle, `attach` with the name of its file moves all parts together. A mesh below a bone in the file, such as a sword in a hand, is attached already. Take an object off with the `reparent` action of `edit-scene` and a null parent.
 
 A skeleton can have up to 255 bones, and a character up to 256 clips. Four bones can move one vertex. Bones with a skew or a negative scale are refused. Each command makes one revision with Undo. Several characters in one scene need `--object ID`. A thing with its own skeleton that hangs from a character does not count.
+
+### Take a character to a game engine
+
+Export the character as GLB. The file has the mesh in the rest pose, the bones, the weights and all clips.
+
+```text
+liris sculpt export hero.json hero-out.glb
+liris sculpt export-scene-glb hero.json hero-with-sword.glb
+```
+
+`export` writes only the active object. `export-scene-glb` writes all visible objects, and a sword that hangs from a hand stays on that bone. The object, the bones, the clips and the materials keep their names. The answer lists each character with the number of its bones and clips.
+
+- The moment that `pose` shows does not change the file. A clip keeps its own keys.
+- A pose that you made with `edit-rig` becomes one more clip with the name `Pose`. The answer gives its name in `pose_clip`. The other clips stay as they are.
+- IK and rotation limits become keys, at the frame rate of the project, or 30 in each second without a timeline. Only the bones that they move get new keys.
+- The animation of the timeline does not go into the file. Neither do normal and occlusion maps.
+- An object with another place than the origin gets one node more, which carries the skeleton. If you open the file again, this node is one more bone.
+
+Sometimes a file cannot have the skeleton: a modifier is on, the transform of the object is mirrored or skewed, or the mesh is not bound. Then the file has the mesh in its pose, and `left_out` gives the reason. To get a still model on purpose, use `export-scene-glb` with `--frame N`.
 
 ### Make a moving picture of a character
 
@@ -6889,7 +6908,7 @@ liris sculpt import reopened-parcel.json parcel.glb
 liris sculpt read-scene reopened-parcel.json
 ```
 
-To export a single pose from an animated scene, pass `--frame N` or preview a frame before downloading. The file contains evaluated geometry, placements, composited color and supported packed roughness and metallic maps. Review the export summary for skipped hidden objects and omitted normal or occlusion maps.
+To export a single pose from an animated scene, pass `--frame N` or preview a frame before downloading. Without a frame, characters keep their skeletons and clips. The file contains evaluated geometry, placements, composited color and supported packed roughness and metallic maps. Review the export summary for skipped hidden objects and omitted normal or occlusion maps.
 
 Keep the native project for cameras, lighting, editable texture layers, rigs and animation. See [Open a binary glTF model](#open-a-binary-gltf-model) for what an import keeps.
 
@@ -7059,7 +7078,7 @@ liris sculpt export stripe.json painted.usdz --if-revision 3
 liris sculpt export stripe.json painted.usd --if-revision 3
 ```
 
-A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. An export does not write the skeleton, the clips or the other objects of the project. The answer of the command names what is missing in `left_out`. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file, unless you add `--overwrite true`.
+A `.glb` filename selects binary glTF 2.0. A `.usdz` filename or `--format usdz` selects a self-contained USD package with a USDA scene, Y-up geometry in meters and embedded textures. Open the exported package in a USD viewer. A GLB keeps the skeleton and the clips of a character, as [Take a character to a game engine](#take-a-character-to-a-game-engine) says. The other formats have the mesh in its pose. `export` writes one object, and `export-scene-glb` writes all of them. The answer of the command names what is missing in `left_out`. Liris imports OBJ and GLB. Standard output defaults to OBJ. File export refuses to replace an existing file, unless you add `--overwrite true`.
 
 For editable USD text choose **Download standalone USD** in Studio. Extract the ZIP and keep `model.usd` alongside its texture folder. In the CLI, use a new `.usd` or `.usda` path. Both select USDA text with Y-up geometry in metres. Companion textures go into a separate folder named for the destination. Move the scene and folder together. A standalone scene can include tangent-space normal and ambient occlusion maps. Streaming to `-` requires a scene with no texture files.
 

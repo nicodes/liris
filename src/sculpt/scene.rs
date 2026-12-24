@@ -45,6 +45,27 @@ impl SceneTransform {
         dot(a, cross(b, c)) < 0.0
     }
 
+    /// Whether the transform moves a point of a mesh by more than rounding.
+    pub(super) fn moves(self) -> bool {
+        self.0
+            .iter()
+            .flatten()
+            .zip(Self::default().0.iter().flatten())
+            .any(|(value, still)| (value - still).abs() > 1e-4)
+    }
+
+    /// Whether a position, a rotation and a scale can say the same.
+    pub(super) fn is_trs(self) -> bool {
+        let [Some(x), Some(y), Some(z)] =
+            [0, 1, 2].map(|axis| normalize(self.0.map(|row| row[axis])))
+        else {
+            return false;
+        };
+        [dot(x, y), dot(y, z), dot(z, x)]
+            .into_iter()
+            .all(|dot| dot.abs() <= 1e-10)
+    }
+
     fn linear_row(self, row: usize) -> Point {
         let [x, y, z, _] = self.0[row];
         [x, y, z]
@@ -577,7 +598,7 @@ impl Scene {
 }
 
 /// The matrix from the mesh of an object to the object, without its scene transform.
-fn placement(sculpt: &Sculpt, center: Point) -> SceneTransform {
+pub(super) fn placement(sculpt: &Sculpt, center: Point) -> SceneTransform {
     if sculpt.transform == super::MeshTransform::default() {
         return SceneTransform::default();
     }

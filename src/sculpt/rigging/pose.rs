@@ -190,6 +190,19 @@ impl<'a> Skeleton<'a> {
         self.rig.bones.iter().map(|bone| bone.length)
     }
 
+    /// A posed bone in the space of its parent.
+    pub(super) fn posed_local(&self, index: usize) -> Result<SculptPose, String> {
+        let bone = &self.rig.bones[index];
+        let local = match &bone.parent {
+            Some(parent) => self.posed[self.indices[parent.as_str()]]
+                .inverse()?
+                .compose(self.posed[index]),
+            None => self.posed[index],
+        };
+        SculptPose::from_matrix(local)
+            .ok_or_else(|| format!("its pose skews the bone {:?}", bone.name))
+    }
+
     pub(super) fn is_root(&self, bone: &str) -> bool {
         self.indices
             .get(bone)

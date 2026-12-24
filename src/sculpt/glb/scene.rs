@@ -7,8 +7,13 @@ use super::{
     Buffer, Document,
     animated::{AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary, Animation},
     atlas::Atlases,
+    skin::{Characters, Tree},
 };
-use crate::sculpt::{cross, dot, normalize, scene::SceneTransform, sub};
+use crate::sculpt::{
+    cross, dot, normalize,
+    scene::{ObjectInspection, SceneTransform},
+    sub,
+};
 
 /// A portable static scene and a description of the evaluated data it contains.
 #[derive(Debug)]
@@ -27,15 +32,19 @@ pub struct SceneGlbSummary {
 }
 
 impl Document {
-    /// Exports the visible Sculpt scene in Y-up meters. A frame samples a static pose.
+    /// Exports the visible Sculpt scene in Y-up meters. Characters keep their
+    /// skeletons and clips. A frame samples a static pose instead.
     pub fn export_scene_glb(&self, frame: Option<u32>) -> Result<SceneGlbExport, String> {
         if let Some(frame) = frame {
             self.require_sculpt_physics_frame(frame)?;
-            return self
-                .at_frame(frame)?
-                .with_sculpt_evaluation(|scene| scene.export_evaluated_scene_glb(Some(frame)));
+            return self.at_frame(frame)?.with_sculpt_evaluation(|scene| {
+                scene.export_evaluated_scene_glb(Some(frame), &Characters::default())
+            });
         }
-        self.with_sculpt_evaluation(|scene| scene.export_evaluated_scene_glb(None))
+        let (characters, rest) = self.characters_for_glb(true)?;
+        rest.as_ref()
+            .unwrap_or(self)
+            .with_sculpt_evaluation(|scene| scene.export_evaluated_scene_glb(None, &characters))
     }
 
     /// Exports transform animation with one evaluated mesh per visible object.
@@ -51,7 +60,7 @@ impl Document {
             return Err("Animated GLB cannot export a Sculpt physics scene".into());
         }
         if !animation.bones.is_empty() || self.sculpt_states().any(|state| state.rig.is_some()) {
-            return Err("Animated GLB cannot export a Sculpt rig or bone deformation".into());
+            return Err("Animated GLB cannot export a Sculpt rig or bone deformation. export-scene-glb writes skeletons with their clips.".into());
         }
         if self.sculpt_states().any(|state| {
             state.modifiers.iter().any(|modifier| {
@@ -66,7 +75,8 @@ impl Document {
         }
         self.validate_sculpt_animation()?;
         self.with_sculpt_evaluation(|scene| {
-            let (bytes, _, summary) = scene.build_evaluated_scene_glb(None, Some(range))?;
+            let (bytes, _, summary) =
+                scene.build_evaluated_scene_glb(None, Some(range), &Characters::default())?;
             Ok(AnimatedSceneGlbExport {
                 bytes,
                 summary: summary.expect("requested animation"),
@@ -74,8 +84,12 @@ impl Document {
         })
     }
 
-    fn export_evaluated_scene_glb(&self, frame: Option<u32>) -> Result<SceneGlbExport, String> {
-        let (bytes, summary, _) = self.build_evaluated_scene_glb(frame, None)?;
+    fn export_evaluated_scene_glb(
+        &self,
+        frame: Option<u32>,
+        characters: &Characters,
+    ) -> Result<SceneGlbExport, String> {
+        let (bytes, summary, _) = self.build_evaluated_scene_glb(frame, None, characters)?;
         Ok(SceneGlbExport { bytes, summary })
     }
 
@@ -83,6 +97,7 @@ impl Document {
         &self,
         frame: Option<u32>,
         range: Option<AnimatedGlbRange>,
+        characters: &Characters,
     ) -> Result<(Vec<u8>, SceneGlbSummary, Option<AnimatedSceneGlbSummary>), String> {
         let scene = self.inspect_sculpt_scene()?;
         let mut summary = SceneGlbSummary {
@@ -125,11 +140,15 @@ impl Document {
         // glTF requires each local node matrix to decompose to TRS. If the
         // scene has shear, preserve the hierarchy and world origins in nodes
         // and bake the world linear portions into the actual mesh attributes.
+        let place = |object: &ObjectInspection<'_>| {
+            let carried = characters.carried.get(object.id);
+            carried.map_or(object.local, |(_, _, local)| *local)
+        };
         summary.affine_transforms_baked = scene
             .objects
             .iter()
             .zip(&included)
-            .any(|(object, &include)| include && !is_trs(object.local));
+            .any(|(object, &include)| include && !place(object).is_trs());
         if summary.affine_transforms_baked && range.is_some() {
             return Err("Animated GLB cannot preserve a local sheared transform; clear local shear or export a static pose".into());
         }
@@ -150,9 +169,10 @@ impl Document {
             None
         };
         let mut exported = vec![0; states.len()];
-        let mut nodes = Vec::new();
+        let mut tree = Tree::default();
+        let bones = characters.add_bones(&mut tree);
+        let mut skinned = BTreeMap::new();
         let mut meshes = Vec::new();
-        let mut roots = Vec::new();
         let mut buffer = Buffer::new();
         let mut atlases = Atlases::new();
         for (i, object) in scene
@@ -173,8 +193,19 @@ impl Document {
                 });
                 SceneTransform::translation(sub(origin, parent_origin))
             } else {
-                object.local
+                place(object)
             };
+            if let Some(character) = characters.written.get(object.id) {
+                let nodes = character.add_mesh(
+                    self,
+                    (object.id, object.name, local),
+                    (&mut buffer, &mut atlases, &mut meshes, &mut tree),
+                    bones[object.id],
+                )?;
+                exported[i] = nodes[0];
+                skinned.insert(i, (character, nodes));
+                continue;
+            }
             let mut node = json!({"name":object.name,"matrix":column_major(local)});
             if let Some(animation) = &animation {
                 animation.apply_start_pose(i, &mut node);
@@ -220,8 +251,9 @@ impl Document {
                         }
                     }
                 }
-                self.encode_glb_mesh(state, &mesh, &mut buffer, &mut atlases)?;
-                let primitives = mem::take(&mut buffer.meta.primitives);
+                let primitives = self
+                    .encode_glb_mesh(state, &mesh, &mut buffer, &mut atlases, None)?
+                    .swap_remove(0);
                 if primitives.is_empty() {
                     return Err(format!(
                         "Sculpt object {:?} has no exportable triangles",
@@ -231,27 +263,30 @@ impl Document {
                 node["mesh"] = json!(meshes.len());
                 meshes.push(json!({"name":object.name,"primitives":primitives}));
             }
-            exported[i] = nodes.len();
-            nodes.push(node);
+            exported[i] = tree.add(node);
         }
-        let mut children = vec![Vec::new(); nodes.len()];
         for (i, object) in scene
             .objects
             .iter()
             .enumerate()
             .filter(|(i, _)| included[*i])
         {
-            if let Some(parent) = object.parent {
-                children[exported[indices[parent]]].push(exported[i]);
-            } else {
-                roots.push(exported[i]);
+            let holder = match characters.carried.get(object.id) {
+                Some((parent, bone, _)) => Some(bones[parent.as_str()] + bone),
+                None => object.parent.map(|parent| exported[indices[parent]]),
+            };
+            match skinned.get(&i) {
+                Some((character, nodes)) => {
+                    for &node in nodes {
+                        tree.hang(node, holder);
+                    }
+                    character.hang_bones(&mut tree, bones[object.id], object.name, holder);
+                }
+                None => tree.hang(exported[i], holder),
             }
         }
-        for (node, children) in nodes.iter_mut().zip(children) {
-            if !children.is_empty() {
-                node["children"] = json!(children);
-            }
-        }
+        characters.add_clips(&mut buffer, &bones)?;
+        let (nodes, roots) = tree.finish();
         let mut scene =
             json!({"name":"Sculpt Scene","nodes":roots,"extras":{"lirisSceneExport":summary}});
         let animation = animation
@@ -265,7 +300,7 @@ impl Document {
     }
 }
 
-fn column_major(matrix: SceneTransform) -> [f64; 16] {
+pub(super) fn column_major(matrix: SceneTransform) -> [f64; 16] {
     std::array::from_fn(|i| {
         if i % 4 == 3 {
             f64::from(u8::from(i == 15))
@@ -277,16 +312,6 @@ fn column_major(matrix: SceneTransform) -> [f64; 16] {
 
 fn as_f32(value: f64) -> f64 {
     f64::from(value as f32)
-}
-
-fn is_trs(matrix: SceneTransform) -> bool {
-    let [Some(x), Some(y), Some(z)] = [0, 1, 2].map(|i| normalize(matrix.0.map(|row| row[i])))
-    else {
-        return false;
-    };
-    [dot(x, y), dot(y, z), dot(z, x)]
-        .into_iter()
-        .all(|dot| dot.abs() <= 1e-10)
 }
 
 fn determinant(matrix: SceneTransform) -> f64 {
