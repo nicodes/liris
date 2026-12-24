@@ -17,7 +17,7 @@ use resvg::{
 /// Smaller pictures are quick enough as they are.
 const SMALL: f32 = 65_536.0;
 /// Encoded bytes of all copies.
-const MAX_COPIES: usize = 64 * 1024 * 1024;
+const MAX_COPIES: usize = 128 * 1024 * 1024;
 
 /// How a frame needs a picture.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -212,7 +212,21 @@ fn reduce(source: &sk::Pixmap, parts: u32) -> Option<Vec<u8>> {
             }
         }
     }
-    target.encode_png().ok()
+    encode(target).ok()
+}
+
+/// Only this program reads the copy. A small file needs ten times longer to write, which is
+/// more than all other steps of the picture together.
+fn encode(picture: sk::Pixmap) -> Result<Vec<u8>, png::EncodingError> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, picture.width(), picture.height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fastest);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&picture.take_demultiplied())?;
+    writer.finish()?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
