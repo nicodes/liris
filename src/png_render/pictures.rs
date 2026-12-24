@@ -284,6 +284,18 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_copy_has_the_pixels_of_a_small_one() {
+        let mut source = sk::Pixmap::new(64, 48).unwrap();
+        for (index, pixel) in (0_u32..).zip(source.pixels_mut()) {
+            let part = |step: u32| (index * step % 256) as u8;
+            *pixel = sk::ColorU8::from_rgba(part(7), part(31), part(101), part(13)).premultiply();
+        }
+        let small = sk::Pixmap::decode_png(&source.encode_png().unwrap()).unwrap();
+        let quick = sk::Pixmap::decode_png(&encode(source).unwrap()).unwrap();
+        assert_eq!(quick.data(), small.data());
+    }
+
+    #[test]
     fn a_reduced_copy_averages_color_and_alpha() {
         let mut source = sk::Pixmap::new(5, 2).unwrap();
         for (index, pixel) in source.pixels_mut().iter_mut().enumerate() {
