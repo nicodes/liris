@@ -4416,7 +4416,12 @@ fn photo_placement_from_stdin_is_one_undoable_revision() {
 fn photo_placement_takes_a_size_and_names_an_unknown_option() {
     let workspace = Workspace::new();
     let photo = |args: &[&str]| workspace.workspace_ok("photo", args);
-    let fails = |args: &[&str]| workspace.workspace_fails("photo", args);
+    let error = |name: &str, args: &[&str]| {
+        let output = workspace.workspace_command(name, args).output().unwrap();
+        assert!(!output.status.success(), "{name} {args:?}");
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        error["error"].as_str().unwrap().to_owned()
+    };
     photo(&["new", PROJECT, "--width", "24", "--height", "20"]);
     fs::write(
         workspace.0.join("image.png"),
@@ -4442,68 +4447,38 @@ fn photo_placement_takes_a_size_and_names_an_unknown_option() {
         assert_eq!(image["width"].as_f64(), Some(value));
         assert_eq!(image["height"].as_f64(), Some(value));
     }
-    for (args, command) in [
+    let place = ["place", PROJECT, "a", "image.png", "--x", "1"];
+    for (name, args, options) in [
         (
-            &[
-                "place",
-                PROJECT,
-                "a",
-                "image.png",
-                "--x",
-                "1",
-                "--y",
-                "2",
-                "--fill",
-                "red",
-            ][..],
+            "photo",
+            [&place[..], &["--y", "2", "--fill", "red"]].concat(),
             "liris photo place has these options: --x, --y, --width, --height",
         ),
         (
-            &[
-                "place",
-                PROJECT,
-                "a",
-                "image.png",
-                "--x",
-                "1",
-                "--colour",
-                "red",
-            ][..],
+            "photo",
+            [&place[..], &["--colour", "red"]].concat(),
             "liris photo place has these options:",
         ),
         (
-            &[
-                "place-smart",
-                PROJECT,
-                "a",
-                "image.png",
-                "--x",
-                "1",
-                "--y",
-                "2",
-                "--width",
-                "4",
-            ][..],
+            "photo",
+            ["place-smart", PROJECT, "a", "image.png", "--width", "4"].to_vec(),
             "liris photo place-smart has these options: --x, --y",
         ),
         (
-            &[
-                "new",
-                "other.json",
-                "--width",
-                "4",
-                "--height",
-                "4",
-                "--x",
-                "1",
-            ][..],
-            "liris photo new has these options:",
+            "draw",
+            ["new", "other.json", "--width", "4", "--x", "1"].to_vec(),
+            "liris draw new has these options:",
+        ),
+        (
+            "draw",
+            ["set", PROJECT, "wide", "--colour", "red"].to_vec(),
+            "liris draw set has these options:",
         ),
     ] {
-        let error = fails(args)["error"].as_str().unwrap().to_owned();
+        let message = error(name, &args);
         assert!(
-            error.starts_with("Unknown option --") && error.contains(command),
-            "{error}"
+            message.starts_with("Unknown option --") && message.contains(options),
+            "{message}"
         );
     }
 }
