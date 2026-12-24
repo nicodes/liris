@@ -42,6 +42,34 @@ pub struct RecordingAudio {
     pub channels: u16,
 }
 
+/// How the brightness and color of a video become red, green and blue.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorMatrix {
+    Bt601,
+    Bt709,
+}
+
+impl ColorMatrix {
+    /// The name in FFmpeg.
+    pub(crate) fn tag(self) -> &'static str {
+        match self {
+            Self::Bt601 => "smpte170m",
+            Self::Bt709 => "bt709",
+        }
+    }
+
+    /// The matrix with this name. `auto` gives none: the recording or the rule decides.
+    pub fn parse(name: &str) -> Result<Option<Self>, String> {
+        match name {
+            "bt601" => Ok(Some(Self::Bt601)),
+            "bt709" => Ok(Some(Self::Bt709)),
+            "auto" => Ok(None),
+            _ => Err(format!("The matrix is bt601, bt709 or auto, not {name:?}")),
+        }
+    }
+}
+
 /// A seekable self-contained local MOV or MP4. The ID persists across relinks.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +87,10 @@ pub struct RecordingSource {
     /// Exact average frame rate reported by the video stream.
     pub fps: RecordingRational,
     pub video_stream_index: u32,
+    /// The color matrix that the user chose. Without it the tag of the file decides, and a
+    /// file without a tag is BT.601: FFmpeg writes that when it makes a video from pictures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<ColorMatrix>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<RecordingAudio>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,11 +120,33 @@ pub struct RecordingRelink {
 }
 
 /// A validated candidate produced by probing or verifying a recording under an explicit root.
-pub struct PreparedRecording(RecordingSource);
+pub struct PreparedRecording {
+    source: RecordingSource,
+    untagged: bool,
+}
 
 impl PreparedRecording {
+    /// A link whose file was checked before.
+    pub(crate) fn known(source: RecordingSource) -> Self {
+        Self {
+            source,
+            untagged: false,
+        }
+    }
+
     pub fn source(&self) -> &RecordingSource {
-        &self.0
+        &self.source
+    }
+
+    /// Reads the colors with this matrix. Without one, the tag or the rule decides.
+    pub fn with_matrix(mut self, matrix: Option<ColorMatrix>) -> Self {
+        self.source.matrix = matrix;
+        self
+    }
+
+    /// What Liris assumed, if neither the file nor the user says the color matrix.
+    pub fn matrix_warning(&self) -> Option<String> {
+        (self.untagged && self.source.matrix.is_none()).then(|| self.source.matrix_warning())
     }
 }
 
@@ -103,6 +157,11 @@ pub enum RecordingEdit {
     /// Links the file under its ID, new or in place of the recording there.
     Replace(PreparedRecording),
     Remove(String),
+    /// Without a matrix, the tag of the file or the rule decides.
+    SetMatrix {
+        id: String,
+        matrix: Option<ColorMatrix>,
+    },
     SetTranscript {
         id: String,
         transcript: transcript::Transcript,
@@ -140,6 +199,21 @@ impl RecordingSource {
             });
         }
         summary
+    }
+
+    /// The first part of each FFmpeg filter that reads the pictures: the matrix that the
+    /// user chose. FFmpeg itself reads a tag, and takes BT.601 if there is none.
+    pub(crate) fn matrix_filter(&self) -> String {
+        self.matrix.map_or_else(String::new, |matrix| {
+            format!("setparams=colorspace={},", matrix.tag())
+        })
+    }
+
+    pub(crate) fn matrix_warning(&self) -> String {
+        format!(
+            "Recording {:?} ({}) has no tag for its color matrix. Liris reads it as bt601. If its colors are wrong, change this with \"matrix\":\"bt709\" in the plan, or with set-recording-matrix",
+            self.id, self.path
+        )
     }
 
     fn validate_identity(&self) -> Result<(), String> {
@@ -256,19 +330,23 @@ fn local_error(error: std::io::Error) -> String {
 impl RecordingRoot {
     /// Collects metadata and a stable ID for a newly attached recording.
     pub fn prepare(&self, path: &str) -> Result<PreparedRecording, String> {
-        self.probe(path).map(PreparedRecording)
+        self.probe_colors(path)
     }
 
     /// Prepares a recording with a caller-supplied stable project ID.
     pub fn prepare_with_id(&self, path: &str, id: &str) -> Result<PreparedRecording, String> {
         validate_id(id)?;
-        let mut source = self.probe(path)?;
-        source.id = id.to_owned();
-        Ok(PreparedRecording(source))
+        let mut prepared = self.probe_colors(path)?;
+        prepared.source.id = id.to_owned();
+        Ok(prepared)
     }
 
     /// Collects metadata and fingerprints the selected file in bounded memory.
     pub fn probe(&self, path: &str) -> Result<RecordingSource, String> {
+        self.probe_colors(path).map(|prepared| prepared.source)
+    }
+
+    fn probe_colors(&self, path: &str) -> Result<PreparedRecording, String> {
         let mut file = self.open_movie(path).map_err(local_error)?;
         let before = file.metadata().map_err(local_error)?;
         container::check(&mut file)?;
@@ -289,13 +367,17 @@ impl RecordingRoot {
             time_base: metadata.time_base,
             fps: metadata.fps,
             video_stream_index: metadata.video_stream_index,
+            matrix: None,
             audio: metadata.audio,
             transcript: None,
             speaker_aliases: Default::default(),
             slate: slate::Slate::default(),
         };
         source.validate()?;
-        Ok(source)
+        Ok(PreparedRecording {
+            source,
+            untagged: metadata.color.no_matrix(),
+        })
     }
 
     /// Checks saved file identity under the selected root, without probing or decoding.
@@ -347,7 +429,7 @@ impl RecordingRoot {
         }
         let mut replacement = source.clone();
         replacement.path = path.to_owned();
-        Ok(PreparedRecording(replacement))
+        Ok(PreparedRecording::known(replacement))
     }
 
     fn missing(&self, source: &RecordingSource) -> String {
@@ -477,8 +559,8 @@ impl crate::Document {
     pub(crate) fn edit_recording(&mut self, edit: RecordingEdit) -> Result<(), String> {
         let mut sources = self.recordings.to_vec();
         match edit {
-            RecordingEdit::Attach(PreparedRecording(source)) => sources.push(source),
-            RecordingEdit::Replace(PreparedRecording(mut source)) => {
+            RecordingEdit::Attach(PreparedRecording { source, .. }) => sources.push(source),
+            RecordingEdit::Replace(PreparedRecording { mut source, .. }) => {
                 match sources.iter_mut().find(|current| current.id == source.id) {
                     // A transcript belongs to the bytes of its recording.
                     Some(current) => {
@@ -492,7 +574,7 @@ impl crate::Document {
                     None => sources.push(source),
                 }
             }
-            RecordingEdit::Relink(PreparedRecording(source)) => {
+            RecordingEdit::Relink(PreparedRecording { source, .. }) => {
                 let current = sources
                     .iter_mut()
                     .find(|current| current.id == source.id)
@@ -503,6 +585,13 @@ impl crate::Document {
                     return Err("Relink must preserve the saved recording identity".into());
                 }
                 *current = source;
+            }
+            RecordingEdit::SetMatrix { id, matrix } => {
+                sources
+                    .iter_mut()
+                    .find(|source| source.id == id)
+                    .ok_or_else(|| format!("Unknown recording {id}"))?
+                    .matrix = matrix;
             }
             RecordingEdit::Remove(id) => {
                 if self.episode_references_recording(&id) {

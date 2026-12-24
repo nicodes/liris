@@ -195,6 +195,7 @@ fn graphic_brand_updates_preserve_local_overrides_fonts_and_pinned_renders() {
             denominator: 1,
         },
         video_stream_index: 0,
+        matrix: None,
         audio: None,
         transcript: None,
         speaker_aliases: Default::default(),

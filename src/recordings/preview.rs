@@ -224,6 +224,8 @@ impl RecordingReader {
             time_base: proxy.time_base,
             fps: proxy.fps,
             video_stream_index: proxy.video_stream_index,
+            // A proxy keeps the coded values of the recording.
+            matrix: source.matrix,
             audio: proxy.audio,
             transcript: None,
             speaker_aliases: Default::default(),

@@ -98,13 +98,17 @@ impl CodecTools {
         let output_limit = if let Some(start) = native_timestamp {
             // Decode the exact picture already located on the stream clock.
             // Compress only that picture at native resolution.
-            let filter = format!("trim=start_pts={start}:end_pts={stop}");
+            let filter = format!(
+                "{}trim=start_pts={start}:end_pts={stop}",
+                source.matrix_filter()
+            );
             command.arg("-vf").arg(filter).args(["-frames:v", "1"]);
             crate::PNG_IMPORT_MAX_BYTES as u64
         } else {
             // Retain only the last eligible image in the bounded preview.
             command.arg("-vf").arg(format!(
-                "trim=end_pts={stop},scale={},setsar=1",
+                "{}trim=end_pts={stop},scale={},setsar=1",
+                source.matrix_filter(),
                 super::fit_scale(
                     &format!("min({WIDTH}\\,iw)"),
                     &format!("min({HEIGHT}\\,ih)"),

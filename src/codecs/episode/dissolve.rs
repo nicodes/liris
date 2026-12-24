@@ -274,7 +274,7 @@ impl CodecTools {
             base,
         )?;
         let rate = format!("{}/{}", chunk.clock.numerator, chunk.clock.denominator);
-        let picture = episode_picture_filter(width, height);
+        let picture = episode_picture_filter(&source.saved, width, height);
         let filter = format!("{phase},fps=fps={rate}:start_time=0:round=near,{picture}");
         let mut command = self.recording_decoder(seek);
         command

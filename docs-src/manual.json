@@ -582,6 +582,7 @@
     "workspace": "video",
     "sections": [
       "Build an episode from one file",
+      "If the colors of a recording are wrong",
       "Review an episode cut",
       "Review a proposed cut in Studio",
       "Choose a take by its words",
