@@ -156,23 +156,25 @@ fn parts(
 ) -> Result<Vec<Part>, String> {
     let mut parts: Vec<Part> = Vec::new();
     let mut places = vec![(Holder::Scene, SceneTransform::default()); root.nodes.len()];
+    let mut worlds = vec![SceneTransform::default(); root.nodes.len()];
     for &index in &tree.order {
         let node = &root.nodes[index];
         let (mut holder, above) = tree.parents[index]
             .map_or((Holder::Scene, SceneTransform::default()), |parent| {
                 places[parent]
             });
-        let mut local = above.compose(
-            read_local_transform(node)
-                .map_err(|error| format!("{}: {error}", root.node_label(index)))?,
-        );
+        let own = read_local_transform(node)
+            .map_err(|error| format!("{}: {error}", root.node_label(index)))?;
+        let mut local = above.compose(own);
+        worlds[index] = tree.parents[index].map_or(own, |parent| worlds[parent].compose(own));
         if carriers.contains_key(&index) {
             holder = Holder::Bone(index);
             local = SceneTransform::default();
         }
-        // A character stays at the origin, so its children keep their place in the scene.
-        if holder == Holder::Scene && skinned.contains(&index) {
+        // A character is at the origin, so its children keep their place in the scene.
+        if skinned.contains(&index) && !matches!(holder, Holder::Bone(_)) {
             holder = Holder::Part(index);
+            local = worlds[index];
         }
         if node.mesh.is_some() && node.skin.is_none() {
             if parts.len() == MAX_OBJECTS {

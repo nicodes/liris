@@ -168,7 +168,7 @@ fn an_export_names_what_it_leaves_out() {
     // A GLB has the whole character.
     let whole = folder.ok("sculpt export h.json x.glb");
     assert_eq!(whole.get("left_out"), None);
-    let characters = json!([{"object":"h","bones":2,"clips":2}]);
+    let characters = json!([{"object":"figure","bones":2,"clips":2}]);
     assert_eq!(whole["characters"], characters);
     folder.ok("sculpt import again.json x.glb");
     let clips = |name: &str| folder.ok(&format!("sculpt pose {name}"))["clips"].clone();

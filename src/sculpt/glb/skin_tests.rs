@@ -63,7 +63,7 @@ fn an_exported_character_keeps_its_bones_weights_clips_and_names() {
         list.iter().map(|entry| entry["name"].clone()).collect()
     };
     assert_eq!(names("skins"), ["Leg"]);
-    assert_eq!(names("materials"), ["Cloth", "Boot"]);
+    assert_eq!(names("materials"), ["Cloth", "Boot", "Default"]);
     assert_eq!(
         names("nodes"),
         ["Rig", "Hip", "Knee.L", "Holster", "Leg", "Knife"]
@@ -160,7 +160,8 @@ fn two_bind_poses_of_a_bone_get_a_skin_each() {
     let exported = scene(&document);
     let file = root(&exported);
     assert_eq!(file["skins"].as_array().unwrap().len(), 2);
-    assert_eq!(file["materials"].as_array().unwrap().len(), 2);
+    // The two parts share their materials.
+    assert_eq!(file["materials"].as_array().unwrap().len(), 3);
     let again = Document::from_glb(&exported).unwrap();
     assert_eq!(again.inspect_sculpt_scene().unwrap().objects.len(), 2);
     assert_same_motion(&document, &again, &["leg", "knife"]);
@@ -271,9 +272,8 @@ fn a_skeleton_that_cannot_be_in_the_file_stays_out_with_a_reason() {
         let edit = json!({"target":{"object":"leg","base_asset":base},"operation":{"action":"add",
             "modifier":{"id":"round","enabled":true,
                 "effect":{"kind":"subdivision","levels":1,"smooth":false}}}});
-        document
-            .edit(&[json!({"op":"sculpt_modifiers","edit":edit})])
-            .unwrap();
+        let edit = serde_json::from_value(edit).unwrap();
+        document.edit_sculpt_modifiers(edit).unwrap();
     });
     assert_eq!(found, because(r#"the modifier "round" changes the mesh"#));
     let found = posed(&|document| {
