@@ -82,6 +82,10 @@ jobs:
           cache: cargo
       - name: Setup
         run: mise run setup
+      # This machine has 7 GB of memory. Without debug data, macOS compresses less memory during the compile.
+      - name: Leave out debug data
+        if: runner.os == 'macOS'
+        run: echo CARGO_PROFILE_DEV_DEBUG=0 >> "$GITHUB_ENV"
       # Linux checks the release build. On macOS it needs 15 minutes more, and desktop.yml makes it there.
       - name: Build
         env:

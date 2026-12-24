@@ -1,6 +1,8 @@
 # Build and test a branch on demand, before its pull request is ready.
-#   gh workflow run try.yml --ref BRANCH -f tests='sculpt'
+#   gh workflow run try.yml --ref BRANCH                   (the program only)
+#   gh workflow run try.yml --ref BRANCH -f tests=sculpt   (the tests with this in their name only)
 #   gh workflow run try.yml --ref BRANCH -f tests=check    (compiler errors and Clippy only)
+#   gh workflow run try.yml --ref BRANCH -f tests=all      (the program, all tests and Clippy)
 #   gh run download RUN_ID --name liris-linux
 name: try
 run-name: try ${{ github.ref_name }}${{ inputs.tests != '' && format(' ({0})', inputs.tests) || '' }}
@@ -8,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: Test name filter for cargo test, "all", "check" for compiler errors and Clippy only, or empty for the program only
+        description: Empty for the program only, a test name for these tests only, "check" for compiler errors and Clippy only, or "all"
         type: string
 
 permissions: {}
@@ -46,7 +48,7 @@ jobs:
 
   program:
     name: Program
-    if: inputs.tests != 'check'
+    if: inputs.tests == '' || inputs.tests == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -74,7 +76,7 @@ jobs:
 
   lint:
     name: Lint
-    if: inputs.tests != '' && inputs.tests != 'check'
+    if: inputs.tests == 'all'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -113,7 +115,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Without FFmpeg, the tests of recordings and movies pass without a check.
+          # Without FFmpeg, the tests of recordings and movies fail.
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
           export LIRIS_FFMPEG=/usr/bin/ffmpeg LIRIS_FFPROBE=/usr/bin/ffprobe
