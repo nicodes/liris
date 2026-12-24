@@ -2947,7 +2947,7 @@ This workflow supports PNG and uncompressed single-image classic TIFF at 8 or 16
 
 In Studio choose **Open image** to create a project from JPEG, PNG or OpenRaster at its original dimensions. Choose **Place image** to add a JPEG or PNG layer at the upper left of the active artboard. You can then move, resize, rotate, hide or reorder the layer and adjust its opacity.
 
-The CLI accepts a file path or `-` for PNG input on standard input. Placement coordinates use document pixels. The example uses the lake image and badge project from above.
+The CLI accepts a file path or `-` for PNG input on standard input. Placement coordinates use document pixels. `--width` and `--height` give the picture a size. With only one of them, the picture keeps its shape. The example uses the lake image and badge project from above.
 
 ```sh
 liris draw render badge.json badge.png

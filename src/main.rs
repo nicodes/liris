@@ -1704,9 +1704,11 @@ fn describe_details(workspace: Workspace, verb: &str) -> Result<Value> {
             vec![
                 x(),
                 y(),
+                json!({"name":"--width","type":"number","required":false,"description":"Without --height, the picture keeps its shape."}),
+                json!({"name":"--height","type":"number","required":false,"description":"Without --width, the picture keeps its shape."}),
                 json!({"name":"--format","type":"enum","values":["png","jpeg","jpg"],"required":false}),
             ],
-            "ID IMAGE.png|IMAGE.jpg|IMAGE.jpeg|- --x X --y Y [--format png|jpeg|jpg]",
+            "ID IMAGE.png|IMAGE.jpg|IMAGE.jpeg|- --x X --y Y [--width W] [--height H] [--format png|jpeg|jpg]",
             "drawing.json decal decal.png --x 12 --y 6".into(),
         ),
         "import" if workspace == Workspace::Video => (
@@ -5034,6 +5036,36 @@ fn data<R: Read>(r: R) -> Result<Vec<u8>> {
     }
     Ok(buf)
 }
+/// Refuses an option that the command does not have, before a check that would name another cause.
+fn only_options(fields: &Value, known: &[&str]) -> Result<()> {
+    let mut names = fields
+        .as_object()
+        .into_iter()
+        .flat_map(|fields| fields.keys());
+    match names.find(|name| !known.contains(&name.as_str())) {
+        Some(name) => Err(format!("Unknown option --{}", name.replace('_', "-"))),
+        None => Ok(()),
+    }
+}
+
+/// Adds the options that the command has to the error for an unknown option.
+fn name_options(workspace: Workspace, verb: &str, error: String) -> String {
+    if !error.starts_with("Unknown option --") {
+        return error;
+    }
+    let Ok(description) = describe(workspace, verb) else {
+        return error;
+    };
+    let names: Vec<_> = description["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|option| option["name"].as_str())
+        .collect();
+    let command = format!("liris {} {verb}", workspace.name());
+    format!("{error}. {command} has these options: {}", names.join(", "))
+}
+
 fn props(args: &[String]) -> Result<Value> {
     if !args.len().is_multiple_of(2) {
         return Err("Expected --property value pairs".into());
@@ -7473,6 +7505,8 @@ fn run() -> Result<Option<Value>> {
             photo::new_document(&project, args)?
         } else if op == "new" {
             let p = props(args)?;
+            only_options(&p, &["width", "height"])
+                .map_err(|error| name_options(workspace, "new", error))?;
             if args.len() != 4 {
                 return Err("Provide --width and --height".into());
             }
@@ -7711,10 +7745,12 @@ fn run() -> Result<Option<Value>> {
         ("place-midi", _) => audio::midi_import::place(args)?,
         ("place", _) if workspace == Workspace::Sculpt => sculpt_cli::place(args)?,
         ("place", _) if workspace == Workspace::Audio => audio::place(args)?,
-        ("place", _) => photo::place(args)?,
-        ("place-smart" | "replace-smart", _) => photo::smart_placement(&op, args)?,
+        ("place", _) => photo::place(args).map_err(|error| name_options(workspace, &op, error))?,
+        ("place-smart" | "replace-smart", _) => photo::smart_placement(&op, args)
+            .map_err(|error| name_options(workspace, &op, error))?,
         _ => {
-            let changes = steps(workspace, &op, args)?;
+            let changes =
+                steps(workspace, &op, args).map_err(|error| name_options(workspace, &op, error))?;
             if expected.is_none() && changes.iter().any(photo::development::requires_revision) {
                 return Err(
                     "Saving a development section state, master tone curve, local color adjustment, catalog optics or crop requires --if-revision"
