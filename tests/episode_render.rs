@@ -7,13 +7,17 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[path = "support/ffmpeg.rs"]
+mod ffmpeg;
+
 struct Project(PathBuf);
 
 impl Project {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("episode-render-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
-        Self(root)
+        // macOS keeps temporary files below a symbolic link, and Liris refuses links to media.
+        Self(fs::canonicalize(root).unwrap())
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -49,10 +53,7 @@ fn successful(output: Output) -> Vec<u8> {
 
 #[test]
 fn episode_render_resumes_verified_originals_without_replacing_output() {
-    let Some(ffmpeg) =
-        std::env::var_os("LIRIS_FFMPEG").filter(|_| liris::CodecTools::discover().is_ok())
-    else {
-        eprintln!("Episode render requires the optional local FFmpeg environment");
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
         return;
     };
     let workspace = Project::new();
@@ -404,9 +405,7 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
 
 #[test]
 fn centered_episode_dissolve_preserves_the_cut_clock_and_approved_audio() {
-    let Some(ffmpeg) =
-        std::env::var_os("LIRIS_FFMPEG").filter(|_| liris::CodecTools::discover().is_ok())
-    else {
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
         return;
     };
     let workspace = Project::new();
@@ -592,9 +591,7 @@ fn centered_episode_dissolve_preserves_the_cut_clock_and_approved_audio() {
 
 #[test]
 fn episode_shot_replacement_checks_local_identity_before_staging_and_applying() {
-    let Some(ffmpeg) =
-        std::env::var_os("LIRIS_FFMPEG").filter(|_| liris::CodecTools::discover().is_ok())
-    else {
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
         return;
     };
     let project = Project::new();
@@ -790,10 +787,7 @@ fn rgb(png: &[u8]) -> Vec<[u8; 3]> {
 
 #[test]
 fn thumbnail_keeps_the_pixels_size_and_provenance_of_the_frame() {
-    let Some(ffmpeg) =
-        std::env::var_os("LIRIS_FFMPEG").filter(|_| liris::CodecTools::discover().is_ok())
-    else {
-        eprintln!("Native thumbnail color proof requires optional local FFmpeg");
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
         return;
     };
     for (name, tags) in [

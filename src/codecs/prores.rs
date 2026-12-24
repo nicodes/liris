@@ -2,6 +2,7 @@ use std::{
     cell::RefCell,
     fs,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::Arc,
 };
 
@@ -403,7 +404,7 @@ impl CodecTools {
                 "-i",
             ])
             .arg(file);
-        scratch.run(&mut command, Some((&report, 131_072)), None, cancelled)?;
+        scratch.probe(&mut command, (&report, 131_072), Stdio::null(), cancelled)?;
         serde_json::from_slice(&fs::read(report).map_err(io_error)?)
             .map_err(|error| format!("cannot read encoded ProRes streams: {error}"))
     }

@@ -9,6 +9,9 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
+#[path = "support/ffmpeg.rs"]
+mod ffmpeg;
+
 struct Folder(PathBuf);
 
 impl Folder {
@@ -72,12 +75,6 @@ impl Drop for Folder {
     }
 }
 
-fn ffmpeg() -> Option<PathBuf> {
-    std::env::var_os("LIRIS_FFMPEG")
-        .filter(|_| liris::CodecTools::discover().is_ok())
-        .map(PathBuf::from)
-}
-
 fn two_shots(one: &str, two: &str) -> Value {
     json!({
         "width":64, "height":36, "fps":30,
@@ -93,7 +90,9 @@ const FILM: &str = "films here/film.json";
 
 #[test]
 fn the_project_finds_the_footage_of_its_plan_without_an_option() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
+        return;
+    };
     let folder = Folder::new();
     folder.record(&ffmpeg, "one.mp4", "2", &[]);
     folder.record(&ffmpeg, "two.mp4", "2", &[]);
@@ -168,21 +167,17 @@ fn the_project_finds_the_footage_of_its_plan_without_an_option() {
 
 #[test]
 fn a_dissolve_that_cannot_work_stops_the_plan() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
+        return;
+    };
     let folder = Folder::new();
-    let tags = |primaries: &'static str, transfer: &'static str| {
-        [
-            "-color_primaries",
-            primaries,
-            "-color_trc",
-            transfer,
-            "-colorspace",
-            "bt709",
-        ]
+    // Not each version of FFmpeg writes the tags of options such as `-color_primaries`.
+    let tags = |primaries: &str| {
+        format!("setparams=color_primaries={primaries}:color_trc=bt709:colorspace=bt709")
     };
     folder.record(&ffmpeg, "plain.mp4", "2", &[]);
-    folder.record(&ffmpeg, "tagged.mp4", "2", &tags("bt709", "bt709"));
-    folder.record(&ffmpeg, "wide.mp4", "2", &tags("bt2020", "bt709"));
+    folder.record(&ffmpeg, "tagged.mp4", "2", &["-vf", &tags("bt709")]);
+    folder.record(&ffmpeg, "wide.mp4", "2", &["-vf", &tags("bt2020")]);
     folder.record(&ffmpeg, "short.mp4", "1.1", &[]);
     let build = |name: &str, one: &str, two: &str, change: &dyn Fn(&mut Value)| {
         let mut plan = two_shots(one, two);
@@ -247,6 +242,35 @@ fn a_dissolve_that_cannot_work_stops_the_plan() {
         plan["clips"][0]["dissolve"] = json!(6);
     });
     assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn a_film_accepts_a_path_to_the_folder_of_its_project() {
+    let folder = Folder::new();
+    folder.ok(&["video", "new", FILM, "--width", "64", "--height", "36"]);
+    let queue = ["video", "queue-episode-render", FILM, "--if-revision", "0"];
+    let fails = |film: &str| {
+        let queued = folder.fails(&[&queue[..], &["--filename", film]].concat());
+        assert_eq!(
+            folder.fails(&["video", "render-episode", FILM, film]),
+            queued
+        );
+        queued
+    };
+    let absolute = folder.0.join("films here/x.mp4");
+    for film in ["x.mp4", "films here/x.mp4", absolute.to_str().unwrap()] {
+        // The name is right, so the next check answers.
+        let error = fails(film);
+        assert!(error.starts_with("Apply an approved episode"), "{error}");
+    }
+    for film in ["plan/x.mp4", "absent/x.mp4", "./x.mp4"] {
+        let error = fails(film);
+        assert!(
+            error.starts_with(&format!("{film} is not in the folder of the project"))
+                && error.ends_with("give only the name, x.mp4"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
@@ -364,7 +388,9 @@ fn graphic_pixel(folder: &Folder, frame: &str, x: usize) -> [u8; 4] {
 
 #[test]
 fn a_scene_shows_a_transparent_recording_over_the_film() {
-    let Some(ffmpeg) = ffmpeg() else { return };
+    let Some(ffmpeg) = ffmpeg::ffmpeg() else {
+        return;
+    };
     let folder = Folder::new();
     folder.record(&ffmpeg, "one.mp4", "2", &[]);
     folder.record(&ffmpeg, "two.mp4", "2", &[]);

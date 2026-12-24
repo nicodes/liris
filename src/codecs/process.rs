@@ -118,8 +118,10 @@ impl Scratch {
             Some((path, _)) => Stdio::from(File::create(path).map_err(io_error)?),
             None => Stdio::null(),
         };
+        if command.get_current_dir().is_none() {
+            command.current_dir(&*self.0);
+        }
         command
-            .current_dir(&*self.0)
             .stdin(input)
             .stdout(stdout_pipe)
             .stderr(File::create(&diagnostics).map_err(io_error)?);
@@ -135,6 +137,23 @@ impl Scratch {
             return Err(self.failure(&diagnostics));
         }
         Ok(())
+    }
+
+    /// Runs FFprobe, which puts its answer into the file `report`.
+    pub(crate) fn probe(
+        &self,
+        command: &mut Command,
+        report: (&Path, u64),
+        input: Stdio,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), String> {
+        if !cfg!(windows) {
+            return self.run_with_input(command, Some(report), None, input, cancelled);
+        }
+        // FFprobe writes the end of its answer to standard output when it exits. On Windows this
+        // end is sometimes missing, without an error. FFprobe closes its own file before it exits.
+        command.arg("-o").arg(report.0);
+        self.run_with_input(command, None, Some(report), input, cancelled)
     }
 
     fn failure(&self, diagnostics: &Path) -> String {
