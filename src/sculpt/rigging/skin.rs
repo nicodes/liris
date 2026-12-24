@@ -303,12 +303,14 @@ impl<'a, 'b> WeightReader<'a, 'b> {
 
 /// The bones that move the mesh, each with its matrix from the mesh to the bone,
 /// and the weights of each mesh vertex. The weights name an entry of the first list.
+type FileWeights = (Vec<(usize, SceneTransform)>, Vec<VertexWeights>);
+
 pub(super) fn file_weights(
     binding: &RigBinding,
     pose: &Skeleton<'_>,
     mesh: &Mesh,
     assets: &MeshPool,
-) -> Result<(Vec<(usize, SceneTransform)>, Vec<VertexWeights>), String> {
+) -> Result<FileWeights, String> {
     let reader = WeightReader::new(binding, pose, assets)?;
     let bones = pose.rest.len();
     let saved = reader.skin.iter().flat_map(|skin| &skin.slots);

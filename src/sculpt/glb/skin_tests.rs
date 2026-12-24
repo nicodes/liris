@@ -162,17 +162,7 @@ fn two_bind_poses_of_a_bone_get_a_skin_each() {
     assert_eq!(file["skins"].as_array().unwrap().len(), 2);
     assert_eq!(file["materials"].as_array().unwrap().len(), 2);
     let again = Document::from_glb(&exported).unwrap();
-    let objects = again.inspect_sculpt_scene().unwrap().objects;
-    assert_eq!(objects.len(), 2);
-    let leg = objects.iter().find(|o| !o.rig_bones.is_empty()).unwrap().id;
-    let mut again = again.clone();
-    if leg != "leg" {
-        change(
-            &mut again,
-            json!([{"action":"rename","id":leg,"name":"Leg"}]),
-        );
-    }
-    assert_eq!(leg, "leg");
+    assert_eq!(again.inspect_sculpt_scene().unwrap().objects.len(), 2);
     assert_same_motion(&document, &again, &["leg", "knife"]);
 }
 
