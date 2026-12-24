@@ -57,7 +57,7 @@ path = "src/main.rs"
 [profile.dev]
 debug = "line-tables-only"
 
-# It draws each pixel of a picture. The quick settings of branch builds make it two times slower.
+# It draws each pixel of a picture. The quick settings of branch builds make it 1.6 times slower.
 [profile.release.package.tiny-skia]
 opt-level = 3
 codegen-units = 16
