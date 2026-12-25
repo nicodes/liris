@@ -27,6 +27,7 @@ use crate::{
         DissolveChunk, EPISODE_VIDEO_POLICY, EpisodeSource, MAX_CHUNK_BYTES, MAX_MASTER_BYTES,
         MovieLength, VideoChunk, dissolve_chunk_limit, validate_dissolve_pair,
     },
+    codecs::recording_audio_warning,
     episode::{
         EPISODE_SAMPLE_RATE, EpisodeResolution, ResolvedEpisodeDissolve,
         audio::{EPISODE_PCM_POLICY_VERSION, EpisodeAudioProcessor, prepare_episode_pcm_mix},
@@ -51,6 +52,8 @@ const CHUNK_FRAMES: u32 = 120;
 /// A draft of a smaller film keeps the size of the film.
 const DRAFT_MIN_SIDE: u32 = 64;
 const VERSION: u32 = 1;
+// A report can contain one warning for each clip of the episode.
+const REPORT_LIMIT: u64 = 2 * 1024 * 1024;
 
 /// What to render of an episode, and how.
 #[derive(Clone, Copy, Debug, Default)]
@@ -108,6 +111,8 @@ pub struct EpisodeRenderJob {
     pub samples: u64,
     pub samples_done: u64,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_cache_notice: Option<String>,
     pub inspection: Option<EpisodeMediaInspection>,
@@ -173,6 +178,10 @@ struct Checkpoint {
     artifact: Fingerprint,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     video_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    audio_checked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    missing_audio: Option<Range<u64>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -186,6 +195,8 @@ struct Master {
     video_policy: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pcm_mastering: Option<EpisodeMasteringReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
 }
 
 pub struct EpisodeRenderQueue {
@@ -325,6 +336,7 @@ impl EpisodeRenderQueue {
             inspection: None,
             error: None,
             video_cache_notice: None,
+            warnings: Vec::new(),
             mastering,
             pcm_mastering: None,
             mastering_active: false,
@@ -358,8 +370,9 @@ impl EpisodeRenderQueue {
         let folder = self.path(id)?;
         let job = load(&folder, id)?;
         if job.status == JobState::Done {
-            let master: Master = serde_json::from_slice(&read(&folder.join("master.json"), 8192)?)
-                .map_err(json_error)?;
+            let master: Master =
+                serde_json::from_slice(&read(&folder.join("master.json"), REPORT_LIMIT)?)
+                    .map_err(json_error)?;
             if !job.mastering_matches_receipt(&master) {
                 return Err("Episode mastering report does not match the master receipt".into());
             }
@@ -526,13 +539,14 @@ impl EpisodeRenderQueue {
                         });
                     }
                 }
-                Ok((master.inspection, master.pcm_mastering))
+                Ok(master)
             });
             match completed {
-                Ok((inspection, mastering)) => {
+                Ok(master) => {
                     job.status = JobState::Done;
-                    job.inspection = Some(inspection);
-                    job.pcm_mastering = mastering;
+                    job.inspection = Some(master.inspection);
+                    job.pcm_mastering = master.pcm_mastering;
+                    job.warnings = master.warnings;
                 }
                 Err(error) => {
                     job.status = JobState::Failed;
@@ -781,7 +795,7 @@ fn render(
 
     let overlays = Overlays::new(&document, &program, size, job.burn_captions)?;
     let overlay_key = overlays.key().to_owned();
-    if let Ok(prior) = read(&master_receipt, 8192)
+    if let Ok(prior) = read(&master_receipt, REPORT_LIMIT)
         .and_then(|bytes| serde_json::from_slice::<Master>(&bytes).map_err(json_error))
     {
         // An interrupted publication can already have linked its finished file.
@@ -870,13 +884,15 @@ fn render(
                             size,
                             draft: job.draft,
                         };
-                        return tools.render_episode_dissolve(
-                            sources,
-                            chunk,
-                            overlay.as_ref(),
-                            output,
-                            cancel,
-                        );
+                        return tools
+                            .render_episode_dissolve(
+                                sources,
+                                chunk,
+                                overlay.as_ref(),
+                                output,
+                                cancel,
+                            )
+                            .map(|()| None);
                     }
                     let resolved = &program.clips[*clip];
                     let source = sources
@@ -893,7 +909,9 @@ fn render(
                         size,
                         draft: job.draft,
                     };
-                    tools.render_episode_video(source, chunk, overlay.as_ref(), output, cancel)
+                    tools
+                        .render_episode_video(source, chunk, overlay.as_ref(), output, cancel)
+                        .map(|()| None)
                 },
             ),
             Part::Sound { clip } => {
@@ -966,13 +984,26 @@ fn render(
     remove_file(&wave)?;
     let mut pcm = File::create_new(&wave).map_err(io_error)?;
     let kept = sample_at(&program, first)..sample_at(&program, end);
+    let mut warnings = Vec::new();
     for part in &parts {
         let Part::Sound { clip: index } = part else {
             continue;
         };
         let clip = &program.clips[*index];
+        let name = sound_file(*index);
+        let checkpoint: Checkpoint =
+            serde_json::from_slice(&read(&folder.join(format!("{name}.json")), 8192)?)
+                .map_err(json_error)?;
+        if let Some(missing) = checkpoint.missing_audio {
+            let start = missing.start.max(kept.start);
+            let end = missing.end.min(kept.end);
+            if start < end {
+                let recording = document.recording(&clip.clip.source.recording)?;
+                warnings.push(recording_audio_warning(&recording.path, end - start));
+            }
+        }
         copy_pcm(
-            &folder.join(sound_file(*index)),
+            &folder.join(name),
             &mut pcm,
             clip.start_sample..clip.end_sample,
             &kept,
@@ -1019,6 +1050,7 @@ fn render(
         pcm_mastering,
         overlays: overlay_key,
         video_policy: video_policy.to_owned(),
+        warnings,
     };
     write(
         &master_receipt,
@@ -1036,7 +1068,7 @@ fn checkpoint<C: FnMut() -> bool>(
     video_policy: Option<&str>,
     cancelled: &mut C,
     on_outdated: impl FnOnce(),
-    build: impl FnOnce(&Path, &mut C) -> Result<(), String>,
+    build: impl FnOnce(&Path, &mut C) -> Result<Option<Range<u64>>, String>,
 ) -> Result<(), String> {
     let output = folder.join(name);
     let receipt = folder.join(format!("{name}.json"));
@@ -1044,6 +1076,7 @@ fn checkpoint<C: FnMut() -> bool>(
         .and_then(|bytes| serde_json::from_slice::<Checkpoint>(&bytes).map_err(json_error));
     if let Ok(prior) = &prior
         && prior.video_policy.as_deref() == video_policy
+        && (video_policy.is_some() || prior.audio_checked)
         && fingerprint(&output, limit, cancelled).ok().as_ref() == Some(&prior.artifact)
     {
         return Ok(());
@@ -1056,12 +1089,14 @@ fn checkpoint<C: FnMut() -> bool>(
     }
     remove_file(&output)?;
     remove_file(&receipt)?;
-    build(&output, cancelled)?;
+    let missing_audio = build(&output, cancelled)?;
     check_cancel(cancelled)?;
     crate::export_file::sync(&output).map_err(io_error)?;
     let checkpoint = Checkpoint {
         artifact: fingerprint(&output, limit, cancelled)?,
         video_policy: video_policy.map(str::to_owned),
+        audio_checked: video_policy.is_none(),
+        missing_audio,
     };
     write(
         &receipt,
@@ -1187,7 +1222,7 @@ fn progress(
 
 fn load(path: &Path, id: &str) -> Result<EpisodeRenderJob, String> {
     let job: EpisodeRenderJob =
-        serde_json::from_slice(&read(&path.join("job.json"), 8192)?).map_err(json_error)?;
+        serde_json::from_slice(&read(&path.join("job.json"), REPORT_LIMIT)?).map_err(json_error)?;
     if let Some(options) = job.mastering {
         options.validate()?;
     }

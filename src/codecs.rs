@@ -9,6 +9,7 @@ pub(crate) mod process;
 mod prores;
 mod proxy;
 mod recording;
+pub(crate) use recording::{missing_recording_audio, recording_audio_warning};
 mod recording_preview;
 pub use encode::Mp4Options;
 pub use prores::{ProResOptions, ProResProfile};

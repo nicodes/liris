@@ -196,6 +196,7 @@ fn episode_render_resumes_verified_originals_without_replacing_output() {
     ]);
     let rendered = workspace.ok(&["run-episode-render", project, id]);
     let job = &rendered["job"];
+    assert!(job.get("warnings").is_none(), "{job}");
     assert_eq!(job["status"], "done", "{job}");
     assert_eq!(job["revision"], 7);
     assert_eq!(job["inspection"]["frames"], 60);

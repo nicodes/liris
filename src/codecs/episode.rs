@@ -20,7 +20,7 @@ use crate::{
 use super::{
     CodecTools,
     process::{Scratch, io_error},
-    recording::RecordingColor,
+    recording::{RecordingColor, missing_recording_audio},
 };
 
 mod dissolve;
@@ -42,6 +42,7 @@ pub(crate) struct EpisodeSource {
     identity: Metadata,
     origin_us: i64,
     picture: DissolvePicture,
+    audio_end_sample: Option<i64>,
 }
 
 /// What a dissolve needs to know of the pictures of a recording.
@@ -125,6 +126,7 @@ impl EpisodeSource {
             saved: source.clone(),
             identity,
             origin_us: probed.start_time_us,
+            audio_end_sample: probed.audio_end_sample,
             picture: DissolvePicture::new(source, probed),
         };
         source.check()?;
@@ -150,6 +152,7 @@ impl EpisodeSource {
             identity: self.identity.clone(),
             origin_us: self.origin_us,
             picture: self.picture.clone(),
+            audio_end_sample: self.audio_end_sample,
         })
     }
 
@@ -415,7 +418,7 @@ impl CodecTools {
         clip: &ResolvedEpisodeClip,
         output: &Path,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Range<u64>>, String> {
         let count = clip.end_sample - clip.start_sample;
         let max_bytes = count
             .checked_mul(4)
@@ -427,6 +430,7 @@ impl CodecTools {
                 .create_new(true)
                 .open(output)
                 .and_then(|file| file.set_len(max_bytes))
+                .map(|()| None)
                 .map_err(io_error);
         };
         if !(8_000..=192_000).contains(&audio.sample_rate) || audio.channels > 8 {
@@ -451,7 +455,17 @@ impl CodecTools {
             "asettb=1/sr,atrim=start_pts={input},asetpts=PTS-({input}),aresample={EPISODE_SAMPLE_RATE}:ochl=stereo:async=1:min_hard_comp=0.000021:first_pts=0,asetpts=PTS+({aligned}),atrim=start_pts={start}:end_pts={end},asetpts=PTS-STARTPTS",
         );
         let speed = speed(clip);
-        if speed.numerator != speed.denominator {
+        let retimed = speed.numerator != speed.denominator;
+        let measure_source = retimed
+            && source
+                .audio_end_sample
+                .is_some_and(|end| i128::from(end) > start);
+        if retimed {
+            if measure_source {
+                // Count samples before atempo, which can shorten even a complete decode.
+                filters
+                    .push_str(",astats=measure_perchannel=none:measure_overall=Number_of_samples");
+            }
             let mut tempo = f64::from(speed.numerator) / f64::from(speed.denominator);
             while tempo > 2.0 {
                 filters.push_str(",atempo=2");
@@ -466,6 +480,9 @@ impl CodecTools {
         filters.push_str(&format!(",atrim=end_sample={count}"));
         let scratch = Scratch::with_timeout(LONG_TIMEOUT)?;
         let mut command = self.recording_decoder(seek);
+        if measure_source {
+            command.args(["-v", "info", "-nostats"]);
+        }
         command
             .arg("-map")
             .arg(format!("0:{stream_index}"))
@@ -489,10 +506,43 @@ impl CodecTools {
         )?;
         source.check()?;
         let pcm = File::options().write(true).open(output).map_err(io_error)?;
-        if !pcm.metadata().map_err(io_error)?.len().is_multiple_of(4) {
+        let bytes = pcm.metadata().map_err(io_error)?.len();
+        if !bytes.is_multiple_of(4) {
             return Err("Episode audio produced a partial stereo sample".into());
         }
-        pcm.set_len(max_bytes).map_err(io_error)
+        let decoded = bytes / 4;
+        let missing = if decoded == count {
+            None
+        } else {
+            let source_decoded = if measure_source {
+                let log = fs::read(scratch.path("stderr.log")).map_err(io_error)?;
+                String::from_utf8_lossy(&log)
+                    .lines()
+                    .rev()
+                    .find_map(|line| {
+                        let (prefix, value) = line.split_once("Number of samples: ")?;
+                        if prefix.starts_with("[Parsed_astats_") {
+                            value.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+            } else {
+                Some(decoded)
+            };
+            source_decoded.and_then(|samples| {
+                let missing = missing_recording_audio(start..end, source.audio_end_sample, samples);
+                let output_missing = (i128::from(missing) * i128::from(speed.denominator)
+                    / i128::from(speed.numerator)) as u64;
+                let missing = output_missing.min(count - decoded);
+                (missing > 0).then(|| {
+                    let first = clip.start_sample + decoded;
+                    first..first + missing
+                })
+            })
+        };
+        pcm.set_len(max_bytes).map_err(io_error)?;
+        Ok(missing)
     }
 
     pub(crate) fn mux_episode(

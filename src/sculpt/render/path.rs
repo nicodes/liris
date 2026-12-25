@@ -25,6 +25,7 @@ use crate::{
 
 const MAX_CAMERA_SAMPLES: u64 = 4_194_304;
 const OFFLINE_CAMERA_SAMPLES: u64 = 8_388_608;
+const MAX_SAMPLES: u32 = 64;
 const SUBTILE_WIDTH: u32 = TILE_WIDTH / 2;
 const SUBTILE_HEIGHT: u32 = TILE_HEIGHT / 2;
 const OFFLINE_SUBTILE_WORK: u64 = 16_000_000;
@@ -114,15 +115,33 @@ impl SculptPathOptions {
         } else {
             MAX_CAMERA_SAMPLES
         };
-        if !(1..=64).contains(&self.samples)
-            || self.bounces > MAX_BOUNCES
-            || !(-8.0..=8.0).contains(&self.exposure)
-            || u64::from(self.camera.width)
-                * u64::from(self.camera.height)
-                * u64::from(self.samples)
-                > budget
-        {
-            return Err("Sculpt path render exceeds its sample, bounce, exposure or total pixel-sample limit".into());
+        let pixels = u64::from(self.camera.width) * u64::from(self.camera.height);
+        let max_samples = (budget / pixels).min(u64::from(MAX_SAMPLES));
+        if !(1..=MAX_SAMPLES).contains(&self.samples) {
+            return Err(format!(
+                "Sculpt path render samples is {}; allowed range is 1 to {MAX_SAMPLES}. Set samples to {} for this image size.",
+                self.samples,
+                u64::from(self.samples).clamp(1, max_samples),
+            ));
+        }
+        if self.bounces > MAX_BOUNCES {
+            return Err(format!(
+                "Sculpt path render bounces is {}; maximum is {MAX_BOUNCES}. Set bounces to {MAX_BOUNCES}.",
+                self.bounces,
+            ));
+        }
+        if !(-8.0..=8.0).contains(&self.exposure) {
+            return Err(format!(
+                "Sculpt path render exposure is {}; allowed range is -8 to 8. Set exposure to 0.",
+                self.exposure,
+            ));
+        }
+        let camera_samples = pixels * u64::from(self.samples);
+        if camera_samples > budget {
+            return Err(format!(
+                "Sculpt path render needs {camera_samples} camera samples ({} × {} pixels × {} samples per pixel); the limit is {budget}. Set samples to {max_samples} for this image size.",
+                self.camera.width, self.camera.height, self.samples,
+            ));
         }
         Ok(())
     }
@@ -1026,6 +1045,42 @@ fn render_subtiles(
 #[cfg(test)]
 mod offline_tests {
     use super::*;
+
+    #[test]
+    fn cli_diagnostic_for_path_render_limits_gives_a_valid_sample_count() {
+        let mut options = SculptPathOptions {
+            camera: SculptRenderOptions {
+                width: 1920,
+                height: 1080,
+                ..Default::default()
+            },
+            samples: 8,
+            ..Default::default()
+        };
+        let error = options.validate().unwrap_err();
+        assert!(error.contains("16588800 camera samples"), "{error}");
+        assert!(error.contains("limit is 4194304"), "{error}");
+        assert!(error.contains("Set samples to 2"), "{error}");
+        options.offline = true;
+        let error = options.validate().unwrap_err();
+        assert!(error.contains("limit is 8388608"), "{error}");
+        assert!(error.contains("Set samples to 4"), "{error}");
+        options.samples = 4;
+        assert!(options.validate().is_ok());
+        options.samples = 65;
+        assert!(options.validate().unwrap_err().contains("range is 1 to 64"));
+        options.samples = 4;
+        options.bounces = 5;
+        assert!(options.validate().unwrap_err().contains("Set bounces to 4"));
+        options.bounces = 4;
+        options.exposure = -9.0;
+        assert!(
+            options
+                .validate()
+                .unwrap_err()
+                .contains("Set exposure to 0")
+        );
+    }
 
     #[test]
     fn dense_tile_accounts_for_each_complete_subtile_under_the_cumulative_limit() {

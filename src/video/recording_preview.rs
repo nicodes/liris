@@ -72,11 +72,17 @@ impl Preview {
                 "png":STANDARD.encode(picture.png), "timestamp":picture.timestamp,
                 "time_base":picture.time_base, "width":picture.width, "height":picture.height,
             })),
-            "sound":self.sound.map(|sound| json!({
-                "wav":STANDARD.encode(sound.wav), "start_sample":sound.start_sample,
-                "source_start_sample":self.source_start_sample,
-                "sample_count":sound.sample_count, "sample_rate":RECORDING_PREVIEW_RATE, "channels":2,
-            })),
+            "sound":self.sound.map(|sound| {
+                let mut report = json!({
+                    "wav":STANDARD.encode(sound.wav), "start_sample":sound.start_sample,
+                    "source_start_sample":self.source_start_sample,
+                    "sample_count":sound.sample_count, "sample_rate":RECORDING_PREVIEW_RATE, "channels":2,
+                });
+                if let Some(warning) = sound.warning {
+                    report["warning"] = json!(warning);
+                }
+                report
+            }),
         })
     }
 }
@@ -171,7 +177,11 @@ pub(crate) fn run(args: &[String]) -> Result<Option<Value>> {
         Output::Json => Ok(Some(preview.json())),
         Output::Png => write_binary_stdout(&preview.picture.ok_or("Recording has no picture")?.png),
         Output::Wav => {
-            write_binary_stdout(&preview.sound.ok_or("Recording has no audio stream")?.wav)
+            let sound = preview.sound.ok_or("Recording has no audio stream")?;
+            if let Some(warning) = sound.warning {
+                eprintln!("{warning}");
+            }
+            write_binary_stdout(&sound.wav)
         }
     }
 }

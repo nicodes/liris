@@ -99,6 +99,7 @@ impl Fixture {
                 sample_rate: 48_000,
                 channels: 2,
             }),
+            audio_end_sample: None,
         };
         self.cache
             .write_json(

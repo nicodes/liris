@@ -192,7 +192,7 @@ impl CodecTools {
         [input_anchor, output_anchor]: [i64; 2],
         samples: Range<i64>,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<RecordingSound, String> {
+    ) -> Result<(RecordingSound, u32), String> {
         let scratch = Scratch::new()?;
         let pcm = scratch.path("sound.pcm");
         let count = u32::try_from(samples.end - samples.start)
@@ -225,14 +225,19 @@ impl CodecTools {
         if !pcm.len().is_multiple_of(4) || pcm.len() as u64 > byte_count {
             return Err("Invalid preview audio sample count".into());
         }
+        let decoded_samples = (pcm.len() / 4) as u32;
         // A track can finish before the picture. Preserve the requested clock,
         // including the silent remainder of its container interval.
         pcm.resize(byte_count as usize, 0);
-        Ok(RecordingSound {
-            wav: crate::audio::recording_pcm16_wav(RECORDING_PREVIEW_RATE, 2, count, &pcm)?,
-            start_sample: samples.start,
-            sample_count: count,
-        })
+        Ok((
+            RecordingSound {
+                wav: crate::audio::recording_pcm16_wav(RECORDING_PREVIEW_RATE, 2, count, &pcm)?,
+                start_sample: samples.start,
+                sample_count: count,
+                warning: None,
+            },
+            decoded_samples,
+        ))
     }
 }
 
