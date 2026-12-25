@@ -5,8 +5,8 @@ use super::{ClipPlacement, open_tests::encode};
 use crate::{Document, ProjectEdit, ProjectFile, SculptRenderOptions};
 
 #[derive(Default)]
-struct File {
-    root: Value,
+pub(super) struct File {
+    pub(super) root: Value,
     bin: Vec<u8>,
     views: Vec<Value>,
     accessors: Vec<Value>,
@@ -34,7 +34,7 @@ impl File {
         self.add(kind, 5126, N, 4, &data)
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    pub(super) fn finish(mut self) -> Vec<u8> {
         self.root["asset"] = json!({"version":"2.0"});
         self.root["accessors"] = json!(self.accessors);
         self.root["bufferViews"] = json!(self.views);
@@ -81,7 +81,7 @@ fn kick(file: &mut File, name: &str, knee: usize, interpolation: &str) -> Value 
         "samplers":[{"input":times,"output":values,"interpolation":interpolation}]})
 }
 
-fn bind(file: &mut File, scale: f32) -> usize {
+pub(super) fn bind(file: &mut File, scale: f32) -> usize {
     let matrix = |y: f32| {
         let mut m = [0.0; 16];
         for axis in [0, 5, 10] {
@@ -94,7 +94,7 @@ fn bind(file: &mut File, scale: f32) -> usize {
     file.floats("MAT4", &[matrix(0.0), matrix(1.0)])
 }
 
-fn leg_with(change: impl FnOnce(&mut File)) -> Vec<u8> {
+pub(super) fn leg_with(change: impl FnOnce(&mut File)) -> Vec<u8> {
     let mut file = File::default();
     let mut thigh = strip(&mut file, 0.0, 1.0, [0, 1]);
     let mut shin = strip(&mut file, 1.0, 2.0, [1, 1]);
@@ -134,13 +134,13 @@ fn motion(name: &str, bone: &str, interpolation: &str) -> Vec<u8> {
     file.finish()
 }
 
-fn pose(document: &mut Document, operations: Value) -> Result<(), String> {
+pub(super) fn pose(document: &mut Document, operations: Value) -> Result<(), String> {
     let edit = json!({"object":"leg","operations":operations,
         "expected_asset":document.sculpt_base_asset("leg").unwrap()});
     document.edit(&[json!({"op":"sculpt_rig","edit":edit})])
 }
 
-fn bounds(document: &Document, id: &str) -> [[f64; 3]; 2] {
+pub(super) fn bounds(document: &Document, id: &str) -> [[f64; 3]; 2] {
     document
         .with_sculpt_evaluation(|scene| {
             let scene = scene.inspect_sculpt_scene()?;
@@ -151,7 +151,7 @@ fn bounds(document: &Document, id: &str) -> [[f64; 3]; 2] {
         .unwrap()
 }
 
-fn assert_near(found: [[f64; 3]; 2], expected: [[f64; 3]; 2]) {
+pub(super) fn assert_near(found: [[f64; 3]; 2], expected: [[f64; 3]; 2]) {
     let near = found
         .iter()
         .flatten()
@@ -209,9 +209,7 @@ fn sculpt_opens_a_character_with_its_weights_clips_and_carried_parts() {
         document.render_mesh_png(&options).unwrap()
     );
 
-    // An export has the pose, and a pose on top of the clip adds to it.
-    let again = Document::from_glb(&document.export_scene_glb(None).unwrap().bytes).unwrap();
-    assert_near(bounds(&again, "leg"), bounds(&document, "leg"));
+    // A pose on top of the clip adds to it.
     let half = std::f64::consts::FRAC_1_SQRT_2;
     pose(
         &mut document,

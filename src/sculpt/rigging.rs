@@ -1,5 +1,6 @@
 //! Object-local joint hierarchies and non-destructive Sculpt skinning.
 pub(super) mod data;
+pub(super) mod export;
 mod pose;
 mod skin;
 
@@ -307,6 +308,15 @@ impl Rig {
         &self.clips
     }
 
+    /// The number of IK constraints that are on.
+    pub(super) fn chains(&self) -> usize {
+        self.ik.iter().filter(|chain| chain.enabled).count()
+    }
+
+    pub(super) fn limits(&self) -> usize {
+        self.limits.len()
+    }
+
     /// Adds a clip, or replaces the clip with the same name.
     pub(super) fn add_clip(&mut self, clip: RigClip) {
         if let Some(shown) = self.clip.as_mut().filter(|shown| shown.clip == clip.name) {
@@ -545,17 +555,19 @@ impl Rig {
                     ..
                 }
             )
-        }) || self.binding.is_some()
-            && (self.clip.is_some()
-                || self
-                    .poses
-                    .values()
-                    .any(|pose| *pose != SculptPose::default())
-                || self.ik.iter().any(|constraint| constraint.enabled)
-                || self.limits.values().any(|limit| {
-                    limit.minimum_degrees.iter().any(|value| *value > 0.0)
-                        || limit.maximum_degrees.iter().any(|value| *value < 0.0)
-                }))
+        }) || self.binding.is_some() && (self.clip.is_some() || self.has_own_pose())
+    }
+
+    /// Whether a pose, IK or a limit turns a bone, apart from the clips.
+    fn has_own_pose(&self) -> bool {
+        self.poses
+            .values()
+            .any(|pose| *pose != SculptPose::default())
+            || self.ik.iter().any(|constraint| constraint.enabled)
+            || self.limits.values().any(|limit| {
+                limit.minimum_degrees.iter().any(|value| *value > 0.0)
+                    || limit.maximum_degrees.iter().any(|value| *value < 0.0)
+            })
     }
 }
 
@@ -769,7 +781,7 @@ impl Document {
         self.validate_sculpt_attachments()
     }
 
-    pub(super) fn sculpt_rig(&self, object: &str) -> Result<&Rig, String> {
+    pub(in crate::sculpt) fn sculpt_rig(&self, object: &str) -> Result<&Rig, String> {
         self.sculpt_object_state(object)?
             .rig
             .as_deref()

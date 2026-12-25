@@ -502,8 +502,9 @@ pub(super) fn glb_help() -> Value {
         "media_type":GLB_MEDIA_TYPE,
         "maximum_output_bytes":liris::GLB_MAX_BYTES,
         "atlas_limits":{"pictures":ATLAS_PICTURES,"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432,"includes_all_maps":true},
-        "file_response":["revision","output","bytes","format","left_out"],
+        "file_response":["revision","output","bytes","format","characters","left_out"],
         "left_out":LEFT_OUT,
+        "characters":CHARACTERS,
         "scope":"Exports transformed mesh geometry with material groups and embedded PNG atlases. Base-color alpha is baked over the fallback material color for opaque output. Roughness and metallic are exported as linear data in the green and blue channels of a packed PNG when a scalar channel is present.",
         "formats":"A .glb filename selects binary glTF. Raw stdout defaults to OBJ. Use --format glb with - for binary glTF on stdout. Existing destinations are protected."
     })
@@ -517,9 +518,10 @@ pub(super) fn scene_glb_help() -> Value {
         "maximum_output_bytes":liris::GLB_MAX_BYTES,
         "maximum_metadata_bytes":2 * 1024 * 1024,
         "atlas_limits":{"pictures":ATLAS_PICTURES,"maximum_side_pixels":8192,"maximum_total_pixels":33_554_432},
-        "file_response":["revision","output","bytes","format","scene","left_out"],
+        "file_response":["revision","output","bytes","format","scene","characters","left_out"],
         "left_out":LEFT_OUT,
-        "scope":"Exports visible objects and their hierarchy as static Y-up geometry in meters. Object modifiers and rig deformation are baked. Use --frame to bake one exact animation frame. Hidden evaluator operands are excluded from geometry. Embedded textures include composited base color and packed roughness and metallic. The scene summary counts omitted tangent normal and ambient occlusion maps. Cameras, lighting, animation tracks and editable texture layers stay in the native project."
+        "characters":CHARACTERS,
+        "scope":"Exports visible objects and their hierarchy in Y-up meters. Characters keep their skeletons and clips, and an object on a bone hangs from that bone. Object modifiers are baked. Use --frame to bake one exact animation frame, without skeletons. Hidden evaluator operands are excluded from geometry. Embedded textures include composited base color and packed roughness and metallic. The scene summary counts omitted tangent normal and ambient occlusion maps. Cameras, lighting, animation tracks and editable texture layers stay in the native project."
     })
 }
 
@@ -544,14 +546,15 @@ pub(super) fn export_scene_glb(snapshot: &Snapshot, args: &[String]) -> Result<O
     let (bytes, summary) = snapshot
         .write_scene_glb(path, frame)
         .map_err(|error| error.to_string())?;
+    let kind = if frame.is_some() {
+        SculptExportKind::SceneGlbFrame
+    } else {
+        SculptExportKind::SceneGlb
+    };
     let result = json!({
         "revision":snapshot.revision,"output":target,"bytes":bytes,"format":"glb","scene":summary
     });
-    Ok(Some(with_left_out(
-        result,
-        snapshot,
-        SculptExportKind::SceneGlb,
-    )))
+    with_left_out(result, snapshot, kind).map(Some)
 }
 
 pub(super) fn animated_glb_help() -> Value {
@@ -683,7 +686,7 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
             .write_usd(path)
             .map_err(|error| error.to_string())?;
         let result = json!({"revision":snapshot.revision,"output":target,"bytes":bytes,"format":format,"assets":assets});
-        return Ok(Some(with_left_out(result, snapshot, SculptExportKind::Usd)));
+        return with_left_out(result, snapshot, SculptExportKind::Usd).map(Some);
     }
     let (written, kind) = match format {
         "glb" => (snapshot.write_glb(path), SculptExportKind::Glb),
@@ -695,17 +698,21 @@ pub(super) fn export(snapshot: &Snapshot, args: &[String]) -> Result<Option<Valu
     if format != "obj" {
         result["format"] = json!(format);
     }
-    Ok(Some(with_left_out(result, snapshot, kind)))
+    with_left_out(result, snapshot, kind).map(Some)
 }
 
 const LEFT_OUT: &str = "The answer has left_out if the file does not have a part of the model, for example its bones, clips or other objects. These parts stay in the project.";
+const CHARACTERS: &str = "A character keeps its skeleton, weights and clips. The file has the rest pose, and the names of the object, the bones, the clips and the materials. A clip keeps its own keys. A bone that IK or a rotation limit moves gets keys at the frame rate of the project, or 30 in each second without a timeline. A pose that you made by hand becomes one more clip. The answer lists each character with the number of its bones and clips, and pose_clip is the name of that clip. An enabled modifier, a mirrored or skewed transform, or a mesh that is not bound keeps the skeleton out of the file. Then the file has the posed mesh, and left_out gives the reason.";
 
-fn with_left_out(mut result: Value, snapshot: &Snapshot, kind: SculptExportKind) -> Value {
-    let left_out = snapshot.document.sculpt_left_out(kind);
+fn with_left_out(mut result: Value, snapshot: &Snapshot, kind: SculptExportKind) -> Result<Value> {
+    let (characters, left_out) = snapshot.document.sculpt_left_out(kind)?;
+    if !characters.is_empty() {
+        result["characters"] = json!(characters);
+    }
     if !left_out.is_empty() {
         result["left_out"] = json!(left_out);
     }
-    result
+    Ok(result)
 }
 
 pub(super) const CAMERA_POSE_SYNTAX: &str = "NAME [--projection ortho|perspective] [--yaw DEGREES] [--pitch DEGREES] [--zoom FACTOR] [--target X,Y,Z] [--distance RADII] | [--from X,Y,Z] [--look-at X,Y,Z] [--fov DEGREES]";

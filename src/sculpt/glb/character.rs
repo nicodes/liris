@@ -75,7 +75,7 @@ pub(super) fn clean_name(name: Option<&str>) -> Option<String> {
 /// The position, rotation and scale of a bone node.
 fn rest_pose(node: &Node) -> Result<SculptPose, String> {
     let pose = if node.matrix.is_some() {
-        decompose(read_local_transform(node)?)?
+        SculptPose::from_matrix(read_local_transform(node)?).ok_or("a bone has a skewed matrix. Apply the scale of the armature in the modelling program and export again")?
     } else {
         SculptPose {
             translation: node.translation.unwrap_or([0.0; 3]),
@@ -87,58 +87,6 @@ fn rest_pose(node: &Node) -> Result<SculptPose, String> {
         "a bone needs a positive scale and no skew. Apply the scale of the armature in the modelling program and export again".to_string()
     })?;
     Ok(pose)
-}
-
-fn decompose(matrix: SceneTransform) -> Result<SculptPose, String> {
-    let column = |index: usize| matrix.0.map(|row| row[index]);
-    let mut scale: [f64; 3] =
-        std::array::from_fn(|axis| column(axis).iter().map(|v| v * v).sum::<f64>().sqrt());
-    if matrix.mirrors() {
-        scale = scale.map(|value| -value);
-    }
-    let m: [[f64; 3]; 3] =
-        std::array::from_fn(|row| std::array::from_fn(|axis| matrix.0[row][axis] / scale[axis]));
-    let trace = m[0][0] + m[1][1] + m[2][2];
-    let rotation = if trace > 0.0 {
-        [
-            m[2][1] - m[1][2],
-            m[0][2] - m[2][0],
-            m[1][0] - m[0][1],
-            1.0 + trace,
-        ]
-    } else {
-        let i = (0..3).fold(0, |best, axis| {
-            if m[axis][axis] > m[best][best] {
-                axis
-            } else {
-                best
-            }
-        });
-        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-        let mut value = [0.0; 4];
-        value[i] = 1.0 + m[i][i] - m[j][j] - m[k][k];
-        value[j] = m[j][i] + m[i][j];
-        value[k] = m[k][i] + m[i][k];
-        value[3] = m[k][j] - m[j][k];
-        value
-    };
-    let pose = SculptPose {
-        translation: column(3),
-        rotation_xyzw: unit(rotation)?,
-        scale,
-    };
-    let again = pose.matrix_from_unit_pose();
-    let size = scale
-        .iter()
-        .fold(0.0_f64, |size, value| size.max(value.abs()));
-    let same = (0..3).all(|row| {
-        (0..3).all(|axis| (again.0[row][axis] - matrix.0[row][axis]).abs() <= 1e-4 * size)
-    });
-    if same {
-        Ok(pose)
-    } else {
-        Err("a bone has a skewed matrix. Apply the scale of the armature in the modelling program and export again".into())
-    }
 }
 
 /// Finds the characters of a scene. Skins that share a joint are one character.
@@ -331,7 +279,7 @@ fn character(
                 });
             let key = (*joint, bind.0.map(|row| row.map(f64::to_bits)));
             let slot = *slot_of.entry(key).or_insert_with(|| {
-                bind_differs |= moves(worlds[joint].compose(bind));
+                bind_differs |= worlds[joint].compose(bind).moves();
                 slots.push(SkinSlot {
                     bone: ids[joint].clone(),
                     bind,
@@ -367,17 +315,6 @@ fn character(
             .collect(),
         name,
     })
-}
-
-/// Whether a matrix moves a point of the mesh by more than rounding.
-fn moves(matrix: SceneTransform) -> bool {
-    let identity = SceneTransform::default();
-    matrix
-        .0
-        .iter()
-        .flatten()
-        .zip(identity.0.iter().flatten())
-        .any(|(value, still)| (value - still).abs() > 1e-4)
 }
 
 /// The weights of a primitive, as slots of the character.
@@ -639,9 +576,7 @@ pub(super) fn clips(
             }
             let tracks: Vec<_> = tracks
                 .into_values()
-                .filter(|track| {
-                    track.translation.is_some() || track.rotation.is_some() || track.scale.is_some()
-                })
+                .filter(ClipTrack::moves)
                 .collect();
             let base = clean_name(animation.name.as_deref())
                 .map(|name| clip_text(&name, 120).to_owned())

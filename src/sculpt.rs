@@ -26,7 +26,7 @@ pub mod geometry;
 mod glb;
 mod left_out;
 pub mod lighting;
-pub use left_out::SculptExportKind;
+pub use left_out::{ExportedCharacter as SculptExportedCharacter, SculptExportKind};
 mod mesh_map;
 pub use mesh_map::{
     MeshMapPlacement, SCULPT_MESH_MAP_MAX_BYTES, SCULPT_MESH_MAP_MAX_COUNT,

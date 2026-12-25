@@ -147,6 +147,10 @@ impl<const N: usize> Keys<N> {
 }
 
 impl ClipTrack {
+    pub fn moves(&self) -> bool {
+        self.translation.is_some() || self.rotation.is_some() || self.scale.is_some()
+    }
+
     /// The pose at a time. A part that the clip does not move stays at `rest`.
     pub fn pose(&self, time: f64, rest: SculptPose) -> Result<SculptPose, String> {
         let mut pose = rest;
