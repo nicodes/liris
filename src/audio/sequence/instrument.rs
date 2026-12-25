@@ -155,10 +155,14 @@ pub(in crate::audio) struct SampleSource {
 }
 
 impl SampleSource {
-    pub(super) fn set_controls(&mut self, settings: BeatSampleOptions) -> Result<(), String> {
-        if settings.is_zone() {
-            return Err("these controls belong to the sample without a zone; attach the file again to change a zone".into());
+    pub(super) fn set_controls(&mut self, mut settings: BeatSampleOptions) -> Result<(), String> {
+        if settings.keys.is_some() && settings.keys != self.options.keys
+            || settings.velocities.is_some() && settings.velocities != self.options.velocities
+        {
+            return Err("Attach the sample file again to change its key or velocity range".into());
         }
+        settings.keys = self.options.keys;
+        settings.velocities = self.options.velocities;
         self.options = settings;
         Ok(())
     }
