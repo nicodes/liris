@@ -22,6 +22,8 @@ pub(crate) struct Metadata {
     pub video_stream_index: u32,
     pub video_pts_bounds: Option<(i64, i64)>,
     pub audio: Option<RecordingAudio>,
+    /// The declared end of the audio stream on the absolute 48 kHz clock.
+    pub audio_end_sample: Option<i64>,
     pub color: RecordingColor,
     /// Whether the pictures have transparent parts, as in ProRes 4444 with alpha.
     pub alpha: bool,
@@ -184,6 +186,25 @@ struct SideData {
     rotation: Option<i16>,
 }
 
+impl Stream {
+    fn end_pts(&self) -> Option<i64> {
+        let duration = self.duration_ts?.try_into().ok()?;
+        self.start_pts?.checked_add_unsigned(duration)
+    }
+
+    fn audio_end_sample(&self) -> Option<i64> {
+        let base = rational(&self.time_base).ok()?;
+        let ticks = i128::from(self.end_pts()?)
+            * i128::from(base.numerator)
+            * i128::from(crate::recordings::RECORDING_PREVIEW_RATE);
+        let denominator = i128::from(base.denominator);
+        i64::try_from(
+            ticks.div_euclid(denominator) + i128::from(ticks.rem_euclid(denominator) != 0),
+        )
+        .ok()
+    }
+}
+
 impl CodecTools {
     pub(crate) fn transcription_wav(
         &self,
@@ -291,10 +312,11 @@ impl CodecTools {
                         .is_none_or(|flags| flags.attached_pic == 0)
             })
             .ok_or("Recording has no video stream")?;
-        let audio = parsed
+        let audio_stream = parsed
             .streams
             .iter()
-            .find(|stream| stream.codec_type == "audio")
+            .find(|stream| stream.codec_type == "audio");
+        let audio = audio_stream
             .map(|stream| -> Result<RecordingAudio, String> {
                 Ok(RecordingAudio {
                     stream_index: stream.index,
@@ -337,6 +359,7 @@ impl CodecTools {
                 },
             ),
             audio,
+            audio_end_sample: audio_stream.and_then(Stream::audio_end_sample),
             alpha: video.pix_fmt.as_deref().is_some_and(has_alpha),
             color: RecordingColor {
                 aspect_ratio: video.sample_aspect_ratio.clone(),
@@ -347,6 +370,53 @@ impl CodecTools {
                 transfer: video.color_transfer.clone(),
             },
         })
+    }
+}
+
+pub(crate) fn missing_recording_audio(
+    requested: std::ops::Range<i128>,
+    declared_end: Option<i64>,
+    decoded_samples: u64,
+) -> u64 {
+    let Some(declared_end) = declared_end else {
+        return 0;
+    };
+    let expected_end = requested.end.min(i128::from(declared_end));
+    let actual_end = requested.start + i128::from(decoded_samples);
+    let missing = expected_end.saturating_sub(actual_end);
+    // Ignore at most 1 ms of trim and resampling drift.
+    if missing <= i128::from(crate::recordings::RECORDING_PREVIEW_RATE / 1000) {
+        0
+    } else {
+        u64::try_from(missing).unwrap_or(u64::MAX)
+    }
+}
+
+pub(crate) fn recording_audio_warning(path: &str, samples: u64) -> String {
+    let seconds = samples as f64 / f64::from(crate::recordings::RECORDING_PREVIEW_RATE);
+    format!(
+        "Recording {path:?} is missing {seconds:.3} seconds of audio declared by the file. Added silence."
+    )
+}
+
+#[cfg(test)]
+mod audio_duration_tests {
+    use super::missing_recording_audio;
+
+    #[test]
+    fn cli_diagnostic_only_warns_for_missing_declared_samples() {
+        assert_eq!(missing_recording_audio(0..96_000, Some(48_000), 48_000), 0);
+        assert_eq!(missing_recording_audio(48_000..96_000, Some(48_000), 0), 0);
+        assert_eq!(missing_recording_audio(0..96_000, None, 0), 0);
+        assert_eq!(missing_recording_audio(0..96_000, Some(48_000), 47_999), 0);
+        assert_eq!(
+            missing_recording_audio(-24_000..72_000, Some(48_000), 48_000),
+            24_000
+        );
+        assert_eq!(
+            missing_recording_audio(0..48_000, Some(96_000), 12_000),
+            36_000
+        );
     }
 }
 

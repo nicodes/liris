@@ -100,6 +100,7 @@ pub struct RecordingSound {
     pub wav: Vec<u8>,
     pub start_sample: i64,
     pub sample_count: u32,
+    pub warning: Option<String>,
 }
 
 impl RecordingSound {
@@ -131,6 +132,7 @@ pub struct RecordingReader {
     origin: i64,
     source_origin: i64,
     source_time_base: RecordingRational,
+    audio_end_sample: Option<i64>,
 }
 
 impl RecordingRoot {
@@ -201,6 +203,7 @@ impl RecordingRoot {
             origin: probed.start_time_us,
             source_origin: probed.start_time_us,
             source_time_base: source.time_base,
+            audio_end_sample: probed.audio_end_sample,
         };
         reader.check()?;
         Ok(reader)
@@ -239,6 +242,7 @@ impl RecordingReader {
             origin: proxy.origin_us,
             source_origin: proxy.source_origin_us,
             source_time_base: source.time_base,
+            audio_end_sample: proxy.audio_end_sample,
         };
         reader.check()?;
         Ok(reader)
@@ -375,7 +379,7 @@ impl RecordingReader {
             bounded(anchor * (input_rate / common_rate))?,
             bounded(anchor * (rate / common_rate))?,
         ];
-        let sound = self.tools.recording_sound(
+        let (mut sound, decoded_samples) = self.tools.recording_sound(
             &mut self.file,
             audio.stream_index,
             seek,
@@ -384,6 +388,13 @@ impl RecordingReader {
             cancelled,
         )?;
         self.check()?;
+        let missing = crate::codecs::missing_recording_audio(
+            i128::from(begin)..i128::from(end),
+            self.audio_end_sample,
+            u64::from(decoded_samples),
+        );
+        sound.warning = (missing > 0)
+            .then(|| crate::codecs::recording_audio_warning(&self.source.path, missing));
         Ok(Some(sound))
     }
 

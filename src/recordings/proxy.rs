@@ -49,6 +49,8 @@ pub struct ProxyMetadata {
     pub fps: RecordingRational,
     pub video_stream_index: u32,
     pub audio: Option<RecordingAudio>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) audio_end_sample: Option<i64>,
 }
 
 /// Keep this handle for the lifetime of the seek or playback session.
@@ -414,6 +416,7 @@ impl ProxyCache {
             fps: decoded.fps,
             video_stream_index: decoded.video_stream_index,
             audio: decoded.audio,
+            audio_end_sample: decoded.audio_end_sample,
         };
         let entry = Entry::new(job, source, proxy);
         if !proxy_matches(&entry.source, &entry.proxy) {
