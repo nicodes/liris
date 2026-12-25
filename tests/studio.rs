@@ -14011,6 +14011,75 @@ fn beats_two_studio_upload_and_batch_share_revision_and_instrument_state() {
     );
 }
 
+#[test]
+fn studio_saves_controls_for_a_zoned_primary_sample() {
+    let workspace = Workspace::new();
+    workspace.new_project("main.json");
+    for (file, channels, rate, keys) in [
+        ("primary.wav", 1, 48_000, "36:47"),
+        ("middle.wav", 2, 48_000, "48:59"),
+        ("upper.wav", 1, 44_100, "60:71"),
+    ] {
+        fs::write(workspace.0.join(file), support::pulse_wav(channels, rate)).unwrap();
+        let output = workspace
+            .liris()
+            .args([
+                "audio",
+                "set-beat-sample",
+                "main.json",
+                "keys",
+                file,
+                "--keys",
+                keys,
+                "--velocities",
+                "0.25:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let studio = workspace.serve(&["main.json"]);
+    let state = studio.get("/state").json();
+    let revision = state["revision"].as_u64().unwrap();
+    let instrument = |state: Value| state["audio"]["sequence"]["instruments"]["keys"].clone();
+    let before = instrument(state);
+    assert_eq!(before["source"]["keys"], json!([36, 47]));
+    assert_eq!(before["source"]["velocities"], json!([0.25, 1.0]));
+    assert_eq!(before["zones"].as_array().unwrap().len(), 2);
+
+    // Submit the same controls as the Studio form, including its stored ranges.
+    let mut expected = before.clone();
+    expected["source"]["name"] = json!("Renamed sample");
+    expected["source"]["root_key"] = json!(42);
+    expected["source"]["playback"] = json!("gate");
+    let mut options = expected["source"].clone();
+    for field in ["asset", "sample_rate", "frames"] {
+        options.as_object_mut().unwrap().remove(field);
+    }
+    let save = |revision, options| {
+        studio.post("/apply", json!({
+        "revision":revision,"changes":[{"op":"set_beat_sample_controls","voice":"keys","options":options}]
+    }))
+    };
+    let mut changed_range = options.clone();
+    changed_range["keys"] = json!([36, 48]);
+    save(revision, changed_range).assert_status(422);
+    save(revision, options.clone()).assert_status(200);
+    assert_eq!(instrument(studio.get("/state").json()), expected);
+
+    options["name"] = json!("Controls without ranges");
+    for field in ["keys", "velocities"] {
+        options.as_object_mut().unwrap().remove(field);
+    }
+    expected["source"]["name"] = options["name"].clone();
+    save(revision + 1, options).assert_status(200);
+    assert_eq!(instrument(studio.get("/state").json()), expected);
+}
+
 #[path = "support/pdf.rs"]
 mod pdf_fixture;
 
