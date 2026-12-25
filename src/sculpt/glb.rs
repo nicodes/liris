@@ -19,6 +19,9 @@ mod model;
 mod open_tests;
 mod read;
 mod scene;
+mod skin;
+#[cfg(test)]
+mod skin_tests;
 use super::atlas::{self, Atlas, Atlases};
 pub use animated::{AnimatedGlbRange, AnimatedSceneGlbExport, AnimatedSceneGlbSummary};
 pub use character::{AddedClip, AddedClips, ClipPlacement};
@@ -27,6 +30,8 @@ pub(super) use model::object_id;
 pub use model::{GlbPlacement, ModelClip, ModelObject, ModelReport};
 pub use read::SkippedFeature;
 pub use scene::{SceneGlbExport, SceneGlbSummary};
+pub(super) use skin::Characters;
+use skin::SkinnedMesh;
 
 pub const GLB_MAX_BYTES: usize = 32 * 1024 * 1024;
 
@@ -35,7 +40,7 @@ struct Metadata {
     accessors: Vec<Value>,
     views: Vec<Value>,
     materials: Vec<Value>,
-    primitives: Vec<Value>,
+    skins: Vec<Value>,
     textures: Vec<Value>,
     images: Vec<Value>,
     /// The image with these bytes, so that each picture is in the file one time.
@@ -218,8 +223,7 @@ impl Buffer {
         }))
     }
 
-    fn finish(mut self) -> Result<Vec<u8>, String> {
-        let primitives = std::mem::take(&mut self.meta.primitives);
+    fn finish(self, primitives: &[Value]) -> Result<Vec<u8>, String> {
         self.finish_scene(
             json!({"nodes":[0]}),
             vec![json!({"mesh":0})],
@@ -248,6 +252,9 @@ impl Buffer {
             root["textures"] = json!(meta.textures);
             root["images"] = json!(meta.images);
             root["samplers"] = json!(meta.samplers);
+        }
+        if !meta.skins.is_empty() {
+            root["skins"] = json!(meta.skins);
         }
         if !meta.animations.is_empty() {
             root["animations"] = json!(meta.animations);
@@ -310,7 +317,8 @@ impl Primitive {
         mesh: &EvaluatedMesh<'_>,
         material: usize,
         atlas: Option<&Atlas>,
-    ) -> Result<(), String> {
+        skin: Option<(&SkinnedMesh<'_>, usize)>,
+    ) -> Result<Value, String> {
         let name = &mesh.materials[material];
         let positions: Vec<_> = self
             .vertices
@@ -349,19 +357,12 @@ impl Primitive {
         let position = buffer.floats(&positions, "VEC3", true)?;
         let normal = buffer.floats(&normals, "VEC3", false)?;
         let texcoord = buffer.floats(&uv, "VEC2", false)?;
+        let mut attributes = json!({"POSITION":position,"NORMAL":normal,"TEXCOORD_0":texcoord});
+        if let Some((mesh, skin)) = skin {
+            mesh.attributes(buffer, skin, &self.vertices, &mut attributes)?;
+        }
         let indices = buffer.indices(&self.indices, self.vertices.len())?;
-        let material = buffer.material(
-            name,
-            mesh.material_srgb(material),
-            mesh.material_colors.get(material).copied().flatten(),
-            mesh.surface(material),
-            atlas,
-        )?;
-        buffer.meta.primitives.push(
-            json!({"attributes":{"POSITION":position,"NORMAL":normal,"TEXCOORD_0":texcoord},
-            "indices":indices,"material":material,"mode":4}),
-        );
-        Ok(())
+        Ok(json!({"attributes":attributes,"indices":indices,"mode":4}))
     }
 }
 
@@ -383,7 +384,12 @@ fn io_error(error: std::io::Error) -> String {
 
 impl Document {
     /// Exports transformed Sculpt geometry and embedded base-color texture atlases as glTF 2.0.
+    /// A character keeps its skeleton, its weights and its clips.
     pub fn export_glb(&self) -> Result<Vec<u8>, String> {
+        let (characters, rest) = self.characters_for_glb(false)?;
+        if let Some(rest) = rest {
+            return rest.with_sculpt_evaluation(|scene| scene.export_character_glb(&characters));
+        }
         self.with_sculpt_evaluation(Self::export_evaluated_glb)
     }
 
@@ -391,21 +397,26 @@ impl Document {
         let mesh = self.evaluated_mesh()?;
         let sculpt = self.sculpt.as_ref().ok_or("document has no Sculpt mesh")?;
         let mut buffer = Buffer::new();
-        self.encode_glb_mesh(sculpt, &mesh, &mut buffer, &mut Atlases::new())?;
-        buffer.finish()
+        let parts = self.encode_glb_mesh(sculpt, &mesh, &mut buffer, &mut Atlases::new(), None)?;
+        buffer.finish(&parts[0])
     }
 
+    /// Writes the materials and the geometry. The result has the primitives of
+    /// each skin, or one list for a mesh without a skeleton.
     fn encode_glb_mesh(
         &self,
         sculpt: &super::Sculpt,
         mesh: &EvaluatedMesh<'_>,
         buffer: &mut Buffer,
         atlases: &mut Atlases,
-    ) -> Result<(), String> {
+        skinned: Option<&SkinnedMesh<'_>>,
+    ) -> Result<Vec<Vec<Value>>, String> {
         let mut materials = vec![Vec::new(); mesh.materials.len()];
         for (&triangle, &material) in mesh.triangles.iter().zip(mesh.material_indices) {
             materials[material as usize].push(triangle);
         }
+        let skins = skinned.map_or(1, SkinnedMesh::skins);
+        let mut parts = vec![Vec::new(); skins];
         for (index, triangles) in materials.into_iter().enumerate() {
             if triangles.is_empty() {
                 continue;
@@ -424,9 +435,35 @@ impl Document {
                     include_mesh_maps: false,
                 },
             )?;
-            primitive.encode(buffer, mesh, index, atlas.as_deref())?;
+            let primitives = if skins == 1 {
+                vec![primitive]
+            } else {
+                let of = skinned.expect("several skins");
+                (0..skins)
+                    .map(|skin| Primitive::new(&of.triangles(mesh, index, skin)))
+                    .collect()
+            };
+            let mut encoded = Vec::new();
+            for (skin, primitive) in primitives.iter().enumerate() {
+                if !primitive.indices.is_empty() {
+                    let skinned = skinned.map(|mesh| (mesh, skin));
+                    let part = primitive.encode(buffer, mesh, index, atlas.as_deref(), skinned)?;
+                    encoded.push((skin, part));
+                }
+            }
+            let material = buffer.material(
+                name,
+                mesh.material_srgb(index),
+                mesh.material_colors.get(index).copied().flatten(),
+                mesh.surface(index),
+                atlas.as_deref(),
+            )?;
+            for (skin, mut part) in encoded {
+                part["material"] = json!(material);
+                parts[skin].push(part);
+            }
         }
-        Ok(())
+        Ok(parts)
     }
 }
 

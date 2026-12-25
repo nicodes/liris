@@ -43,6 +43,56 @@ impl SculptPose {
         Ok(self)
     }
 
+    /// The pose of a matrix, or nothing if the matrix has a skew.
+    pub(super) fn from_matrix(matrix: SceneTransform) -> Option<Self> {
+        let column = |index: usize| matrix.0.map(|row| row[index]);
+        let mut scale: [f64; 3] =
+            std::array::from_fn(|axis| column(axis).iter().map(|v| v * v).sum::<f64>().sqrt());
+        if matrix.mirrors() {
+            scale = scale.map(|value| -value);
+        }
+        let m: [[f64; 3]; 3] = std::array::from_fn(|row| {
+            std::array::from_fn(|axis| matrix.0[row][axis] / scale[axis])
+        });
+        let trace = m[0][0] + m[1][1] + m[2][2];
+        let rotation = if trace > 0.0 {
+            [
+                m[2][1] - m[1][2],
+                m[0][2] - m[2][0],
+                m[1][0] - m[0][1],
+                1.0 + trace,
+            ]
+        } else {
+            let i = (0..3).fold(0, |best, axis| {
+                if m[axis][axis] > m[best][best] {
+                    axis
+                } else {
+                    best
+                }
+            });
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            let mut value = [0.0; 4];
+            value[i] = 1.0 + m[i][i] - m[j][j] - m[k][k];
+            value[j] = m[j][i] + m[i][j];
+            value[k] = m[k][i] + m[i][k];
+            value[3] = m[k][j] - m[j][k];
+            value
+        };
+        let pose = Self {
+            translation: column(3),
+            rotation_xyzw: unit(rotation).ok()?,
+            scale,
+        };
+        let again = pose.matrix_from_unit_pose();
+        let size = scale
+            .iter()
+            .fold(0.0_f64, |size, value| size.max(value.abs()));
+        let same = (0..3).all(|row| {
+            (0..3).all(|axis| (again.0[row][axis] - matrix.0[row][axis]).abs() <= 1e-4 * size)
+        });
+        same.then_some(pose)
+    }
+
     pub fn local_matrix(self) -> Result<SceneTransform, String> {
         Ok(self.checked()?.matrix_from_unit_pose())
     }

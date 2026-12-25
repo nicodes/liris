@@ -162,14 +162,27 @@ fn an_export_names_what_it_leaves_out() {
     let bones = "2 bones with their weights";
     let left_out =
         |name: &str| folder.ok(&format!("sculpt export h.json {name}"))["left_out"].clone();
-    for name in ["x.obj", "x.glb", "x.usdz", "x.usda"] {
+    for name in ["x.obj", "x.usdz", "x.usda"] {
         assert_eq!(left_out(name), json!([bones, "2 clips"]), "{name}");
     }
+    // A GLB has the whole character.
+    let whole = folder.ok("sculpt export h.json x.glb");
+    assert_eq!(whole.get("left_out"), None);
+    let characters = json!([{"object":"figure","bones":2,"clips":2}]);
+    assert_eq!(whole["characters"], characters);
+    folder.ok("sculpt import again.json x.glb");
+    let clips = |name: &str| folder.ok(&format!("sculpt pose {name}"))["clips"].clone();
+    assert_eq!(clips("again.json"), clips("h.json"));
     folder.ok("sculpt play h.json Turn");
     let still = "the animation of the timeline";
-    assert_eq!(left_out("y.glb"), json!([bones, "2 clips", still]));
+    assert_eq!(left_out("y.glb"), json!([still]));
     let scene = folder.ok("sculpt export-scene-glb h.json scene.glb");
+    assert_eq!(scene["left_out"], json!([still]));
+    assert_eq!(scene["characters"], characters);
+    // One frame is a still pose.
+    let scene = folder.ok("sculpt export-scene-glb h.json frame.glb --frame 3");
     assert_eq!(scene["left_out"], json!([bones, "2 clips", still]));
+    assert_eq!(scene.get("characters"), None);
     // A model without such parts gives the same answer as before.
     folder.ok("sculpt import plain.json x.obj");
     let plain = folder.ok("sculpt export plain.json plain.glb");
