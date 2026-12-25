@@ -194,6 +194,9 @@ impl Stream {
 
     fn audio_end_sample(&self) -> Option<i64> {
         let base = rational(&self.time_base).ok()?;
+        if base.numerator == 0 || base.denominator == 0 {
+            return None;
+        }
         let ticks = i128::from(self.end_pts()?)
             * i128::from(base.numerator)
             * i128::from(crate::recordings::RECORDING_PREVIEW_RATE);
@@ -399,27 +402,6 @@ pub(crate) fn recording_audio_warning(path: &str, samples: u64) -> String {
     )
 }
 
-#[cfg(test)]
-mod audio_duration_tests {
-    use super::missing_recording_audio;
-
-    #[test]
-    fn cli_diagnostic_only_warns_for_missing_declared_samples() {
-        assert_eq!(missing_recording_audio(0..96_000, Some(48_000), 48_000), 0);
-        assert_eq!(missing_recording_audio(48_000..96_000, Some(48_000), 0), 0);
-        assert_eq!(missing_recording_audio(0..96_000, None, 0), 0);
-        assert_eq!(missing_recording_audio(0..96_000, Some(48_000), 47_999), 0);
-        assert_eq!(
-            missing_recording_audio(-24_000..72_000, Some(48_000), 48_000),
-            24_000
-        );
-        assert_eq!(
-            missing_recording_audio(0..48_000, Some(96_000), 12_000),
-            36_000
-        );
-    }
-}
-
 /// FFmpeg names each pixel format with alpha after its planes.
 fn has_alpha(format: &str) -> bool {
     [
@@ -467,4 +449,37 @@ fn rational(ratio: &str) -> Result<RecordingRational, String> {
         numerator: numerator.parse().map_err(|_| invalid)?,
         denominator: denominator.parse().map_err(|_| invalid)?,
     })
+}
+
+#[cfg(test)]
+mod audio_duration_tests {
+    use super::{Stream, missing_recording_audio};
+
+    #[test]
+    fn cli_diagnostic_uses_the_declared_end_on_the_output_clock() {
+        let mut stream: Stream = serde_json::from_str(
+            r#"{"index":0,"codec_type":"audio","start_pts":22050,"duration_ts":44100,
+                "time_base":"1/44100","avg_frame_rate":"0/0"}"#,
+        )
+        .unwrap();
+        assert_eq!(stream.audio_end_sample(), Some(72_000));
+        stream.time_base = "0/0".into();
+        assert_eq!(stream.audio_end_sample(), None);
+    }
+
+    #[test]
+    fn cli_diagnostic_only_warns_for_missing_declared_samples() {
+        assert_eq!(missing_recording_audio(0..96_000, Some(48_000), 48_000), 0);
+        assert_eq!(missing_recording_audio(48_000..96_000, Some(48_000), 0), 0);
+        assert_eq!(missing_recording_audio(0..96_000, None, 0), 0);
+        assert_eq!(missing_recording_audio(0..96_000, Some(48_000), 47_999), 0);
+        assert_eq!(
+            missing_recording_audio(-24_000..72_000, Some(48_000), 48_000),
+            24_000
+        );
+        assert_eq!(
+            missing_recording_audio(0..48_000, Some(96_000), 12_000),
+            36_000
+        );
+    }
 }
