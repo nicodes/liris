@@ -38,11 +38,11 @@ tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 unicode-normalization = "0.1"
 unicode-segmentation = "=1.14.0"
 weezl = "=0.1.12"
-zune-core = "=0.5.5"
-zune-jpeg = "=0.5.17"
+zune-core = "=0.5.6"
+zune-jpeg = "=0.5.19"
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1.9.0"
-zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
